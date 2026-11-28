@@ -8,6 +8,7 @@
     pip install playwright && playwright install chromium
     pytest --ui tests/test_ui.py          (first run downloads the separation and CLAP models)
 """
+import itertools
 import json
 import os
 import shutil
@@ -1277,6 +1278,26 @@ def _roll(page, slot, track):
     page.wait_for_function(f"CRATE.MX.slots['{slot}']&&CRATE.MX.slots['{slot}'].track==={track}&&CRATE.MX.slots['{slot}'].buf&&!CRATE.MX.slots['{slot}']._loading", timeout=120000)
 
 
+def _loaded(page):
+    """Wait until every part in the mixer has its audio. A click while a render lands can be lost: the redraw swaps the
+    button between mousedown and mouseup, so the click goes to the list instead."""
+    page.wait_for_function("CRATE.MX.n!=null&&CRATE.MX.order.every(id=>{const p=CRATE.MX.slots[id];return !p||p.track==null&&!p.sample||p.buf&&!p._loading})", timeout=120000)
+
+
+_reloads = itertools.count()
+
+
+def _reload_with(page, saved):
+    """Reload into this saved mixer. It is put in place in the new document: the old one can still save over an edit
+    of localStorage before it goes (a sync that finishes writes the whole mixer)."""
+    key, encoded = f"savedFixture{next(_reloads)}", json.dumps(json.dumps(saved))
+    page.add_init_script(f"""if (!sessionStorage.getItem('{key}')) {{
+        sessionStorage.setItem('{key}', '1');
+        localStorage.setItem('dcStems', {encoded});
+    }}""")
+    page.reload()
+
+
 def test_snapshots_capture_recall_replace_delete(site, page):
     """📸 keeps the mixer as it is; a snapshot comes back with a click, can be replaced and deleted, survives a reload,
     freezes an auto key, and teaches the recommendations."""
@@ -2174,10 +2195,10 @@ def test_state_saved_before_tracks_still_opens(site, page, bass_harm):
     page.select_option("#mxkey", "C")
     _roll(page, "bass", 901)
     assert page.evaluate("CRATE.MX.slots.bass.sub") >= 0.85
-    page.evaluate("""bassHarm=>{CRATE.mxPlay(false);const s=JSON.parse(localStorage.getItem('dcStems'));delete s.v;
+    saved = page.evaluate("""bassHarm=>{CRATE.mxPlay(false);const s=JSON.parse(localStorage.getItem('dcStems'));delete s.v;
       for(const id of Object.keys(s.slots)){const p=s.slots[id];delete p.ct;delete p.fb;delete p.hk;p.harm=id==='bass'?bassHarm:id==='drums'?false:null;p.db=-2}
-      s.snaps=[{order:s.order,roles:s.roles,slots:JSON.parse(JSON.stringify(s.slots)),duck:{}}];localStorage.setItem('dcStems',JSON.stringify(s))}""", bass_harm)
-    page.reload()
+      s.snaps=[{order:s.order,roles:s.roles,slots:JSON.parse(JSON.stringify(s.slots)),duck:{}}];return s}""", bass_harm)
+    _reload_with(page, saved)
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX&&CRATE.MX.slots.bass", timeout=30000)
     if bass_harm:
         assert page.evaluate("CRATE.MX.snaps[0].slots.bass.hup===true&&!CRATE.MX.slots.drums.hup")
@@ -2188,6 +2209,7 @@ def test_state_saved_before_tracks_still_opens(site, page, bass_harm):
     want = page.evaluate("-2-20*Math.log10(BLEND.harmComp({harm:1},CRATE.MX.slots.bass._hc))")
     assert page.evaluate("CRATE.MX.slots.bass.db") == pytest.approx(min(6, want), abs=0.0001)
     assert page.evaluate("CRATE.MX.slots.bass.harm") == 1 and page.evaluate("CRATE.MX.slots.drums.db") == -2
+    page.wait_for_function("CRATE.MX.slots.vocals._c", timeout=60000)                # (built once its audio is in)
     c = page.evaluate("(()=>{const c=CRATE.MX.slots.vocals._c;return [c.lo.frequency.value,c.mid.frequency.value,c.hi.frequency.value,+c.fb.gain.value.toFixed(2)]})()")
     assert c == [200, 1000, 5000, 0.35] and page.evaluate("(CRATE.MX.slots.vocals.ct||0)") == 0
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).v") == 5
@@ -2328,13 +2350,7 @@ def _old_state(site, page, track, snap_only=False):
       const mark=JSON.parse(CRATE.mxSig(2));mark.snaps=s.snaps;s.savedSig=JSON.stringify(mark);
       if(snapOnly)delete s.slots.drums;
       return s}""", snap_only)
-    # Install the legacy save in the new document, after the old mixer can no longer autosave over it.
-    encoded = json.dumps(json.dumps(saved))
-    page.add_init_script(f"""if (!sessionStorage.getItem('topsMigrationFixture')) {{
-        sessionStorage.setItem('topsMigrationFixture', '1');
-        localStorage.setItem('dcStems', {encoded});
-    }}""")
-    page.reload()
+    _reload_with(page, saved)
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX&&CRATE.MX.songs", timeout=30000)
 
 
@@ -3513,12 +3529,12 @@ def test_old_mixes_default_to_drum_duck_and_keep_explicit_settings(site, page):
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
     page.fill("#mxname", "four"); page.click("#mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
-    page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('dcStems')); s.v = 4;
+    saved = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('dcStems')); s.v = 4;
       for (const mix of [s, ...s.snaps]) for (const d of Object.values(mix.duck || {})) delete d.ddb;
       s.snaps[0].duck.other = {on:false, db:6};
       const signature = JSON.parse(CRATE.mxSig(4)); signature.snaps = s.snaps;
-      s.savedSig = JSON.stringify(signature); localStorage.setItem('dcStems', JSON.stringify(s)); }""")
-    page.reload()
+      s.savedSig = JSON.stringify(signature); return s; }""")
+    _reload_with(page, saved)
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.other&&CRATE.MX.slots.other.buf", timeout=60000)
     mix = page.evaluate("(m=>[m.vband,m.gband])(BLEND.mixOf(CRATE.MX.slots.other,'other',{on:true,fx:true,bar:2,DT:{},duck:CRATE.MX.duck.other}))")
     assert mix == [3, 2]
@@ -3778,7 +3794,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     assert page.evaluate("CRATE.MX.snaps[1].slots.bass.db") == -4
     # after a reload you are still on B, so what you do next is kept in it too
     setdb(-6)
-    page.reload(); page.click("#tabM"); page.wait_for_selector("#snbar")
+    page.reload(); page.click("#tabM"); page.wait_for_selector("#snbar"); _loaded(page)
     assert page.evaluate("[CRATE.MX.snapSel,CRATE.MX.slots.bass.db,CRATE.MX.snaps[1].slots.bass.db]") == [1, -6, -4]
     # clicking the snapshot you are on drops the changes
     page.click('[data-sn="1"]')
@@ -3794,7 +3810,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     page.click('[data-sn="0"]')
     page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.drums.track===901&&CRATE.MX.slots.drums.buf", timeout=120000)
     page.wait_for_selector("#snloose")
-    page.reload(); page.click("#tabM"); page.wait_for_selector("#snloose")            # it survives a reload
+    page.reload(); page.click("#tabM"); page.wait_for_selector("#snloose"); _loaded(page)   # it survives a reload
     page.click("#snloose")
     page.wait_for_function("CRATE.MX.snapSel===null&&CRATE.MX.slots.bass.db===-11&&CRATE.MX.slots.bass.buf&&!document.querySelector('#snloose')", timeout=120000)
     # a saved mashup opens on the snapshot its mixer is: work done next is kept there
@@ -3954,6 +3970,8 @@ def test_best_fits_lists_what_fits_in_order(site, page):
     page.click(".mxbest [data-mxbestx]")
     assert page.locator(".mxbest").count() == 0
     # drums have no harmony: the list says so and is still in order of the overall score
+    # (it leaves out songs in other tracks: with three test songs the deal can use them all, so one track goes)
+    _more(page, 'other'); page.click('[data-mxdel="other"]'); page.wait_for_function("!CRATE.MX.slots.other"); _loaded(page)
     page.click('[data-mxrow="drums"] [data-trmore]'); page.click('[data-mxrow="drums"] .trmenu [data-mxbest]')
     page.wait_for_function("CRATE.MX.best&&CRATE.MX.best.id==='drums'&&!CRATE.MX.best.loading", timeout=60000)
     assert "no harmony" in page.inner_text(".mxbest")
