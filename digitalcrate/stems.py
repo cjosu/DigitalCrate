@@ -956,7 +956,7 @@ def scoring(con=None):
 
     def plus(stem, track, bar0, n):  # -> (the taste term, the penalty)
         return (ch.linear(stem, track)[1] if ch is not None else 0.0), rj.penalty(track, stem, bar0, n)
-    pol = dict(mashup=mode, w=[round(float(v), 4) for v in w], rated=rated(con), rejected=len(rj),
+    pol = dict(mashup=mode, fit=live.policy("stemfit"), w=[round(float(v), 4) for v in w], rated=rated(con), rejected=len(rj),
                sound="own song left out" if mode == "new" else "all events")
     if mode == "new":
         pol["taste"] = None if ch is None else dict(model="reco.taste", g={k: v for k, v in ch.about()["taste"].items()})
@@ -973,14 +973,73 @@ def best_k(m, bpm, stem):
     return (k, r) if lo <= r <= hi else None
 
 
-def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others=None):
-    """[active, -|log stretch|, -|semitones|, harmony fit, like - dislike sound, still] of a candidate part here."""
+def _tone_masks(m):
+    """(bars, 12) of 0/1: each bar's chord tones (its three strongest notes where no chord is known). Made once."""
+    from .songkeys import parse
+    src = m["chroma"]
+    got = _CHROMA.get((m.get("track"), "tones"))
+    if got is None or got[0] is not src:
+        C_, chords = _chroma_all(m), m.get("chords") or []
+        M = np.zeros((len(C_), 12))
+        for b in range(len(C_)):
+            c = parse(chords[b]) if b < len(chords) else None
+            if c:
+                M[b, [(c[0] + iv) % 12 for iv in ((0, 3, 7) if c[1] else (0, 4, 7))]] = 1
+            elif C_[b].any():
+                M[b, np.argsort(-C_[b])[:3]] = 1
+        got = _CHROMA[m.get("track"), "tones"] = (src, M)
+    return got[1]
+
+
+def stem_target(state, n, slot=None, lib=None, con=None):
+    """How a stem part's fit is scored here (reco.live, stemfit) -> ("old",) or ("new", A, cents): A (n, 12) is what each
+    note of a bar's chord is worth against what the other tracks play (a third for one of their chord tones, minus a
+    third outside the key: cycle_target), None with nothing pitched playing; cents their shared tuning (or None)."""
+    from .reco import live
+    if live.policy("stemfit") == "old":
+        return ("old",)
+    W, cents = cycle_target(state, n, skip=slot, lib=lib, con=con)
+    return ("new", None if W is None else ((W == CHORD) * 1.0 - (W == OUT) * 1.0) / 3.0, cents)
+
+
+def chord_fit(m, bar0, n, semis, k, A):
+    """How well a part's chords sit on the other tracks', bar by bar: 1 = every chord tone is one of theirs, 0.5 =
+    none is but all are in the key, 0 = all outside the key. On 21 saved parts this ranked the saved part above a
+    random candidate 74% of the time [67, 81]; the cosine of the bars' chromas it replaces, 54% [44, 65]."""
+    M = _tone_masks(m)
+    L = len(A)
+    idx = bar0 + ((np.arange(L) % max(1, n)) * k).astype(int)
+    idx = idx[idx < len(M)]
+    if not len(idx):
+        return 0.5
+    return float(0.5 + 0.5 * np.mean(np.sum(np.roll(M[idx], int(semis), axis=1) * A[:len(idx)], axis=1)))
+
+
+def tune_ct(con, track, cents, own=0.0):
+    """The cents that bring a song to the tuning the other tracks share (0 when either isn't known steadily, or they
+    are within 8 cents: that can't be heard). On the saved mixes, saved parts sat closer in tuning to their mashup than
+    random candidates did (74% [65, 83])."""
+    from . import notes as NT
+    t = NT.song_tuning(con).get(int(track))
+    if cents is None or t is None or t[1] < NT.STEADY:
+        return 0
+    d = NT.apart(t[0] + own, cents)
+    return -int(round(d)) if abs(d) >= 8 else 0
+
+
+def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others=None, tgt=None):
+    """[active, -|log stretch|, -|semitones|, harmony fit, like - dislike sound, still] of a candidate part here.
+    tgt: stem_target() for this slot and length (worked out here when not given)."""
     ns = src_bars(n, k)
     act = float(_act_all(m, stem)[bar0:bar0 + ns].mean())
     ratio = m["bpm"] / (float(state.get("bpm") or m["bpm"]) * k)
     semis = 0 if stem in DRUM_ROLES else key_semis(m, target, bar0, ns)
     fits = []
-    if stem in PITCHED and others is not None:  # (the other pitched parts' chromas, worked out once by the caller)
+    if stem in PITCHED and tgt is None:
+        tgt = stem_target(state, n, slot, lib)
+    if stem in PITCHED and tgt[0] == "new":
+        fits = [chord_fit(m, bar0, n, semis, k, tgt[1])] if tgt[1] is not None else []
+    elif stem in PITCHED and others is not None:  # (the other pitched parts' chromas, worked out once by the caller)
         mine = _chroma(m, bar0, n, semis, k)
         fits = [_fit(mine, c) for c in others]
     elif stem in PITCHED:
@@ -1008,6 +1067,9 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
     -> [(score, track, bar0, semis, x, k, score without the taste term)]"""
     ctx = stem in PITCHED and any(sid != slot and s_ in PITCHED for sid, s_, _ in _parts(state, lib))
     cands = []
+    tgt = stem_target(state, n, slot, lib) if stem in PITCHED else None
+    if tgt and tgt[0] == "new":  # the other one-shot and pad tracks are harmony to fit as well
+        ctx = tgt[1] is not None
     others = [_chroma(lib[int(p["track"])], int(p["bar0"]), int(p["n"]), _semis(state, s, p, lib, target),
                       float(p.get("k") or 1))
               for sid, s, p in _parts(state, lib) if sid != slot and s in PITCHED] if stem in PITCHED else None
@@ -1044,7 +1106,7 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
             for sh in (range(0, min(4, step)) if ctx else (0,)):
                 if b + sh + ns > nb:
                     break
-                x, semis, _ = features(stem, m, b + sh, n, state, lib, taste, target, k, slot, others)
+                x, semis, _ = features(stem, m, b + sh, n, state, lib, taste, target, k, slot, others, tgt)
                 sc = float(w @ np.array(x)) - 0.02 * sh  # the phrase start, unless a later bar clearly fits better
                 t_ = 0.0
                 if plus is not None:
@@ -1134,6 +1196,9 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
     part = dict(stem=stem, track=tid, bar0=b, n=n, k=k, off=0, artist=m["artist"], title=m["title"], semis=semis,
                 bars=len(m["bars"]) - 1, why=dict(zip(FEATURES, [round(float(v), 3) for v in x])), score=round(sc, 3),
                 rated=n_rated, of=len(cands))
+    if stem in PITCHED:  # tuned to the other tracks
+        tgt = stem_target(state, n, slot, lib, con)
+        part["ct"] = tune_ct(con, tid, tgt[2]) if tgt[0] == "new" else 0
     if stem == "bass":
         part["cond"] = basscond.VERSION
     return part
@@ -1768,9 +1833,11 @@ def top_fits(role, state, slot=None, n=None, top=12, rec=None, song=None):
     target = target_key(state, skip=slot)
     playing = {int(p["track"]) for sid, _, p in _parts(state, lib) if sid != slot}
     cands = _candidates(role, state, lib, sco["taste"], target, w, n, playing, slot=slot, plus=sco["plus"])
-    pitched = role in PITCHED and any(sid != slot and s_ in PITCHED for sid, s_, _ in _parts(state, lib))
+    pitched = role in PITCHED and (any(sid != slot and s_ in PITCHED for sid, s_, _ in _parts(state, lib))
+                                   or (tgt_ := stem_target(state, n, slot, lib, con))[0] == "new" and tgt_[1] is not None)
     cands.sort(key=lambda c: -(c[4][3] if pitched else c[0]))
     seen, out = set(), []
+    tgt = stem_target(state, n, slot, lib, con) if role in PITCHED else ("old",)
     for sc, tid, b, semis, x, k, _ in cands:
         if tid in seen:
             continue
@@ -1778,7 +1845,8 @@ def top_fits(role, state, slot=None, n=None, top=12, rec=None, song=None):
         m = lib[tid]
         part = dict(stem=role, track=tid, bar0=b, n=n, k=k, off=0, artist=m["artist"], title=m["title"], semis=semis,
                     bars=len(m["bars"]) - 1, why=dict(zip(FEATURES, [round(float(v), 3) for v in x])), score=round(sc, 3),
-                    fitp=round(float(x[3]), 3) if pitched else None)
+                    fitp=round(float(x[3]), 3) if pitched else None,
+                    ct=tune_ct(con, tid, tgt[2]) if tgt[0] == "new" else 0)
         if role == "bass":
             part["cond"] = basscond.VERSION
         out.append(part)

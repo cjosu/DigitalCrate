@@ -396,11 +396,11 @@ def test_taste_and_activity_pages_render(site, browser):
         pg.wait_for_timeout(1500)
         if path == "taste":  # every recommender's measurement, and the switch between models
             pg.wait_for_selector("text=How well each recommender predicts you", timeout=60000)
-            assert pg.locator("[data-reco]").count() == 7
+            assert pg.locator("[data-reco]").count() == 9
             pg.click("[data-reco=mashup][data-val=w0]")
             pg.wait_for_selector("[data-reco=mashup][data-val=w0].on", timeout=60000)
             got = json.load(urllib.request.urlopen(site["base"] + "api/taste/explain", timeout=120))
-            assert got["settings"]["current"] == dict(samples="new", mashup="w0", fit="new")
+            assert got["settings"]["current"] == dict(samples="new", mashup="w0", fit="new", stemfit="new")
             pg.click("[data-reco=mashup][data-val=new]")
             pg.wait_for_selector("[data-reco=mashup][data-val=new].on", timeout=60000)
     pg.close()

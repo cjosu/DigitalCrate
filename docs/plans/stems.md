@@ -82,7 +82,18 @@ worths, cut to 0..1. A sample that sits steadily 8 cents or more off the other t
 that bring it in. The earlier fit (the cosine of two 12-note chromas) matched vague samples to any harmony at
 95-98% and ignored tuning; it stays selectable (`fit: old` in `_data/reco/settings.json`). The logged deals can't
 tell the two apart yet (14 kept one-shots of 144 dealt): this one is judged by ear. On 40 steady samples the tuning
-agreed with a pitch tracker within 15 cents for 85%. Not changed: how stem parts are fitted to each other.
+agreed with a pitch tracker within 15 cents for 85%.
+
+**How a stem part's fit is scored** (`stems.chord_fit`, `stemfit: new | old`). Each bar's chord (its three strongest
+notes where no chord is known) against the same per-bar worths: 1 when every chord tone is one of the other tracks',
+0.5 when none is but all are in the key, 0 when all are outside it. One-shot and pad tracks count as harmony here
+too. A part from a song that sits steadily 8 cents or more off the others' tuning is dealt with the cents that
+bring it in. Measured on the saved mixes (20-22 distinct saved parts, the same song elsewhere in the mix left out):
+as a feature, chord overlap ranked the saved part above a random candidate 74% of the time [67, 81] and tuning
+closeness 74% [65, 83], the cosine of the bars' chromas it replaces 54% [44, 65]. In the dice itself (the saved
+song's best part against every other song's), the fit went from 0.52 to 0.65 (+0.13 [-0.03, +0.30]) and the whole
+score from 0.66 to 0.69 (+0.035 [-0.006, +0.073]): better, the interval touching zero, so not shown by the
+switching rule; it is on by request, to judge by ear, and the old fit stays selectable.
 
 ## Limits
 

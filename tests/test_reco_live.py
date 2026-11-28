@@ -97,10 +97,13 @@ def test_the_dice_stops_dealing_a_part_you_keep_throwing_out(mashup):
     con.commit()
     after, rec = chances()
     assert rec["policy"]["rejected"] >= 3
-    assert after.get(fav, 0) < before[fav] / 3                          # dealt far less now
+    gone = lambda ch, r: (ch.get(fav, 0) < before[fav] / 3              # the song is dealt far less now, or it is
+                          or (next(s["item"] for s in r["shown"] if s["item"][1] == fav) != item  # another of its
+                              and ch[fav] < before[fav]))                                          # parts, less often
+    assert gone(after, rec)
     live.set_setting("mashup", "w0")                                     # W0 alone: the same penalty
     w0, rec = chances()
-    assert rec["policy"]["mashup"] == "w0" and rec["policy"]["rejected"] >= 3 and w0.get(fav, 0) < before[fav] / 3
+    assert rec["policy"]["mashup"] == "w0" and rec["policy"]["rejected"] >= 3 and gone(w0, rec)
     live.set_setting("mashup", "old")                                    # the old dice: as it was, no penalty
     old, rec = chances()
     assert rec["policy"]["mashup"] == "old" and "rejected" not in rec["policy"] and len(rec["policy"]["w"]) == 6
@@ -174,13 +177,13 @@ def test_sound_with_the_songs_own_events_left_out(tmp_path):
 # ---------------------------------------------------------------- the switch, and what the page is served
 
 def test_the_switch(tmp_path):
-    assert live.settings() == dict(samples="new", mashup="new", fit="new")             # the default
+    assert live.settings() == dict(samples="new", mashup="new", fit="new", stemfit="new")             # the default
     assert live.set_setting("mashup", "w0")["mashup"] == "w0" and live.policy("mashup") == "w0"
     assert live.settings()["samples"] == "new"
     with pytest.raises(ValueError):
         live.set_setting("mashup", "sometimes")
     live.SETTINGS.write_text("not json")
-    assert live.settings() == dict(samples="new", mashup="new", fit="new")             # a broken file: the defaults
+    assert live.settings() == dict(samples="new", mashup="new", fit="new", stemfit="new")             # a broken file: the defaults
 
 
 class _Fit:

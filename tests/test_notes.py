@@ -85,3 +85,54 @@ def test_the_fit_prefers_chord_tones_and_tunes_the_sample(mashup, monkeypatch):
     monkeypatch.setattr(live, "policy", lambda s: "old")
     old = stems.oneshot(state, 1, path=rows[2]["path"])
     assert old["ct"] == 0 and 0 <= old["why"]["fit"] <= 1
+
+
+def test_a_tops_event_does_not_stop_the_dice_from_learning(mashup):
+    """Tops tracks log events too; they have no stem of their own in the dice's model, and must not stop its fit
+    (five of them left the dice without its taste term)."""
+    import json, time
+    stems, con = mashup
+    from digitalcrate.reco.models import mashup as MM
+    stems._db().close()
+    x = json.dumps([0.9, -0.1, 0.0, 0.8, 0.0, 0.9])
+    for stem, y in (("other", 1), ("bass", 0), ("tops", 1), ("vocals", 1), ("other", 0)):
+        con.execute("INSERT INTO stem_events VALUES (?,?,?,?,?,?,?,?,?)", (time.time(), "save" if y else "skip", stem, 1, 0, 4, x, y, 1.0))
+    con.commit()
+    ch = MM.fit(con, tdir=None, corrections=False)
+    assert ch.linear("tops", 1)[1] == 0 and np.isfinite(ch.linear("other", 1)[0]).all()
+
+
+def test_stem_parts_fit_by_their_chords_and_come_tuned(mashup, monkeypatch):
+    """New stem fit: a part whose chords are the other track's scores above one whose chords are outside the key;
+    a song steadily 30 cents sharp of the others is dealt with -30 cents. The old fit is still there."""
+    stems, con = mashup
+    from digitalcrate import notes as N
+    from digitalcrate.reco import live
+    lib = stems.library()
+    nb = lambda t: len(lib[t]["bars"]) - 1
+    monkeypatch.setitem(lib[1], "chords", ["C"] * nb(1))
+    monkeypatch.setitem(lib[3], "chords", ["C"] * nb(3))
+    monkeypatch.setitem(lib[4], "chords", ["F#"] * nb(4))
+    for t in (1, 3, 4):
+        stems._CHROMA.pop((t, "tones"), None)
+    mode = {"stemfit": "new"}
+    monkeypatch.setattr(live, "policy", lambda s: mode.get(s, "w0" if s == "mashup" else "new"))
+    state = dict(STATE, key="C")
+    tgt = stems.stem_target(state, 4, "zz", lib, con)
+    assert tgt[0] == "new" and tgt[1].shape == (4, 12)
+    same, out = stems.chord_fit(lib[3], 0, 4, 0, 1, tgt[1]), stems.chord_fit(lib[4], 0, 4, 0, 1, tgt[1])
+    assert same == pytest.approx(1.0) and out < 0.4 and 0 <= out
+    N._tables(con)
+    con.execute("INSERT INTO track_tuning VALUES (1, 0, 0.3)")
+    con.execute("INSERT INTO track_tuning VALUES (3, 30, 0.3)")
+    con.execute("INSERT INTO track_tuning VALUES (4, 5, 0.3)")
+    con.commit()
+    N._T["n"] = -1
+    cents = stems.stem_target(state, 4, "zz", lib, con)[2]
+    assert abs(cents) < 1
+    assert stems.tune_ct(con, 3, cents) == -30 and stems.tune_ct(con, 4, cents) == 0 and stems.tune_ct(con, 9, cents) == 0
+    part = stems.pick("bass", state, slot="zz", track=3)
+    assert part["ct"] == -30 and 0 <= part["why"]["fit"] <= 1
+    mode["stemfit"] = "old"
+    assert stems.stem_target(state, 4, "zz", lib, con) == ("old",)
+    assert stems.pick("bass", state, slot="zz", track=3)["ct"] == 0

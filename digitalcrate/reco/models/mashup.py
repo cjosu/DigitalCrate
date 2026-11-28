@@ -240,8 +240,8 @@ def fit(con, until=None, emb=None, tdir="taste", corrections=True, w0=None):
     weights (default W0)."""
     emb = emb or stems._emb
     w0 = W0 if w0 is None else np.asarray(w0, float)
-    ex = _events(con, until)
-    if not ex:
+    ex = [e for e in _events(con, until) if e.item[2] in STEMS]  # (a Tops track's events: no stem of their own here;
+    if not ex:                                                    #  five of them stopped every fit, 28 Nov 2026)
         ch = no_data(emb)
         ch.tdir, ch.w0, ch._w = (tdir if not isinstance(tdir, str) else None), w0, w0.copy()
         return ch

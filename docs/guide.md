@@ -131,6 +131,8 @@ Hover over the song for the full name and why that part was picked.
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
   is dealt already tuned: its **ct** box shows the cents (set it to 0 to hear it as recorded).
+  Stem parts are chosen the same way, by their bars' chords, and come tuned to the other tracks too. The Taste
+  page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for stems).
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab.
 - **Rating on a track:** a stem track has **+** and **−** (this part works here, or doesn't: they teach the
   recommendations for that part alone); a one-shot track has **fav** and **no**, the library's favorite and
