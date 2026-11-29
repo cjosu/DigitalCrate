@@ -3813,6 +3813,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const F_=F;  // the library's sample fields (F is also a local name in places below)
  // (a pad track is a one-shot track that holds its sample: the same machinery, its own dice and search)
  const MAXT=36;  // tracks in a mashup
+ HELP.areas=['Pitch areas in the Live set','<b>areas rendered</b> (the default): each pitch area is shifted here and written into the part\'s audio, so it sounds exactly as in the mixer. In Live the clip plays its file untouched and shows no pitch envelope; the areas can\'t be changed there.<br><br><b>areas editable</b>: the audio is exported without the areas, and each one becomes a step in the clip\'s Transposition envelope (Clip View → Envelopes → Clip → Transposition). You can move, resize or retune the steps in Live. Live\'s Complex Pro warping does the shifting, so it sounds different from the mixer, usually less clean.<br><br>Shown only when the mashup has a pitch area.'];  // (the ? beside the export's areas select)
  const isPad=id=>role(id)==='pad',isVox=id=>role(id)==='vox',isOS=id=>role(id)==='oneshot'||role(id)==='vox'||role(id)==='pad',  // (vox: a one-shot track dealt voices only)
  has=p=>!!p&&(p.track!=null||!!p.sample);  // a one-shot slot plays a library sample at steps of a cycle; has: the slot holds something
  const KEYS=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'].flatMap(k=>[k,k+'m']);

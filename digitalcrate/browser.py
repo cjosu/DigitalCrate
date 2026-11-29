@@ -219,7 +219,7 @@ svg.wave{display:block}.name{white-space:nowrap;overflow:hidden;text-overflow:el
 .hq{display:inline-grid;place-items:center;width:17px;height:17px;padding:0;border-radius:50%;font-size:11px;font-weight:700;color:var(--mute);border:1px solid var(--line);margin-left:4px;vertical-align:middle;line-height:1}
 .hq:hover{color:var(--acc);border-color:var(--acc)}
 #helppop{position:fixed;z-index:60;background:#1b1f26;border:1px solid #3a414c;border-radius:10px;padding:12px 14px;font-size:12.5px;line-height:1.5;color:var(--ink);box-shadow:0 8px 30px rgba(0,0,0,.5)}
-#helppop b:first-child{display:block;margin-bottom:4px;color:var(--acc)}
+#helppop b:first-of-type{display:block;margin:0 22px 4px 0;color:var(--acc)}#helpx{position:absolute;top:6px;right:6px;padding:0 6px;font-size:14px;line-height:18px;background:none;border:0;color:var(--mute);cursor:pointer}#helpx:hover{color:var(--ink)}
 .artbar{background:var(--bg);display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);z-index:1}
 .artbar input{flex:1;min-width:180px}.letters{display:flex;flex-wrap:wrap;gap:2px}.letters a{color:var(--mute);text-decoration:none;font-size:12px;padding:1px 4px;border-radius:3px}.letters a:hover{color:var(--ink);background:var(--panel)}
 .art{border-bottom:1px solid #1a1d23;padding:6px 16px;scroll-margin-top:56px}.arow{display:flex;gap:8px;align-items:baseline}.tw{border:0;padding:0 4px;color:var(--mute)}
@@ -298,14 +298,14 @@ const HELP={
  galaxy:['Galaxy','Every sample on a map by sound: neighbours sound alike, and clusters are families of sounds (distances between far-apart clusters mean little). Hover to hear, click to open, wheel to zoom. <b>Show taste</b> colours by how much the taste model thinks you\'ll like each one.'],
  crate:['Crate','A daily dig: samples the taste model rates highest that you haven\'t heard yet, plus wildcards. ★ and ✕ teach it; a fresh crate appears each day and never repeats.'],
  scout:['Scout','Searches YouTube and listens to a minute of each result (from the middle of long videos), scored for <b>🎤 raw singing</b>, <b>🌫 pads & textures</b>, or <b>🧭 your styles</b> (the Discogs styles of songs you like). Playlists, DJ mixes and music videos are skipped.<br><br><b>▶</b> plays its three best moments; the title opens YouTube at the best one. <b>🔭 more</b> listens through that video\'s channel and a search built from its title: a channel with one great acapella usually has more. <b>✕</b> and <b>add source</b> teach the ranking (scores are within each kind of search). <b>dig deeper</b> repeats a search further down YouTube\'s results. With <b>daily finds</b> on, it runs a few searches by itself once a day and shows them at the top. Nothing enters the library until you press add source.'],
- areas:['Pitch areas in the Live set','<b>areas rendered</b> (the default): each pitch area is shifted here and written into the part\'s audio, so it sounds exactly as in the mixer. In Live the clip plays its file untouched and shows no pitch envelope; the areas can\'t be changed there.<br><br><b>areas editable</b>: the audio is exported without the areas, and each one becomes a step in the clip\'s Transposition envelope (Clip View → Envelopes → Clip → Transposition). You can move, resize or retune the steps in Live. Live\'s Complex Pro warping does the shifting, so it sounds different from the mixer, usually less clean.<br><br>Shown only when the mashup has a pitch area.'],
  kits:['Kits & sketches','<b>Kits</b> are built automatically: a few samples in compatible keys whose sounds and roles fit together. Open one in the sketchpad (🎛), play it together, export it, or make a Drum Rack. <b>Your sketches</b> are the ones you saved, including pairs saved with 💾.'],
 };
 const hq=k=>`<button class="hq" data-help="${k}" title="what is this?">?</button>`;
 document.addEventListener('DOMContentLoaded',()=>{const x=document.getElementById('sorthq');if(x)x.outerHTML=hq('sort')});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-help]'),pop=$('helppop');
- if(!b){if(pop&&!e.target.closest('#helppop'))pop.hidden=true;return}e.preventDefault();e.stopPropagation();
- const [t,txt]=HELP[b.dataset.help]||['',''];pop.innerHTML=`<b>${t}</b><div>${txt}</div>`;pop.hidden=false;
+ if(!b){if(pop&&(!e.target.closest('#helppop')||e.target.closest('#helpx')))pop.hidden=true;return}e.preventDefault();e.stopPropagation();
+ if(!pop.hidden&&pop.dataset.k===b.dataset.help){pop.hidden=true;return}  // the same ? again: closes
+ const [t,txt]=HELP[b.dataset.help]||['',''];pop.dataset.k=b.dataset.help;pop.innerHTML=`<button id="helpx" title="close (Esc)">×</button><b>${t}</b><div>${txt}</div>`;pop.hidden=false;
  const r=b.getBoundingClientRect(),w=Math.min(360,window.innerWidth-24);pop.style.width=w+'px';
  pop.style.left=Math.max(12,Math.min(window.innerWidth-w-12,r.left-w/2))+'px';const below=r.bottom+8+pop.offsetHeight<window.innerHeight;
  pop.style.top=(below?r.bottom+8:Math.max(12,r.top-8-pop.offsetHeight))+'px'},true);
