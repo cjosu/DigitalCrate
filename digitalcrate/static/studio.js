@@ -4290,9 +4290,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const name=`<div class="trname" draggable="true" data-mxtrdrag="${id}" title="drag to move this track up or down">${TR.name(R)}</div>`;
    const die=`<button class="tbtn trdie" data-mxroll="${id}" aria-label="New part" title="pull a part that fits" ${p?.lock?'disabled':''}>${TR.DIE}</button>`;
    const more=TR.more(id,ROLES,(MX.hist[id]||[]).length);
+   const shut=MX.order.length>1?`<button class="tbtn trx" data-mxshut="${id}" aria-label="Remove the track" title="remove this track">×</button>`:'';
    const open=`<div class="trk${p?.mute?' muted':''}${TR.isOpen(id)?' open':''}" data-mxrow="${id}" style="--trcol:var(${color})">`;
    const find=findHTML(id);
-   if(!filled)return `${open}<div class="trh">${name}<span class="trgroup trpick">${die}</span><div class="trsrc sub">empty</div>${more}</div></div>${bestHTML(id)}${find}`;
+   if(!filled)return `${open}<div class="trh">${name}<span class="trgroup trpick">${die}</span><div class="trsrc sub">empty</div>${more}${shut}</div></div>${bestHTML(id)}${find}`;
 
    const n=p.n||1,k=p.k||1,on=new Set(p.steps||[]),fit=p.fit||[],i=I.slots?.[id];
    const shift=TR.semis(p.semis||0,p);
@@ -4315,13 +4316,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const rate=lib?`<span class="trgroup trrate"><button class="tbtn${FAV.has(p.sample)?' on':''}" data-mxfav="${id}" title="favorite this sample (in your library, as in the Samples tab)">fav</button><button class="tbtn${TASTE.disliked.has(p.sample)?' on':''}" data-mxnope="${id}" title="not for me: the library stops suggesting this sample">no</button></span>`
     :!os?`<span class="trgroup trrate"><button class="tbtn${p.rated===1?' on':''}" data-mxpart="${id}:1" title="this part works here: teaches the recommendations to deal more like it">+</button><button class="tbtn${p.rated===-1?' on':''}" data-mxpart="${id}:-1" title="this part doesn't work here: teaches the recommendations to deal fewer like it">−</button></span>`:'';
    const audition=os?`<button class="tbtn" data-mxaud="${id}" title="hear it once">▶</button>`:'';
-   const mix=`<button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button>
-    <input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
+   const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
+   const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
    const part=os?`<div class="mxwave mxsteps" data-mxwave="${id}" style="--n:${n*16};--b:${n}"><div class="mxsg">${Array.from({length:n*16},(_,j)=>`<button class="mxst${on.has(j)?' on':''}${on.has(j)&&(p.gate||{})[j]===0.5?' g2':on.has(j)&&(p.gate||{})[j]===0.25?' g4':''}${j%16===0?' bar':j%4===0?' beat':''}" data-mxstep="${id}:${j}" title="bar ${Math.floor(j/16)+1}, beat ${Math.floor(j%16/4)+1}${j%4?' + '+(j%4)+'/16':''}${on.has(j)?' · plays '+({0.5:'the first half',0.25:'the first quarter'}[(p.gate||{})[j]]||'all')+' of the piece · ⇧-click: half, a quarter, all':''}"></button>`).join('')}</div>
     <canvas class="mxosw"></canvas><div class="mxsax">${Array.from({length:n},(_,j)=>`<span style="--f:${fit[j]!=null?Math.max(0,Math.min(1,(fit[j]-0.5)*2)).toFixed(2):0}" title="${fit[j]!=null?`fits this bar's harmony ${Math.round(fit[j]*100)}%`:''}">${j+1}</span>`).join('')}</div><i></i></div>`
     :`<div class="mxwave trwave" data-mxwave="${id}" tabindex="0" aria-label="${TR.name(R)} waveform"><canvas></canvas><i></i><span class="trtip" hidden></span>${TR.zoomButtons}</div>`;
-   return `${open}<div class="trh">${name}<span class="trgroup trpick">${die}${audition}${history}</span>${src}${rate}<div class="trbars">${os?cycle:TR.barsText(p)}</div>
-    <span class="trgroup">${TR.num(id,'st')}${TR.num(id,'ct')}</span><span class="trgroup">${mix}</span>${more}</div>
+   return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${audition}${history}</span>${src}${rate}<div class="trbars">${os?cycle:TR.barsText(p)}</div>
+    <span class="trgroup">${TR.num(id,'st')}${TR.num(id,'ct')}</span><span class="trgroup">${mix}</span>${more}${shut}</div>
     ${part}${TR.fxHTML(id)}</div>${trimHTML(id)}${spliceHTML(id)}${bestHTML(id)}${find}`;
   };
   L.innerHTML=`<div class="mx"><div class="mxtop">
@@ -4362,7 +4363,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(!t||t.disabled)return;const ds=t.dataset;
   if(t.id==='mxplay'){play(!MX.on);return}if(t.id==='mxall'){await rollAll();return}
   if(t.id==='mxadd'){const id='s'+Date.now().toString(36);MX.order.push(id);MX.roles[id]=$('mxaddrole').value;save();draw();await roll(id);if(!MX.on)play(true);return}
-  if(ds.mxrm){const id=ds.mxrm;retire(id);delete MX.slots[id];delete MX.roles[id];MX.order=MX.order.filter(x=>x!==id);if(MX.find&&MX.find.stem===id)MX.find=null;await sync();return}
+  if(ds.mxrm||ds.mxshut){const id=ds.mxrm||ds.mxshut;retire(id);delete MX.slots[id];delete MX.roles[id];MX.order=MX.order.filter(x=>x!==id);if(MX.find&&MX.find.stem===id)MX.find=null;await sync();return}
   if(t.id==='mxfx'){MX.fx=MX.fx===false;MX.order.forEach(id=>{if(MX.slots[id]){initHarm(id);apply(id)}});save();draw();return}
   if(ds.mxeqon){const p=MX.slots[ds.mxeqon];p.eqOn=p.eqOn===false;apply(ds.mxeqon);save();draw();return}
   if(ds.mxrevon){const p=MX.slots[ds.mxrevon];p.revOn=p.revOn===false;apply(ds.mxrevon);save();draw();return}

@@ -1944,9 +1944,14 @@ def test_track_header_holds_every_control(site, page):
         assert page.inner_text(f"{row} .trname").strip() == word
         h = _box(page, f"{row} .trh")
         for sel in (".trname", ".mxsrc", ".trbars", f'[data-v="{slot}:st"]', f'[data-v="{slot}:ct"]', "[data-mxroll]", f'[data-mxhist="{slot}:-1"]', f'[data-mxhist="{slot}:1"]', "[data-mxsolo]",
-                    "[data-mxmute]", "input[data-mxdb]", "[data-trmore]"):
+                    "[data-mxmute]", "input[data-mxdb]", "[data-trmore]", "[data-mxshut]"):
             b = _box(page, f"{row} .trh {sel}")
             assert b["l"] >= h["l"] - 1 and b["r"] <= h["r"] + 1 and b["r"] <= 1280 and b["r"] > b["l"], (slot, sel, b)
+        # solo and mute come straight after the track's name, before the die; the close button is last and larger
+        name, solo, mute, die = (_box(page, f"{row} .trh {q}") for q in (".trname", "[data-mxsolo]", "[data-mxmute]", "[data-mxroll]"))
+        assert name["r"] <= solo["l"] < mute["l"] and mute["r"] <= die["l"], (slot, name, solo, mute, die)
+        shut, more = _box(page, f"{row} .trh [data-mxshut]"), _box(page, f"{row} .trh [data-trmore]")
+        assert shut["l"] >= more["r"] and shut["r"] - shut["l"] >= 24, (slot, shut, more)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     assert page.locator('[data-mxrow="bass"] .trmenu').is_hidden()
@@ -1962,6 +1967,11 @@ def test_track_header_holds_every_control(site, page):
     os = _one_shot(page)
     assert page.inner_text(f'[data-mxrow="{os}"] .trname').strip() == "One-shot"
     assert page.locator(f'[data-mxrow="{os}"] [data-mxstep]').count() == 16 and page.locator(f'[data-mxrow="{os}"] [data-mxaud]').count() == 1
+    n = page.evaluate("CRATE.MX.order.length")                       # the close button removes its track, in one click
+    page.click('[data-mxshut="other"]')
+    page.wait_for_function("!CRATE.MX.order.includes('other')&&!document.querySelector('[data-mxrow=other]')", timeout=10000)
+    assert page.evaluate("CRATE.MX.order.length") == n - 1
+
 
 
 PIXEL = """([slot,x,y])=>{const c=document.querySelector(`[data-mxwave="${slot}"] canvas`),k=c.width/c.clientWidth,

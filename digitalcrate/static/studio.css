@@ -183,6 +183,9 @@ body.mash .projbar{display:none}
 .trbars{font-size:11px;color:var(--mute)}.trgroup{display:inline-flex;align-items:center;gap:3px}
 .trh .tbtn{display:inline-flex;align-items:center;justify-content:center;min-width:23px;height:22px;padding:1px 5px}
 .trh .tbtn:disabled{opacity:.35}.trh select{padding:1px 3px;font-size:11px}
+/* the track's close button: last in the row, larger than the rest, red when pointed at */
+.trh .tbtn.trx{min-width:26px;font-size:18px;line-height:1;font-weight:600;color:var(--fg,#e6e6e6);border-color:#6b4a4a}
+.trh .tbtn.trx:hover,.trh .tbtn.trx:focus-visible{background:#d96c6c;border-color:#d96c6c;color:#111}
 .trh input[type=range]{width:85px}.trh [data-trmore]{font-size:16px}.trk.open [data-trmore]{border-color:var(--acc)}
 .trk .mxwave{min-width:0;height:58px}.trk .mxwave canvas{height:100%}
 .trmenu{display:none;position:absolute;z-index:3;right:6px;top:28px;width:172px;padding:4px;background:#161a20;border:1px solid var(--line);border-radius:6px;box-shadow:0 5px 16px #0009}
