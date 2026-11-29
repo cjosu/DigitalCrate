@@ -2928,6 +2928,125 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
         page.wait_for_function(f"Math.abs(20*Math.log10(CRATE.MX.slots['{slot}']._c.vol.gain.value/{target}))<0.05", timeout=3000)
 
 
+NOTES_PASS = "from digitalcrate import notes; notes.run(quiet=True); print('NOTES OK')"
+
+
+def _notes_measured(site):
+    """Measure the test library's samples and songs now (notes.py): a fit must not change under a test when the
+    server's own background pass lands."""
+    r = subprocess.run([sys.executable, "-c", NOTES_PASS], env=site["env"], capture_output=True, text=True)
+    assert "NOTES OK" in r.stdout, r.stderr[-2000:]
+
+
+def _sent(page, path):
+    """The state the page last sent with this api call."""
+    return f"((__calls.filter(c=>c[0]==='{path}').pop()||[])[1]||{{}}).state"
+
+
+def test_the_server_is_told_what_you_hear(site, page):
+    """The state sent with a fit says how each track plays (a one-shot's `every`, mute, solo, a splice's pieces), and a
+    muted track is no harmony for another track's deal, whatever it plays."""
+    _mixer(site, page)
+    _notes_measured(site)
+    sid = _one_shot(page)
+    _loaded(page)
+    _calls(page)
+    fits = _sent(page, "api/stems/fits")
+    page.select_option(f'[data-mxevery="{sid}"]', "2")
+    page.wait_for_function(f"{fits}?.slots['{sid}'].every===2")
+    page.click('[data-mxmute="bass"]')
+    page.wait_for_function(f"{fits}?.slots.bass.mute===true")
+    page.click('[data-mxsolo="other"]')
+    page.wait_for_function(f"{fits}?.slots.other.solo===true&&!{fits}.slots.vocals.solo")
+    page.click('[data-mxsolo="other"]')
+    page.click('[data-mxmute="bass"]')
+    page.wait_for_function(f"!{fits}.slots.other.solo&&!{fits}.slots.bass.mute")
+    page.select_option(f'[data-mxevery="{sid}"]', "1")
+    page.evaluate("(p=>{p.cut=[[p.bar0,1],[p.bar0+2,1]];CRATE.mxSync()})(CRATE.MX.slots.vocals)")
+    page.wait_for_function(f"(c=>c&&c.length===2&&c[1][0]===CRATE.MX.slots.vocals.bar0+2)({_sent(page, 'api/stems/info')}?.slots.vocals.cut)")
+    _loaded(page)
+    # Other a tritone from the rest: its chords count for the one-shot until it is muted, and then not at all
+    path = json.dumps(page.evaluate(f"CRATE.MX.slots['{sid}'].sample"))
+
+    def dealt():
+        page.evaluate(f"CRATE.mxRoll('{sid}', true, {path})")
+        _loaded(page)
+        return page.evaluate(f"CRATE.MX.slots['{sid}'].fit")
+    page.evaluate("CRATE.TR.set('other','st',6)")
+    _loaded(page)
+    apart = dealt()
+    page.evaluate("CRATE.TR.set('other','st',0)")
+    _loaded(page)
+    along = dealt()
+    page.click('[data-mxmute="other"]')
+    muted = dealt()
+    page.evaluate("CRATE.TR.set('other','st',6)")
+    _loaded(page)
+    assert apart != along                                   # heard, where Other sits changes the fit
+    assert dealt() == muted                                 # muted, it doesn't
+    assert page.evaluate(f"{_sent(page, 'api/stems/oneshot')}.slots.other.mute") is True
+
+
+def test_a_one_shot_shows_the_shift_it_plays_at(site, page):
+    """After a key change a one-shot's label says the shift it now plays at (its sample's key to the mixer's, as
+    conform plays it, plus your semitones), and its per-bar fit follows, without dealing it again."""
+    import sqlite3
+    _mixer(site, page)
+    # the test library's one-shots are drum hits: a short tone filed in D, for this test only
+    path = "Vocals/Keyed/keyed_shot_d.wav"
+    f = site["lib"] / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    site.setdefault("tops_cleanup", []).append(f.parent)
+    t = np.arange(SR) / SR
+    y = (0.3 * np.sin(2 * np.pi * 293.66 * t) * np.minimum(1, (1 - t) / 0.1)).astype(np.float32)
+    sf.write(f, np.stack([y, y]).T, SR)
+    db = sqlite3.connect(site["lib"] / "_data" / "samples.sqlite")
+    ch = [0.0] * 12
+    ch[2] = 1.0
+    db.execute("INSERT INTO samples (id, track_id, category, subtype, kind, dur, key, scale, key_from, chroma, path) "
+               "SELECT 'keyedshotd', track_id, 'Vocals', 'Vocal Chop', 'oneshot', 1.0, 'D', 'major', 'file', ?, ? FROM samples LIMIT 1",
+               (json.dumps(ch), path))
+    db.commit()
+    try:
+        page.evaluate(f"(()=>{{CRATE.MX.order.push('kshot');CRATE.MX.roles.kshot='oneshot';return CRATE.mxRoll('kshot',true,{json.dumps(path)})}})()")
+        page.wait_for_function("CRATE.MX.slots.kshot&&CRATE.MX.slots.kshot.key==='D'&&CRATE.MX.slots.kshot.buf", timeout=120000)
+        page.evaluate("CRATE.TR.set('kshot','st',1)")
+        _loaded(page)
+        _calls(page)
+        for key in ("C", "E"):
+            page.select_option("#mxkey", key)
+            _loaded(page)
+            semis = page.evaluate(f"fetch('api/conform/info?path={path}&key={key}').then(r=>r.json()).then(j=>j.semis)")
+            want = semis + 1
+            text = "D" + (f" {'+' if want > 0 else ''}{want} st" if want else "") + " ·"
+            page.wait_for_function("t=>{const p=CRATE.MX.slots.kshot;return p._live&&p._live.fit.length===(p.n||1)&&document.querySelector('[data-mxrow=\"kshot\"] .mxsrc .sub').textContent.includes(t)}",
+                                   arg=text, timeout=30000)
+        assert page.evaluate("__calls.filter(c=>c[0]==='api/stems/oneshot').length") == 0      # nothing dealt again
+    finally:
+        db.execute("DELETE FROM samples WHERE id='keyedshotd'")
+        db.commit()
+        db.close()
+
+
+def test_another_take_of_a_spliced_part_plays_and_keeps_its_cents(site, page):
+    """⋯ → Other takes on a spliced part: the next take plays as a loop (the splice goes, as when you move the loop), and
+    keeps the part's cents (the same song, the same tuning)."""
+    _mixer(site, page)
+    page.evaluate("CRATE.TR.set('other','ct',30)")
+    _loaded(page)
+    page.evaluate("(p=>{p.cut=[[p.bar0,1],[p.bar0+2,1]];CRATE.mxSync()})(CRATE.MX.slots.other)")
+    page.wait_for_function("(p=>p.buf&&!p._loading&&p._playingLoop&&p._playingLoop.cut)(CRATE.MX.slots.other)", timeout=120000)
+    b0 = page.evaluate("CRATE.MX.slots.other.bar0")
+    _calls(page)
+    _more(page, "other")
+    page.click('[data-mxalt="other"]')
+    page.wait_for_function(f"(p=>p.bar0!=={b0}&&p.buf&&!p._loading&&p._playingLoop&&!p._playingLoop.cut)(CRATE.MX.slots.other)", timeout=120000)
+    assert page.evaluate("[CRATE.MX.slots.other.cut,CRATE.MX.slots.other.ct]") == [None, 30]
+    r = page.evaluate("__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='other').pop()[1]")
+    assert r.get("cut") is None and r["bar0"] == page.evaluate("CRATE.MX.slots.other.bar0")
+    assert r["semis"] == pytest.approx(page.evaluate("CRATE.MX.info.slots.other.semis") + 0.3)
+
+
 def test_other_take_keeps_driven_harmonics_if_render_fails(site, page):
     _mixer(site, page)
     p = "CRATE.MX.slots.other"
@@ -4020,3 +4139,37 @@ def test_a_mashup_left_playing_can_be_stopped_from_another_tab(site, page):
     page.click("#mxstopg")
     page.wait_for_function("!CRATE.MX.on")
     assert page.is_hidden("#mxstopg")
+
+
+def test_a_one_shot_cycle_can_be_sixteen_bars(site, page):
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    os = _one_shot(page)
+    page.select_option(f'[data-mxlen="{os}"]', "16")
+    page.wait_for_function(f"CRATE.MX.slots['{os}'].n===16&&document.querySelectorAll('[data-mxrow=\"{os}\"] [data-mxstep]').length===256")
+    page.click(f'[data-mxstep="{os}:250"]')                          # a hit in the last bar, where the 8-bar grid ended at 127
+    assert 250 in page.evaluate(f"CRATE.MX.slots['{os}'].steps")
+    first, last = _box(page, f'[data-mxstep="{os}:0"]'), _box(page, f'[data-mxstep="{os}:255"]')
+    assert last["r"] <= 1280 and last["r"] > last["l"] and first["r"] > first["l"]          # every step still has a width, inside the page
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.select_option(f'[data-mxlen="{os}"]', "8")                  # shorter again: the hit past the end goes
+    page.wait_for_function(f"CRATE.MX.slots['{os}'].n===8")
+    assert 250 not in page.evaluate(f"CRATE.MX.slots['{os}'].steps")
+
+
+def test_every_second_pass_keeps_the_playhead_on_the_grid(site, page):
+    """"every 2nd" plays the cycle on alternate passes: the playhead still crosses the grid once a pass (it used to take
+    two passes to cross, so it sat nowhere near the hits), faint on the pass that is sat out."""
+    _mixer(site, page)
+    os = _one_shot(page)
+    page.select_option(f'[data-mxlen="{os}"]', "1")
+    page.select_option(f'[data-mxevery="{os}"]', "2")
+    page.wait_for_function(f"CRATE.MX.slots['{os}'].every===2&&CRATE.MX.slots['{os}'].n===1")
+    page.evaluate(f"""()=>{{window.__ph={{full:0,faint:0}};setInterval(()=>{{const e=document.querySelector('[data-mxwave="{os}"] i');
+        if(!e||!CRATE.MX.on)return;const x=parseFloat(e.style.left)||0,k=e.style.opacity?'faint':'full';__ph[k]=Math.max(__ph[k],x)}},20)}}""")
+    _loaded(page)
+    if not page.evaluate("CRATE.MX.on"):                             # (adding a one-shot may have started it already)
+        page.click("#mxplay")
+    page.wait_for_function("CRATE.MX.on&&__ph.full>85&&__ph.faint>85", timeout=40000)   # both kinds of pass reach the right edge
+    page.click("#mxplay")                                            # stop
+    page.wait_for_function("!CRATE.MX.on")

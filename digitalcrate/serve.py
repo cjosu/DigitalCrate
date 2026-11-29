@@ -674,9 +674,13 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(dict(logged=SM.outcomes(req.get("out") or [])))
                 if what == "render":
                     with_tops = req["stem"] in SM.DRUM_ROLES and SM.tops_prepared(req["track"])
+                    cut, xf = req.get("cut"), req.get("xf") or 0
+                    if isinstance(cut, str):  # a stem one-shot's pieces as its sample names them (stems.cut_key, ~xf)
+                        text, _, x = cut.partition("~")
+                        cut, xf = SM.parse_cut(text), int(x or 0)
                     f = SM.render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
                                   req.get("k") or 1, legacy=req.get("legacy") is True, with_tops=with_tops, cond=req.get("cond"),
-                                  cut=req.get("cut"), xf=req.get("xf") or 0)
+                                  cut=cut, xf=xf)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
                                            whole=req["stem"] == "drums" and not with_tops))
                 if what == "peaks":
@@ -710,6 +714,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(dict(part=part, info=SM.info(state)))
                 if what == "info":
                     return self._json(SM.info(state))
+                if what == "fits":  # the one-shot and pad tracks' fit and shift as things are now (no deal)
+                    fits = SM.sample_fits(state)
+                    self._notes()
+                    return self._json(dict(fits=fits))
                 if what == "alts":
                     return self._json(dict(alts=SM.alts(state, req["slot"])))
                 if what == "save":

@@ -76,24 +76,38 @@ the strip doesn't play them), and learning from which one-shots you keep beyond 
 measured at 36 positions an octave, which gives its tuning (cents off the grid, and how steady) and the share of its
 energy on each note, read on its own grid with the floor taken off. Each bar of the cycle gets a worth per note from
 what the other tracks play: 1 for a chord tone (the chords of the stem parts' own bars, shifted as the parts are, and
-the notes that stand out in the other one-shot and pad tracks), 0.25 for another note of the key, 0 for a note of
-the key a semitone above a chord tone, -1 for a note outside the key. The fit is the sample's shares times those
-worths, cut to 0..1. A sample that sits steadily 8 cents or more off the other tracks' tuning is dealt with the cents
-that bring it in. The earlier fit (the cosine of two 12-note chromas) matched vague samples to any harmony at
-95-98% and ignored tuning; it stays selectable (`fit: old` in `_data/reco/settings.json`). The logged deals can't
-tell the two apart yet (14 kept one-shots of 144 dealt): this one is judged by ear. On 40 steady samples the tuning
-agreed with a pitch tracker within 15 cents for 85%.
+the notes that stand out in the other one-shot and pad tracks), 0.25 for another note of the key, 0 for a note of the
+key a semitone above a chord tone, -1 for a note outside the key. The fit is the sample's shares times those worths,
+cut to 0..1. A sample that sits steadily 8 cents or more off the other tracks' tuning is dealt with the cents that
+bring it in; where that retune crosses half a semitone (+40 cents raised 42) its notes are counted a semitone up,
+where they will sound. The other one-shot and pad tracks' notes are counted where they play now: shifted from the
+sample's filed key to the mixer's current key plus their offset, not by the semitones stored when they were dealt
+(stale once the key moved). Only the tracks you hear count: a muted track, or one soloed away, is no harmony and no
+part of the shared tuning (in the saved mixes, where many tracks are muted, this moved 58 of 131 fits by more than
+0.1). Each track is read as it loops: a stem part over all its bars (a splice over its pieces, a rest adding nothing),
+a one-shot on its own cycle and how often it comes, a pad held through, a stem part turned into a one-shot where its
+hits fall. Over the length where they all come round together (at most 32 bars), each bar of the sample's cycle gets
+the mean worth of the bars it plays over: a note is a full chord tone only if it is one every time (this moved 9 of
+131). The fit and the shift shown on a one-shot or pad track follow the mix as it changes, without a new deal. The
+earlier fit (the cosine of two 12-note chromas) matched vague samples to any harmony at 95-98% and ignored tuning; it
+stays selectable (`fit: old` in `_data/reco/settings.json`). The logged deals can't tell the two apart yet (14 kept
+one-shots of 144 dealt): this one is judged by ear. On 40 steady samples the tuning agreed with a pitch tracker within
+15 cents for 85%.
 
 **How a stem part's fit is scored** (`stems.chord_fit`, `stemfit: new | old`). Each bar's chord (its three strongest
-notes where no chord is known) against the same per-bar worths: 1 when every chord tone is one of the other tracks',
-0.5 when none is but all are in the key, 0 when all are outside it. One-shot and pad tracks count as harmony here
-too. A part from a song that sits steadily 8 cents or more off the others' tuning is dealt with the cents that
-bring it in. Measured on the saved mixes (20-22 distinct saved parts, the same song elsewhere in the mix left out):
-as a feature, chord overlap ranked the saved part above a random candidate 74% of the time [67, 81] and tuning
-closeness 74% [65, 83], the cosine of the bars' chromas it replaces 54% [44, 65]. In the dice itself (the saved
-song's best part against every other song's), the fit went from 0.52 to 0.65 (+0.13 [-0.03, +0.30]) and the whole
-score from 0.66 to 0.69 (+0.035 [-0.006, +0.073]): better, the interval touching zero, so not shown by the
-switching rule; it is on by request, to judge by ear, and the old fit stays selectable.
+notes where no chord is known) against the same per-bar worths, read the same way over the tracks you hear: 1 when
+every chord tone is one of the other tracks', 0.5 when none is but all are in the key, 0 when all are outside it.
+One-shot and pad tracks count as harmony here too. A part from a song that sits steadily 8 cents or more off the
+others' tuning is dealt with the cents that bring it in. Where the others' tuning is across the half-semitone line
+from the song's (+45 against -45), it is brought in the long way (+90, not -10, which would play its C as their B), so
+its named notes sound where they are scored; a part already in that was tuned the short way is scored a semitone off,
+where it sounds. No saved pair of parts is like that; 3.4% of the library's song pairs are. Its takes are ranked, and
+what you do with it logged, at the semitones and cents it plays at. Measured on the saved mixes (20-22 distinct saved
+parts, the same song elsewhere in the mix left out): as a feature, chord overlap ranked the saved part above a random
+candidate 74% of the time [67, 81] and tuning closeness 74% [65, 83], the cosine of the bars' chromas it replaces 54%
+[44, 65]. In the dice itself (the saved song's best part against every other song's), the fit went from 0.52 to 0.65
+(+0.13 [-0.03, +0.30]) and the whole score from 0.66 to 0.69 (+0.035 [-0.006, +0.073]): better, the interval touching
+zero, so not shown by the switching rule; it is on by request, to judge by ear, and the old fit stays selectable.
 
 ## Limits
 

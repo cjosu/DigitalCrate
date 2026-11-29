@@ -92,6 +92,12 @@ def apart(a, b):
     return (a - b + 50) % 100 - 50
 
 
+def crossed(cents, clarity, ct):
+    """The semitones a sample sounds away from its named notes once retuned by ct cents: profile() names them on its own
+    grid, so a retune past half a semitone (own +40, dealt +42) lands a note up. 0 when its tuning isn't believed."""
+    return int(round((float(cents) + float(ct or 0)) / 100)) if clarity >= STEADY else 0
+
+
 def measure(path):
     """-> (fine as float32 bytes, cents, clarity) of a library sample, or None if it can't be read."""
     import librosa

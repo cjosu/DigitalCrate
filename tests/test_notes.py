@@ -87,6 +87,83 @@ def test_the_fit_prefers_chord_tones_and_tunes_the_sample(mashup, monkeypatch):
     assert old["ct"] == 0 and 0 <= old["why"]["fit"] <= 1
 
 
+def _measured(con, path, pos, cents):
+    from digitalcrate import notes as N
+    f = np.full(36, 0.01, np.float32)
+    f[pos] = 1.0
+    N._tables(con)
+    con.execute("INSERT OR REPLACE INTO sample_notes VALUES (?, ?, ?, 0.3)", (path, f.tobytes(), cents))
+    con.commit()
+    N._N["n"] = -1
+
+
+def test_another_one_shot_counts_on_the_key_it_plays_in_now(mashup, monkeypatch):
+    """A one-shot dealt under another key keeps its old semis; playback shifts it from its filed key to the key now,
+    so its notes count where they sound (an E filed in D plays as D in C, not as F by a stale +1)."""
+    stems, con = mashup
+    lib = stems.library()
+    monkeypatch.setitem(lib[1], "chords", ["C"] * (len(lib[1]["bars"]) - 1))
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    _measured(con, path, 3 * 4, 0.0)                                  # E, in tune
+    slot = dict(stem="oneshot", sample=path, key="D", cat="Vocals", semis=1, off=0, steps=[16], n=2)
+    state = dict(STATE, key="C", slots=dict(STATE["slots"], os1=slot))
+    W, _ = stems.cycle_target(state, 2, con=con)
+    assert W[1, 2] == stems.CHORD and W[1, 5] == stems.AVOID          # D sounds; F (the stale shift) doesn't
+    con.execute("UPDATE samples SET key='D', scale='major', key_from='file' WHERE path=?", (path,))
+    con.commit()
+    old = {k: v for k, v in slot.items() if k not in ("key", "cat")}  # (a slot that doesn't say: looked up)
+    W2, _ = stems.cycle_target(dict(state, slots=dict(STATE["slots"], os1=dict(old, off=2))), 2, con=con)
+    assert W2[1, 4] == stems.CHORD and W2[1, 2] == stems.SCALE        # D-to-C, then 2 up: E
+
+
+def test_a_retune_past_half_a_semitone_scores_the_note_it_lands_on(mashup, monkeypatch):
+    """Named on its own grid (+40 cents), a sample brought to the others' -18 is raised 42 cents: its B sounds as C,
+    its E as F. The fit scores what it will sound at."""
+    stems, con = mashup
+    from digitalcrate import notes as N
+    from digitalcrate.reco import live
+    lib = stems.library()
+    monkeypatch.setitem(lib[1], "chords", ["C"] * (len(lib[1]["bars"]) - 1))
+    monkeypatch.setattr(live, "policy", lambda s: "new")
+    rows = stems._oneshots(con)["rows"]
+    N._tables(con)
+    con.execute("INSERT INTO track_tuning VALUES (1, -18, 0.3)")
+    con.commit()
+    N._T["n"] = -1
+    for i, pos in ((0, 3 * 11 + 1), (1, 3 * 4 + 1)):                  # B, E, each +33 on the fine grid
+        con.execute("UPDATE samples SET key_from='none' WHERE path=?", (rows[i]["path"],))
+        _measured(con, rows[i]["path"], pos, 40.0)
+    stems._OS["n"] = -1
+    state = dict(STATE, key="C")
+    b, e = (stems.oneshot(state, 1, path=rows[i]["path"]) for i in (0, 1))
+    assert b["ct"] == 42 and e["ct"] == 42
+    assert b["why"]["fit"] > 0.9 and e["why"]["fit"] < 0.1           # C (a chord tone); F (rubs against E)
+
+
+def test_another_slot_retuned_past_half_a_semitone_counts_on_its_sounding_note(mashup, monkeypatch):
+    """A one-shot at +40 cents played 42 cents up: its C# sounds as D."""
+    stems, con = mashup
+    lib = stems.library()
+    monkeypatch.setitem(lib[1], "chords", ["C"] * (len(lib[1]["bars"]) - 1))
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    _measured(con, path, 3 * 1 + 1, 40.0)                             # C#, a third sharp on the fine grid
+    slot = dict(stem="oneshot", sample=path, key=None, cat="Vocals", semis=0, off=0, ct=42, steps=[16], n=2)
+    W, _ = stems.cycle_target(dict(STATE, key="C", slots=dict(STATE["slots"], os1=slot)), 2, con=con)
+    assert W[1, 2] == stems.CHORD and W[1, 1] == stems.OUT
+    W0, _ = stems.cycle_target(dict(STATE, key="C", slots=dict(STATE["slots"], os1=dict(slot, ct=0))), 2, con=con)
+    assert W0[1, 1] == stems.CHORD                                    # not retuned: it plays its C#
+
+
+def test_a_sample_filed_in_a_flat_key_is_shifted_to_the_key(mashup):
+    """The library files Eb, Ab and Bb flat: such a sample is shifted (and fitted) as playback shifts it."""
+    stems, con = mashup
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    con.execute("UPDATE samples SET key='Bb', scale='major', key_from='file' WHERE path=?", (path,))
+    con.commit()
+    stems._OS["n"] = -1
+    assert stems.oneshot(dict(STATE, key="C"), 1, path=path)["semis"] == 2
+
+
 def test_a_tops_event_does_not_stop_the_dice_from_learning(mashup):
     """Tops tracks log events too; they have no stem of their own in the dice's model, and must not stop its fit
     (five of them left the dice without its taste term)."""
@@ -136,3 +213,161 @@ def test_stem_parts_fit_by_their_chords_and_come_tuned(mashup, monkeypatch):
     mode["stemfit"] = "old"
     assert stems.stem_target(state, 4, "zz", lib, con) == ("old",)
     assert stems.pick("bass", state, slot="zz", track=3)["ct"] == 0
+
+
+def _chords(monkeypatch, stems, lib, track, chords):
+    """A song's chords bar by bar (the list repeated over its bars)."""
+    nb = len(lib[track]["bars"]) - 1
+    monkeypatch.setitem(lib[track], "chords", [chords[b % len(chords)] for b in range(nb)])
+    stems._CHROMA.pop((track, "tones"), None)
+
+
+def _tuned(con, **cents):
+    from digitalcrate import notes as N
+    N._tables(con)
+    for t, c in cents.items():
+        con.execute("INSERT OR REPLACE INTO track_tuning VALUES (?, ?, 0.3)", (int(t[1:]), c))
+    con.commit()
+    N._T["n"] = -1
+
+
+def test_harmony_is_read_over_the_cycle_the_tracks_make_together(mashup, monkeypatch):
+    """A 4-bar part under a 2-bar one-shot: each of its bars sounds over two different bars of the part, and a note
+    counts fully only if it is a chord tone both times. Another one-shot's own cycle and `every` place its hits."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C", "C", "F", "F"])
+    state = dict(STATE, key="C")
+    W, _ = stems.cycle_target(state, 2, con=con)
+    assert W.shape == (2, 12)
+    assert W[0, 0] == stems.CHORD                                     # C is in C and in F
+    assert W[0, 4] == pytest.approx((stems.CHORD + stems.SCALE) / 2)  # E: a chord tone of C, only in the key in F
+    tgt = stems.stem_target(state, 2, "zz", lib, con)                 # (the stem fit is folded the same way)
+    _chords(monkeypatch, stems, lib, 3, ["C"])
+    assert tgt[1].shape == (2, 12) and stems.chord_fit(lib[3], 0, 2, 0, 1, tgt[1]) < 0.95
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    _measured(con, path, 3 * 3, 0.0)                                  # D#, in tune
+    shot = dict(stem="oneshot", sample=path, key=None, cat="Vocals", semis=0, off=0)
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    four = dict(state, slots=dict(STATE["slots"], os1=dict(shot, n=4, steps=[48])))   # bar 4 of its 4
+    W4, _ = stems.cycle_target(four, 2, con=con)
+    assert W4[1, 3] == pytest.approx((stems.OUT + stems.CHORD) / 2) and W4[0, 3] == stems.OUT
+    every = dict(state, slots=dict(STATE["slots"], os1=dict(shot, n=1, steps=[0], every=2)))   # every second bar
+    assert stems.cycle_target(every, 1, con=con)[0][0, 3] == pytest.approx((stems.OUT + stems.CHORD) / 2)
+    # the scored track's own `every`: it is heard only on the turns it plays (bar 1 of 2 here: always on D#)
+    mine = dict(every, slots=dict(every["slots"], os2=dict(shot, sample="x", n=1, steps=[0], every=2)))
+    assert stems.cycle_target(mine, 1, skip="os2", con=con)[0][0, 3] == stems.CHORD
+
+
+def test_a_song_tuned_across_the_half_semitone_line_is_dealt_the_long_way_and_scored_where_it_sounds(mashup, monkeypatch):
+    """The others at +45, a new song at -45: raised 90 cents its named notes land on theirs (lowered 10, the short
+    way, its C would play as their B). A part already in at -10 is counted a semitone down."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    _chords(monkeypatch, stems, lib, 3, ["C"])
+    _tuned(con, t1=45.0, t3=-45.0)
+    state = dict(STATE, key="C")
+    cents = stems.stem_target(state, 4, "bass", lib, con)[2]
+    assert cents == pytest.approx(45.0)
+    assert stems.tune_ct(con, 3, cents) == 90
+    bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
+    short = dict(state, slots=dict(STATE["slots"], bass=dict(bass, ct=-10)))
+    W, _ = stems.cycle_target(short, 4, con=con)
+    assert W[0, 11] == stems.CHORD and W[0, 6] == stems.CHORD          # B major sounds (B D# F#) with C major
+    W2, _ = stems.cycle_target(dict(short, slots=dict(short["slots"], bass=dict(bass, ct=90))), 4, con=con)
+    assert W2[0, 11] == stems.SCALE and W2[0, 6] == stems.OUT          # raised the long way: C major, as the others
+    taste = {}
+    fit = lambda ct: stems.features("bass", lib[3], 0, 4, short, lib, taste, (0, "major"), 1, "bass", ct=ct, con=con)[0][3]
+    assert fit(90.0) == pytest.approx(1.0) and fit(-10.0) < 0.6       # its own fit, at the cents it plays at
+
+
+def test_only_what_you_hear_counts_as_harmony(mashup, monkeypatch):
+    """A muted track, or one soloed away, is not harmony for the others, nor part of their shared tuning. With every
+    pitched track silent, there is nothing to fit."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    _chords(monkeypatch, stems, lib, 3, ["F#"])
+    _tuned(con, t1=0.0, t3=30.0)
+    bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
+    both = dict(STATE, key="C", slots=dict(STATE["slots"], bass=bass))
+    W, cents = stems.cycle_target(both, 4, con=con)
+    assert W[0, 6] == stems.CHORD and cents == pytest.approx(15.0, abs=0.5)
+    W, cents = stems.cycle_target(dict(both, slots=dict(both["slots"], bass=dict(bass, mute=True))), 4, con=con)
+    assert W[0, 6] == stems.OUT and W[0, 0] == stems.CHORD and cents == pytest.approx(0.0, abs=0.5)
+    solo = dict(both, slots=dict(both["slots"], other=dict(STATE["slots"]["other"], solo=True)))
+    assert stems.cycle_target(solo, 4, con=con)[0][0, 6] == stems.OUT                     # soloed away
+    assert stems.cycle_target(solo, 4, skip="zz", con=con)[0][0, 6] == stems.OUT
+    quiet = dict(both, slots=dict(both["slots"], other=dict(STATE["slots"]["other"], mute=True), bass=dict(bass, mute=True)))
+    assert stems.cycle_target(quiet, 4, con=con) == (None, None)
+    assert stems.stem_target(quiet, 4, "zz", lib, con)[1] is None
+    # the track being dealt for is scored whatever its own mute
+    assert stems.cycle_target(dict(both, slots=dict(both["slots"], bass=dict(bass, mute=True))), 4, skip="bass",
+                              con=con)[0][0, 6] == stems.OUT
+
+
+def test_a_splice_is_scored_on_its_pieces(mashup, monkeypatch):
+    """A spliced part plays its pieces, not the run from its first bar: their chords (a rest adds none, a piece
+    backwards the same ones in reverse order) and their key."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"] * 8 + ["F#"] * 4 + ["D"] * 4 + ["C"] * 8)
+    other = dict(stem="other", track=1, bar0=8, n=4, k=1, off=0)
+    at = lambda cut: stems.cycle_target(dict(STATE, key="C", slots=dict(STATE["slots"], other=dict(other, cut=cut))),
+                                        4, con=con)[0]
+    W = at([[8, 2], [0, 2]])
+    assert [W[j, 6] for j in range(4)] == [stems.CHORD, stems.CHORD, stems.OUT, stems.OUT]   # F# F# C C
+    assert W[2, 0] == stems.CHORD
+    W = at([[8, 2], [None, 2]])
+    assert W[2, 6] == stems.OUT and W[2, 0] != stems.CHORD                                   # a rest: nothing
+    W = at([[15, 2, 1], [0, 2]])                                                             # bars 17, 16 backwards
+    assert W[0, 0] == stems.CHORD and W[0, 2] != stems.CHORD and W[1, 2] == stems.CHORD     # C, then D
+    monkeypatch.setitem(lib[1], "keys", [(0, 0, "major"), (8, 6, "major"), (16, 0, "major")])
+    assert stems._part_key(lib[1], dict(other, cut=[[0, 4]])) == (0, "major")               # its pieces' key
+    assert stems._part_key(lib[1], other) == (6, "major")
+
+
+def test_a_stem_part_turned_into_a_one_shot_is_still_harmony(mashup, monkeypatch):
+    """A part played as a one-shot sounds its bars where its hits fall, at the shift it was turned at."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    _chords(monkeypatch, stems, lib, 3, ["C"])
+    shot = dict(stem="oneshot", sample="stem:3:other:0:2:1:2:0:0", n=4, steps=[0], every=1, off=0, ct=0)
+    state = dict(STATE, key="C", slots=dict(STATE["slots"], os1=shot))
+    W, _ = stems.cycle_target(state, 4, con=con)
+    assert W[0, 6] == stems.CHORD and W[1, 6] == stems.CHORD and W[2, 6] == stems.OUT     # D major for its 2 bars
+    W, _ = stems.cycle_target(dict(state, slots=dict(state["slots"], os1=dict(shot, steps=[32]))), 4, con=con)
+    assert W[0, 6] == stems.OUT and W[2, 6] == stems.CHORD                                 # placed on bar 3
+    assert stems.cycle_target(state, 4, skip="os1", con=con)[0][0, 6] == stems.OUT
+
+
+def test_takes_and_logs_are_scored_at_the_pitch_that_plays(mashup, monkeypatch):
+    """A part moved by your own semitones: its takes are ranked, and its features logged, where it sounds."""
+    import json
+    stems, con = mashup
+    from digitalcrate.reco import live
+    monkeypatch.setattr(live, "policy", lambda s: "w0" if s == "mashup" else "new")
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    _chords(monkeypatch, stems, lib, 3, ["C"])
+    bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
+    at = lambda off: dict(STATE, key="C", slots=dict(STATE["slots"], bass=dict(bass, off=off)))
+    fits = lambda off: [a["why"]["fit"] for a in stems.alts(at(off), "bass") if "why" in a]
+    assert min(fits(0)) > 0.9 and max(fits(6)) < 0.6
+    stems._db().close()
+    for off in (0, 6):
+        stems.log("kept", at(off), "bass")
+    x = [json.loads(r[0]) for r in con.execute("SELECT x FROM stem_events WHERE stem='bass' ORDER BY rowid")]
+    assert x[0][3] > 0.9 and x[1][3] < 0.6 and x[1][2] == -6
+
+
+def test_a_tracks_own_fit_and_shift_follow_the_key(mashup):
+    """sample_fits: a one-shot dealt in C (no shift) is shown, and fitted, where it plays after the key moves to D."""
+    stems, con = mashup
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    _measured(con, path, 0, 0.0)                                       # C
+    slot = dict(stem="oneshot", sample=path, semis=0, off=1, n=2, steps=[0], every=1)
+    got = stems.sample_fits(dict(STATE, key="D", slots=dict(STATE["slots"], os1=slot)))
+    assert got["os1"]["semis"] == 2 and len(got["os1"]["fit"]) == 2 and stems.sample_fits(dict(STATE, slots={})) == {}

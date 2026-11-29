@@ -102,7 +102,8 @@ speed, as now.
   place in the bar. If that takes longer than about 150 ms the loop's edges say the sound is catching up.
 - A waveform is as tall as a slot's is today (58 px).
 
-**3. Pitch.** Two numbers on every track: semitones (−12 to +12) and cents (−50 to +50). Drag up or down (160 px
+**3. Pitch.** Two numbers on every track: semitones (−12 to +12) and cents (−100 to +100: a part can be dealt up to a
+semitone of cents, so its song's named notes land on the others'). Drag up or down (160 px
 is the whole range, shift for a quarter of that speed), arrow keys when focused, double-click for 0. The sound
 follows on release. They add to the shift to the key. Drums and Tops are still never shifted to the key, but they
 take your own semitones and cents (today a drum part can't be pitched at all). A one-shot's are playback speed.
