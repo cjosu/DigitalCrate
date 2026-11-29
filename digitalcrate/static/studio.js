@@ -3253,7 +3253,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const expanded = H.MX.trimOpen === id;
       tail = device('harm', toggle('harm', 'Harmonics', harmOn) + octave, fx && harmOn);
       tail += device('trim', `<span>Trim</span><canvas class="mxtrim" data-mxtrim="${id}" title="drag to choose the piece that plays · drag an edge to adjust · double-click for the whole sample"></canvas>
-        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button><button type="button" class="tbtn trfine" data-mxpropen="${id}" aria-expanded="${!!(H.MX.pr&&H.MX.pr.id===id)}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole cycle · for a part only, Shift-drag across its steps or drag along the bar numbers">Pitch</button>`);
+        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button><button type="button" class="tbtn trfine" data-mxpropen="${id}" aria-expanded="${!!(H.MX.pr&&H.MX.pr.id===id)}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole cycle · for a part only, drag across the waveform or the bar numbers under the steps (or Shift-drag across the steps)">Pitch</button>`);
     } else {
       tail = device('harm', '<span class="trfxlabel">Harmonics</span>' + num('harm', 'amount') + octave, fx && BLEND.harmAmt(p) > 0);
       const role = H.role(id);
@@ -4328,7 +4328,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    ${D?D.options.map(o=>`<button class="tbtn${o.semis===D.now?' on':''}" data-mxprpick="${o.semis}" title="${st_(o.semis)} from where it plays without the area${o.fit!=null?` · fits the other tracks ${Math.round(o.fit*100)}% over bar${D.bars.length===1?'':'s'} ${D.bars.join(', ')}`:''}">${o.chord?esc(signs(o.chord))+(o.deg?' · '+esc(signs(o.deg)):''):st_(o.semis)}${o.semis?'':' (as it is)'} <span class="sub">${o.chord?st_(o.semis):''}${pc(o.fit)}</span></button>`).join(''):''}
    <span class="mxlab">free</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${D?D.now:0}" title="any shift, in semitones (-12 to 12)"><span class="mxlab">st</span><button class="tbtn" data-mxprfree="1">apply</button>
    ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}
-   <span class="sub mxprhint">${os?'For a part of the track only: Shift-drag across its steps, or drag along the bar numbers under them.':'For a part of the loop only: Shift-drag along the waveform inside the loop (Shift-click: one beat). Click a band to change it.'}</span></div>`}
+   <span class="sub mxprhint">${os?'For a part of the track only: drag across the waveform or the bar numbers under the steps (or Shift-drag across the steps).':'For a part of the loop only: Shift-drag along the waveform inside the loop (Shift-click: one beat). Click a band to change it.'}</span></div>`}
  async function prOpen(id,a,b){const p=MX.slots[id];if(!prOK(id,p))return;MX.best=null;MX.find=null;if(MX.trimOpen===id)MX.trimOpen=null;const M=MX.pr={id,a,b,loading:true};draw();
   try{M.data=await api('api/stems/shifts',{state:state(),slot:id,a,b})}catch(e){M.err='no options: '+e.message}
   if(MX.pr===M){M.loading=false;draw()}}
@@ -4880,8 +4880,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // plays). A click on an area's band opens its menu again.
  {let ad=null;const stepAt=(box,x)=>{const g=box.querySelector('.mxsg').getBoundingClientRect(),L=+getComputedStyle(box).getPropertyValue('--n')||16;return Math.max(0,Math.min(L-1,Math.floor((x-g.left)/g.width*L)))};
   L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const box=e.target.closest('.mxsteps[data-mxwave]');if(!box)return;
-   const id=box.dataset.mxwave,p=MX.slots[id],row=e.target.closest('.mxsax,.mxprb'),grid=e.target.closest('.mxsg');if(!prOK(id,p)||!(row||(grid&&e.shiftKey)))return;
-   if(row)e.preventDefault();const s=stepAt(box,e.clientX);ad={id,box,s0:s,s1:s,moved:false,band:e.target.closest('[data-mxprband]')?.dataset.mxprband,ptr:e.pointerId}});
+   const id=box.dataset.mxwave,p=MX.slots[id],row=e.target.closest('.mxsax,.mxprb'),grid=e.target.closest('.mxsg');const open=!grid&&!row&&!e.target.closest('button');  // (the waveform under the steps: a plain drag selects there too)
+   if(!prOK(id,p)||!(row||open||(grid&&e.shiftKey)))return;
+   if(row||open)e.preventDefault();const s=stepAt(box,e.clientX);ad={id,box,s0:s,s1:s,moved:false,band:e.target.closest('[data-mxprband]')?.dataset.mxprband,ptr:e.pointerId}});
   window.addEventListener('pointermove',e=>{if(!ad||e.pointerId!==ad.ptr)return;const s=stepAt(ad.box,e.clientX);if(s===ad.s1&&!ad.moved)return;ad.s1=s;if(s!==ad.s0)ad.moved=true;if(!ad.moved)return;
    const L=+getComputedStyle(ad.box).getPropertyValue('--n')||16,a=Math.min(ad.s0,s),b=Math.max(ad.s0,s)+1;
    let sel=ad.box.querySelector('.mxprsel');if(!sel){sel=document.createElement('span');sel.className='mxprsel';ad.box.appendChild(sel)}

@@ -4400,6 +4400,13 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "Shift-drag" in page.inner_text(".mxprm")
     page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
+    wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()        # a plain drag over the waveform selects too
+    y = wave["y"] + wave["height"] / 2
+    page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down()
+    page.mouse.move(wave["x"] + wave["width"] * 0.98, y, steps=6); page.mouse.up()
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16]
+    page.keyboard.press("Escape"); page.wait_for_function("!CRATE.MX.pr")
     page.click(f'[data-mxtrimopen="{os}"]')                                        # with Shape open, Pitch takes its place
     page.wait_for_selector(".mxtrimbox")
     page.click(f'[data-mxpropen="{os}"]')

@@ -191,8 +191,8 @@ Hover over the song for the full name and why that part was picked.
   the first half of the piece, then a quarter, then all of it again. The **Harmonics** switch adds overtones to
   low one-shots.
 - **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another chord of the key. **Pitch**
-  (beside Shape) opens the choices for the whole cycle. For a part only, **Shift-drag**
-  across the track's steps (or drag along its bar numbers) to choose an area, snapped to 16ths; a Shift-click on a
+  (beside Shape) opens the choices for the whole cycle. For a part only, drag across the
+  waveform under the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths; a Shift-click on a
   single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
   chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
   single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
