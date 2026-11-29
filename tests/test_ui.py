@@ -4400,6 +4400,19 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "Shift-drag" in page.inner_text(".mxprm")
     page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
+    # a hit that rings into an area (not held): the part of the sound under the area plays at its shift, then it goes on
+    got = page.evaluate(f"""(async()=>{{const MX=CRATE.MX,p=MX.slots['{os}'],keep=[p.steps,p.trim,p.pr,p.hold];
+      p.steps=[0];p.trim=null;p.hold=false;p.pr=[[1,2,12]];p._next=null;
+      const S=AudioBufferSourceNode.prototype,start=S.start,seen=[];
+      S.start=function(...a){{if(this.buffer===p.buf)seen.push([+a[0].toFixed(3),+this.playbackRate.value.toFixed(3),+(a[1]||0).toFixed(3)]);return start.apply(this,a)}};
+      const was=MX.on;CRATE.mxPlay(true);await new Promise(r=>setTimeout(r,700));CRATE.mxPlay(false);S.start=start;
+      const out={{seen:seen.slice(0,3),t0:MX.t0,st:240/MX.bpm/16,dur:p.buf.duration}};[p.steps,p.trim,p.pr,p.hold]=keep;if(!keep[2])delete p.pr;p._next=null;if(was)CRATE.mxPlay(true);return out}})()""")
+    if got["dur"] > 2.2 * got["st"]:                                               # (long enough to reach past the area)
+        (t1, r1, f1), (t2, r2, f2), (t3, r3, f3) = got["seen"]
+        base = r1
+        assert abs(r2 / base - 2) < 1e-3 and abs(r3 / base - 1) < 1e-3              # an octave up inside the area only
+        assert abs((t2 - t1) - got["st"]) < 0.01 and abs((t3 - t2) - got["st"]) < 0.01   # on the steps
+        assert abs((f2 - f1) - got["st"] * base) < 0.01 and abs((f3 - f2) - got["st"] * 2 * base) < 0.01   # from where it had got to
     page.click(f'[data-mxpropen="{os}"]')                                          # a free shift: typed, kept through a redraw, Enter sets it
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     before = page.evaluate(f"JSON.stringify(CRATE.MX.slots['{os}'].pr||null)")

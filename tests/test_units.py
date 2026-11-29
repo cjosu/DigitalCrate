@@ -1483,6 +1483,11 @@ def test_one_shot_export_renders_pitch_areas(tmp_path, monkeypatch):
     assert len(c) == len(a) and abs(hz(c, 2, 7) - 220) < 12 and abs(hz(c, 9, 15) - 440) < 12
     env = np.abs(c[int(7.5 * step):int(7.5 * step) + 6600]).reshape(-1, 220).max(1)   # across the edge: no hole
     assert env.min() > 0.2
+    rung = dict(sample=sample.name, steps=[0], n=1, pr=[[8, 12, 12]])          # not held: it rings into the area and out again
+    stems.oneshot_loop(rung, 100, None, tmp_path / "d.wav")
+    d = read(tmp_path / "d.wav")
+    assert len(d) == len(a) and abs(hz(d, 2, 7) - 220) < 12 and abs(hz(d, 9, 11) - 440) < 12 and abs(hz(d, 13, 15) - 220) < 12
+    assert np.abs(d[int(7.5 * step):int(7.5 * step) + 6600]).reshape(-1, 220).max(1).min() > 0.2
 
 
 def test_a_sample_is_judged_where_the_tracks_hits_are():

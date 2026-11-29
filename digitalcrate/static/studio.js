@@ -4010,6 +4010,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(hold>0){const h=osLoop(p);if(h){q.buf=h.buf;q.loop=[h.a,h.b];q.out=hold;q.len=undefined}else q.out=Math.min(q.out,hold)}
   if(o.adv){if(q.loop){const [a,b]=q.loop;let f=q.from+o.adv;if(f>=b)f=a+(f-a)%(b-a);q.from=f}  // (round its seamless loop, where it has got to)
    else{const left=q.len-o.adv;if(left<=0.005)return null;q.from+=o.adv;q.len=left;q.out=Math.min(left/q.rate,hold>0?hold:Infinity)}}
+  if(o.cap)q.out=Math.min(q.out,o.cap);  // (a sound ringing into an area: this piece stops where the pitch changes)
   const fi=Math.min(q.out/2,Math.max(0.003,o.fi??(p.fin||0)/1000)),fo=Math.min(q.out/2,Math.max(0.003,o.fo??(p.fout||0)/1000));
   const src=AC.createBufferSource(),g=AC.createGain();src.buffer=q.buf;src.playbackRate.value=q.rate;src.connect(g);g.connect(p._c.in);
   g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(1,when+fi);g.gain.setValueAtTime(1,when+q.out-fo);g.gain.linearRampToValueAtTime(0,when+q.out);
@@ -4017,17 +4018,20 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   else if(q.len===undefined||q.out<q.len/q.rate-1e-4){src.start(when,q.from);src.stop(when+q.out+0.02)}
   else src.start(when,q.from,q.len);
   src.onended=()=>osLive.delete(src);return src}
- // a hit at step k plays at the pitch of the area it starts in; a held one is split where an area begins or ends (on the
+ // a hit at step k starts at the pitch of the area it starts in, and is split wherever an area begins or ends while it
+ // sounds (held or just ringing), so an area shifts the part of the sound that lies under it (on the
  // steps of the mixer's clock, so "every 2nd / 4th" holds split too), each piece going on from where the sample had got
- // to, at its own pitch, the joins crossfaded over 25 ms. A hit that isn't held keeps its pitch to its end (tape-style).
+ // to, at its own pitch, the joins crossfaded over 25 ms (tape-style: a piece shifted up also runs faster).
  const PRXF=0.025;
  function osHits(id,p,k,when,frac,hold,st,cyc){const r0=TR.prAt(p.pr,k%cyc);
-  if(!(hold>0)||!(p.pr||[]).length)return [osHit(id,p,when,frac,hold,{r:r0})];
-  const n=Math.round(hold/st),cuts=[];for(let j=1,r=r0;j<n;j++){const x=TR.prAt(p.pr,(k+j)%cyc);if(x!==r){cuts.push([j,x]);r=x}}
+  if(!(p.pr||[]).length)return [osHit(id,p,when,frac,hold,{r:r0})];
+  const held=hold>0,n=held?Math.round(hold/st):Math.ceil(osPlay(p,p.buf,p.wbuf,frac,0).len/0.5/st)+1,cuts=[];  // (not held: as far as it can ring, an octave down)
+  for(let j=1,r=r0;j<n;j++){const x=TR.prAt(p.pr,(k+j)%cyc);if(x!==r){cuts.push([j,x]);r=x}}
   if(!cuts.length)return [osHit(id,p,when,frac,hold,{r:r0})];
-  const out=[],end=MX.t0+k*st+hold;let t=when,r=r0,adv=0;
+  const out=[],end=held?MX.t0+k*st+hold:Infinity;let t=when,r=r0,adv=0;
   for(let i=0;i<=cuts.length;i++){const last=i===cuts.length,t1=last?end:MX.t0+(k+cuts[i][0])*st,dur=t1-t;
-   if(dur>0.003){const s=osHit(id,p,t,frac,dur+(last?0:PRXF),{r,adv,fi:i?PRXF:undefined,fo:last?undefined:PRXF});if(!s)break;out.push(s);adv+=dur*osPlay(p,p.buf,p.wbuf,1,r).rate}
+   if(dur>0.003){const o={r,adv,fi:i?PRXF:undefined,fo:last?undefined:PRXF};if(!held&&!last)o.cap=dur+PRXF;
+    const s=osHit(id,p,t,frac,held?dur+(last?0:PRXF):0,o);if(!s)break;out.push(s);adv+=dur*osPlay(p,p.buf,p.wbuf,1,r).rate}
    if(!last){t=Math.max(t,t1);r=cuts[i][1]}}
   return out}
  function osTick(){if(!MX.on)return;const now=AC.currentTime,st=barLenM()/16;

@@ -2661,8 +2661,9 @@ def oneshot_warp(path, key, trim, beats, bpm, semis=0):
 def oneshot_loop(p, bpm, key, out, areas=True):
     """A one-shot slot's pattern as a loop: its sample (shifted to the key, trimmed, at your pitch offset) at each of
     its steps, in a file exactly as long as the pattern takes to come round (cycle x every). -> beats
-    areas: pitch areas rendered in, as the mixer plays them: a hit at its step's shift (pitch and length together; a
-    warped piece keeps its length); a held hit changes pitch at each area edge and carries on from where it was."""
+    areas: pitch areas rendered in, as the mixer plays them: a hit starts at its step's shift (pitch and length
+    together; a warped piece keeps its length) and, held or just ringing, changes pitch at each area edge while it
+    sounds, carrying on from where it was."""
     import soundfile as sf
     from .stretch import repitch
     warped = bool(p.get("warp"))
@@ -2719,6 +2720,53 @@ def oneshot_loop(p, bpm, key, out, areas=True):
     loop = np.zeros((2, N), np.float32)
     step = 60.0 / float(bpm) / 4 * C.SR
     steps_ = sorted(int(v) for v in p.get("steps") or [])
+    def ring(st, frac):
+        """A hit that isn't held, as it rings: it starts at its step's shift and changes pitch wherever an area begins
+        or ends while it sounds, going on from where the sample had got to (as the mixer plays it)."""
+        r0 = _pr_at(pr, st % (16 * n))
+        if not pr:
+            return hit(frac)
+        total = max(1, int(y.shape[1] * frac))  # (of the piece at its own pitch; a warped piece is as long at any shift)
+        rate = (lambda r: 1.0) if warped else (lambda r: 2 ** (r / 12))
+        runs, used, j = [], 0.0, 0
+        while used < total and j < 16 * n * every * 2:
+            r = _pr_at(pr, (st + j) % (16 * n))
+            if runs and runs[-1][1] == r:
+                runs[-1][0] += 1
+            else:
+                runs.append([1, r])
+            used += step * rate(r)
+            j += 1
+        if len(runs) < 2:
+            return hit(frac, at(r0))
+        xf_, pos, parts = int(0.012 * C.SR), 0.0, []
+        for i, (c, r) in enumerate(runs):
+            take = c * step * rate(r)
+            lim = total if i == len(runs) - 1 else min(total, int(pos + take) + int(xf_ * rate(r)))
+            src = at(r) if warped else y
+            piece = src[:, int(pos):lim]
+            if not piece.shape[1]:
+                break
+            piece = (repitch(piece, r) if r and not warped else piece.copy())
+            if i < len(runs) - 1:
+                want = int(round(c * step)) + xf_
+                piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
+            parts.append(piece)
+            pos += take
+        out = np.zeros((2, sum(q.shape[1] for q in parts)), np.float32)
+        ramp = np.sin(np.linspace(0, np.pi / 2, xf_, dtype=np.float32))
+        o = 0
+        for i, piece in enumerate(parts):
+            piece = piece.copy()
+            f = min(xf_, piece.shape[1])
+            if i:
+                piece[:, :f] *= ramp[:f]
+            if i < len(parts) - 1:
+                piece[:, -f:] *= ramp[::-1][-f:]
+            out[:, o:o + piece.shape[1]] += piece
+            o += piece.shape[1] - (xf_ if i < len(parts) - 1 else 0)
+        return hit(1.0, out[:, :max(1, o)])
+
     for st in steps_:
         a = int(round(st * step))
         if p.get("hold") and not warped and not p.get("back"):  # held until the next hit (or once round, with one hit)
@@ -2759,7 +2807,7 @@ def oneshot_loop(p, bpm, key, out, areas=True):
                     o += piece.shape[1] - xf_
                 y1 = hit(1.0, y1[:, :int(gap)])
         else:
-            y1 = hit(gate.get(int(st), 1.0), at(_pr_at(pr, st % (16 * n))))
+            y1 = ring(int(st), gate.get(int(st), 1.0))
         seg = y1[:, :max(0, N - a)]
         loop[:, a:a + seg.shape[1]] += seg
         if y1.shape[1] > N - a:  # it rings past the end: into the start of the next time round
