@@ -3993,8 +3993,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const reversed=buf=>{let r=REVERSED.get(buf);if(!r){r=AC.createBuffer(buf.numberOfChannels,buf.length,buf.sampleRate);for(let c=0;c<buf.numberOfChannels;c++)r.copyToChannel(buf.getChannelData(c).slice().reverse(),c);REVERSED.set(buf,r)}return r};
  // (frac: the share of the piece a hit plays, from its start: a step can play half or a quarter; r: the semitones of
  // the pitch area it plays in, on top: tape-style, or warped, its own render once that has come, until then faster)
- const osPlay=(p,dry=p.buf,warped=p.wbuf,frac=1,r=0)=>{let q;const wr=r&&warped?p.wbufs?.[r]?.buf:null;
+ const osPlay=(p,dry=p.buf,warped=p.wbuf,frac=1,r=0,tape=false)=>{let q;const wr=r&&warped?p.wbufs?.[r]?.buf:null,ar=r&&!warped&&!tape?p.abufs?.[r]?.buf:null;
   if(wr)q={buf:wr,from:0,len:wr.duration,rate:1,out:wr.duration};
+  else if(ar){const rate=2**(TR.semis(p.off||0,p)/12);q={buf:ar,from:0,len:ar.duration,rate,out:ar.duration/rate}}  // (an area's own render of your piece: shifted, as long as before)
   else if(warped){const rate=2**(r/12);q={buf:warped,from:0,len:warped.duration,rate,out:warped.duration/rate}}
   else{const rate=2**((TR.semis(p.off||0,p)+r)/12),[a,b]=osTrim(p),d=dry.duration;q={buf:dry,from:a*d,len:(b-a)*d,rate,out:(b-a)*d/rate}}
   if(p.back){q.from=Math.max(0,q.buf.duration-q.from-q.len);q.buf=reversed(q.buf)}  // (never below 0: rounding left it a hair negative for a piece ending at the sample's end, and starting there throws)
@@ -4006,8 +4007,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const l=p._holdLane&&p._holdLane.buf===p.buf?p._holdLane:(p._holdLane={i,hold:true,buf:p.buf});return window.CRATE.laneHold(l)};
  // (o: a piece of a held hit split where a pitch area begins or ends: r its semitones, adv the seconds of the buffer
  // played before it, fi / fo its own fades in seconds)
- function osHit(id,p,when,frac=1,hold=0,o={}){const q=osPlay(p,p.buf,p.wbuf,frac,o.r||0);
-  if(hold>0){const h=osLoop(p);if(h){q.buf=h.buf;q.loop=[h.a,h.b];q.out=hold;q.len=undefined}else q.out=Math.min(q.out,hold)}
+ function osHit(id,p,when,frac=1,hold=0,o={}){const h=hold>0?osLoop(p):null,q=osPlay(p,p.buf,p.wbuf,frac,o.r||0,!!h);  // (held on its seamless loop: an area shifts it tape-style)
+  if(hold>0){if(h){q.buf=h.buf;q.loop=[h.a,h.b];q.out=hold;q.len=undefined}else q.out=Math.min(q.out,hold)}
   if(o.adv){if(q.loop){const [a,b]=q.loop;let f=q.from+o.adv;if(f>=b)f=a+(f-a)%(b-a);q.from=f}  // (round its seamless loop, where it has got to)
    else{const left=q.len-o.adv;if(left<=0.005)return null;q.from+=o.adv;q.len=left;q.out=Math.min(left/q.rate,hold>0?hold:Infinity)}}
   if(o.cap)q.out=Math.min(q.out,o.cap);  // (a sound ringing into an area: this piece stops where the pitch changes)
@@ -4031,7 +4032,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const out=[],end=held?MX.t0+k*st+hold:Infinity;let t=when,r=r0,adv=0;
   for(let i=0;i<=cuts.length;i++){const last=i===cuts.length,t1=last?end:MX.t0+(k+cuts[i][0])*st,dur=t1-t;
    if(dur>0.003){const o={r,adv,fi:i?PRXF:undefined,fo:last?undefined:PRXF};if(!held&&!last)o.cap=dur+PRXF;
-    const s=osHit(id,p,t,frac,held?dur+(last?0:PRXF):0,o);if(!s)break;out.push(s);adv+=dur*osPlay(p,p.buf,p.wbuf,1,r).rate}
+    const s=osHit(id,p,t,frac,held?dur+(last?0:PRXF):0,o);if(!s)break;out.push(s);adv+=dur*osPlay(p,p.buf,p.wbuf,1,r,held&&!!osLoop(p)).rate}
    if(!last){t=Math.max(t,t1);r=cuts[i][1]}}
   return out}
  function osTick(){if(!MX.on)return;const now=AC.currentTime,st=barLenM()/16;
@@ -4093,7 +4094,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  }
  function refreshShot(id){
   const p=MX.slots[id];if(!p?.buf)return;
-  if(p.warp)return sync();
+  if(p.warp||(p.pr||[]).length)return sync();  // (a warp, or pitch areas: rendered again for the new piece)
   if(p.hk!=='oct')return;
   return acceptAudio(()=>osPlay(p),()=>BLEND.harmKind(p),()=>MX.slots[id]===p&&!!p.buf,hc=>{
    p._hc=hc;apply(id);
@@ -4107,6 +4108,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   });
   if(!p.warp){
    delete p._warpRequest;p.wbufs=null;
+   shiftAreas(p,dry,key,bpm,owns);  // (in the background: the pitch areas' own renders)
    await accept(null,null);
    return;
   }
@@ -4133,6 +4135,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  }
  // a warped track's pitch areas: one render a distinct shift (the server keeps them), in p.wbufs[semis]; until one has
  // come, its hits play the track's own render faster or slower (osPlay)
+ // a track that isn't warped: an area's shift is rendered too, of the piece you trimmed it to at its own length (the
+ // warp render with nothing to stretch), in p.abufs[semis], so the area changes the pitch and not the timing; until it
+ // has come, the area plays tape-style (faster or slower)
+ async function shiftAreas(p,dry,key,bpm,owns){const rs=[...new Set((p.pr||[]).map(x=>x[2]))],trim=osTrim(p);
+  if(!rs.length||!dry){p.abufs=null;return}
+  const W=p.abufs||(p.abufs={}),beats=(trim[1]-trim[0])*dry.duration*bpm/60,want=r=>[p.sample,key,...trim.map(t=>t.toFixed(5)),bpm,r].join('|');
+  Object.keys(W).forEach(r=>{if(!rs.includes(+r)||W[r].want!==want(+r))delete W[r]});
+  for(const r of rs){if(W[r])continue;const w=W[r]={want:want(r),buf:null};
+   try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats,bpm,semis:r});const buf=await decode(url(x.url));if(owns()&&W[r]===w)w.buf=buf}
+   catch(e){if(W[r]===w)delete W[r]}}}
  async function warpAreas(p,key,bpm,owns){const rs=[...new Set((p.pr||[]).map(x=>x[2]))],W=p.wbufs||(p.wbufs={}),trim=osTrim(p);
   const want=r=>[p.sample,key,...trim.map(t=>t.toFixed(5)),p.warp,bpm,TR.semis(p.off||0,p)+r].join('|');
   Object.keys(W).forEach(r=>{if(!rs.includes(+r)||W[r].want!==want(+r))delete W[r]});
@@ -4341,8 +4353,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function prApply(semis){const M=MX.pr,p=M&&MX.slots[M.id];if(!p)return;const id=M.id;
   p.pr=TR.prSet(p.pr,M.a,M.b,Math.max(-12,Math.min(12,Math.round(semis)||0)),prLen(id,p));if(!p.pr.length)delete p.pr;
   const entry=MX.hist[id]?.[MX.hpos[id]];if(sameHistoryPart(entry,snap(id,p)))entry.pr=snap(id,p).pr;  // (↶ ↷ keep it with the part)
-  M.free=null;const now=TR.prAt(p.pr,M.a);toast(`${barTxt(M.a,M.b)}: ${now?`${now>0?'+':''}${now} st`:'at the track\'s own pitch'}${p.warp||!isOS(id)?' · rendering…':''}`);
-  if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();refits();if(p.warp||!isOS(id))sync()}  // (a stem track: rendered again)
+  M.free=null;const now=TR.prAt(p.pr,M.a);toast(`${barTxt(M.a,M.b)}: ${now?`${now>0?'+':''}${now} st`:'at the track\'s own pitch'}${now?' · rendering…':''}`);
+  if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();refits();sync()}  // (a stem track: rendered again)
  // the best fits for a track, in order (the dice draws; this lists): click one to put it in
  function bestHTML(id){const B=MX.best;if(!B||B.id!==id)return'';const pc=v=>v==null?'':` <span class="sub">${Math.round(v*100)}%</span>`;
   return `<div class="mxfind mxbest"><button class="tbtn mxfindx" data-mxbestx="1" title="close (Esc)">✕</button><b>${B.loading?'looking…':B.parts.length?(B.song?`${B.parts.length} more from this song, best fit first`:`The ${B.parts.length} that fit best`):B.song?'nothing else was cut from this song':'nothing fits here'}</b>

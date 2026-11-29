@@ -4293,7 +4293,7 @@ def test_every_second_pass_keeps_the_playhead_on_the_grid(site, page):
 def _rates(page):
     """Record every buffer source the page starts from now on, as {when, rate, from} (window.__src)."""
     page.evaluate("""()=>{window.__src=[];const mk=AC.createBufferSource.bind(AC);AC.createBufferSource=()=>{const s=mk(),sa=s.start.bind(s);
-      s.start=(w,...a)=>{__src.push({when:w,rate:s.playbackRate.value,from:a[0]||0});return sa(w,...a)};return s}}""")
+      s.start=(w,...a)=>{__src.push({when:w,rate:s.playbackRate.value,from:a[0]||0,buf:s.buffer});return sa(w,...a)};return s}}""")
 
 
 def _keys_shot(page):
@@ -4400,19 +4400,21 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "Shift-drag" in page.inner_text(".mxprm")
     page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
-    # a hit that rings into an area (not held): the part of the sound under the area plays at its shift, then it goes on
-    got = page.evaluate(f"""(async()=>{{const MX=CRATE.MX,p=MX.slots['{os}'],keep=[p.steps,p.trim,p.pr,p.hold];
-      p.steps=[0];p.trim=null;p.hold=false;p.pr=[[1,2,12]];p._next=null;
-      const S=AudioBufferSourceNode.prototype,start=S.start,seen=[];
-      S.start=function(...a){{if(this.buffer===p.buf)seen.push([+a[0].toFixed(3),+this.playbackRate.value.toFixed(3),+(a[1]||0).toFixed(3)]);return start.apply(this,a)}};
-      const was=MX.on;CRATE.mxPlay(true);await new Promise(r=>setTimeout(r,700));CRATE.mxPlay(false);S.start=start;
-      const out={{seen:seen.slice(0,3),t0:MX.t0,st:240/MX.bpm/16,dur:p.buf.duration}};[p.steps,p.trim,p.pr,p.hold]=keep;if(!keep[2])delete p.pr;p._next=null;if(was)CRATE.mxPlay(true);return out}})()""")
-    if got["dur"] > 2.2 * got["st"]:                                               # (long enough to reach past the area)
-        (t1, r1, f1), (t2, r2, f2), (t3, r3, f3) = got["seen"]
-        base = r1
-        assert abs(r2 / base - 2) < 1e-3 and abs(r3 / base - 1) < 1e-3              # an octave up inside the area only
-        assert abs((t2 - t1) - got["st"]) < 0.01 and abs((t3 - t2) - got["st"]) < 0.01   # on the steps
-        assert abs((f2 - f1) - got["st"] * base) < 0.01 and abs((f3 - f2) - got["st"] * 2 * base) < 0.01   # from where it had got to
+    # a hit that rings into an area (not held): the part of the sound under the area plays the area's render, from
+    # where the sample had got to, at the same speed; then the sample goes on
+    got = page.evaluate(f"""(async()=>{{const MX=CRATE.MX,p=MX.slots['{os}'],keep=[p.steps,p.trim,p.pr,p.hold],was=MX.on;
+      CRATE.mxPlay(false);p.steps=[0];p.trim=null;p.hold=false;p.pr=[[1,2,12]];p._next=null;await CRATE.mxSync();
+      for(let k=0;k<150&&!(p.abufs&&p.abufs[12]&&p.abufs[12].buf);k++)await new Promise(r=>setTimeout(r,100));
+      const ar=p.abufs&&p.abufs[12]&&p.abufs[12].buf,S=AudioBufferSourceNode.prototype,start=S.start,seen=[];
+      S.start=function(...a){{if(this.buffer===p.buf||this.buffer===ar)seen.push([+a[0].toFixed(3),+this.playbackRate.value.toFixed(3),+(a[1]||0).toFixed(3),this.buffer===ar]);return start.apply(this,a)}};
+      CRATE.mxPlay(true);await new Promise(r=>setTimeout(r,700));CRATE.mxPlay(false);S.start=start;
+      const out={{seen:seen.slice(0,3),st:240/MX.bpm/16,dur:p.buf.duration,ar:ar?ar.duration:null}};
+      [p.steps,p.trim,p.pr,p.hold]=keep;if(!keep[2])delete p.pr;p._next=null;await CRATE.mxSync();if(was)CRATE.mxPlay(true);return out}})()""")
+    assert got["ar"] is not None and abs(got["ar"] - got["dur"]) < 0.02               # as long as the sample
+    (t1, r1, f1, a1), (t2, r2, f2, a2), (t3, r3, f3, a3) = got["seen"]
+    assert [a1, a2, a3] == [False, True, False] and r1 == r2 == r3                  # the render inside the area only, same speed
+    assert abs((t2 - t1) - got["st"]) < 0.01 and abs((t3 - t2) - got["st"]) < 0.01   # on the steps
+    assert abs((f2 - f1) - got["st"] * r1) < 0.01 and abs((f3 - f2) - got["st"] * r1) < 0.01   # from where it had got to
     page.click(f'[data-mxpropen="{os}"]')                                          # a free shift: typed, kept through a redraw, Enter sets it
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     before = page.evaluate(f"JSON.stringify(CRATE.MX.slots['{os}'].pr||null)")
@@ -4424,6 +4426,7 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "-7 st" in page.inner_text("#toast")
     page.evaluate(f"(b=>{{const p=CRATE.MX.slots['{os}'];if(b)p.pr=b;else delete p.pr;CRATE.MX.pr=null;CRATE.mxSync()}})({{before}})".replace("{before}", before))
     page.wait_for_function("!CRATE.MX.pr")
+    page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
     wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()        # a plain drag over the waveform selects too
     y = wave["y"] + wave["height"] / 2
     page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down()
@@ -4470,8 +4473,10 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert page.evaluate(f"CRATE.MX.slots['{os}'].steps") == [0, 8]
     off, ct = page.evaluate(f"[CRATE.MX.slots['{os}'].off||0,CRATE.MX.slots['{os}'].ct||0]")
     _rates(page)
-    page.wait_for_function(f"(()=>{{const r=2**(({off}+{ct}/100+{s})/12),q=2**(({off}+{ct}/100)/12);"
-                           f"return __src.some(x=>Math.abs(x.rate-r)<1e-4)&&__src.some(x=>Math.abs(x.rate-q)<1e-4)}})()", timeout=15000)
+    # (the area's own render of the piece, as long as the piece: the pitch changes, the timing doesn't)
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{os}'],ar=p.abufs&&p.abufs[{s}]&&p.abufs[{s}].buf,q=2**(({off}+{ct}/100)/12);"
+                           f"return ar&&Math.abs(ar.duration-(p.trim[1]-p.trim[0])*p.buf.duration)<0.02"
+                           f"&&__src.some(x=>x.buf===ar&&Math.abs(x.rate-q)<1e-4)&&__src.some(x=>x.buf===p.buf&&Math.abs(x.rate-q)<1e-4)}})()", timeout=30000)
     page.keyboard.down("Shift"); page.click(f'[data-mxstep="{os}:8"]'); page.keyboard.up("Shift")   # Shift-click: half of it
     assert page.evaluate(f"CRATE.MX.slots['{os}'].gate") == {"8": 0.5}
     # a click on the band opens its menu again: a free number, then clear; ⌘Z brings it back

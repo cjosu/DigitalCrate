@@ -198,9 +198,10 @@ Hover over the song for the full name and why that part was picked.
   single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
   fit with the other tracks first, then **as it is**; a **free** box takes any shift from -12 to 12 semitones, and
   **clear** puts the area back. The area shows as a band on the track; click it to change it. An area shifts
-  the part of the sound that lies under it, tape-style (higher is also faster): a hit starts at the pitch of the
-  area it starts in and, held or just ringing, changes pitch where an area begins or ends, going on from where the
-  sample had got to, with a short crossfade.
+  the part of the sound that lies under it and leaves its timing alone (each shift is rendered; until the render has
+  come, a moment, it plays faster or slower instead): a hit starts at the pitch of the area it starts in and, held
+  or just ringing, changes pitch where an area begins or ends, going on from where the sample had got to, with a
+  short crossfade. A pad held on its seamless loop is shifted tape-style.
   With **warp**, each shift gets its own render, which plays as soon as it has come. The fit tint under the bars and
   the other tracks' fit follow the areas. A new sample from the die drops them (another sample has another chord);
   a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
