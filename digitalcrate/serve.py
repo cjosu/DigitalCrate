@@ -702,7 +702,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "export":
                     return self._json(SM.export(req.get("name") or "Mashup", float(req.get("bpm") or 100), req.get("key"),
                                                 req.get("sections") or [], req.get("bars") or 8, req.get("reveal", True),
-                                                req.get("layout") or "session"))
+                                                req.get("layout") or "session",
+                                                areas=req.get("areas") or "baked", effects=req.get("effects", True) is not False,
+                                                reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None))
                 if what == "best":
                     rec = {} if deal else None
                     parts = SM.top_fits(req["role"], state, req.get("slot"), req.get("n"), req.get("top") or 12, rec=rec,

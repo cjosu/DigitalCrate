@@ -810,18 +810,36 @@ def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
         stems.export("Unit mash", 100, "C", [A], reveal=False, layout="clips")
 
 
-def test_mashup_export_writes_pitch_areas_as_transposition_envelopes(tmp_path, monkeypatch):
-    """A pitch area isn't rendered into the exported part: it is a step in the clip's Transposition envelope (pointing
-    at its track's transposition target), in the clip's beats. Drums never get one; a part without areas has none."""
+def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatch):
+    """Pitch areas in the Live export. By default they are rendered into the part (another file than the part without
+    them) and every clip is in Beats mode, which plays a file at its own tempo untouched. areas="live": the part is the
+    plain one and each area is a step in the clip's Transposition envelope (pointing at its track's transposition
+    target, in the clip's beats), the clip in Complex Pro. Drums never get areas."""
     stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit pitch"
     A["slots"]["other"]["pr"] = [[0, 8, 5], [8, 16, -2], [40, 48, 3]]
     A["slots"]["drums"]["pr"] = [[0, 16, 4]]
+    names = lambda: sorted(f.name for f in (dest / "Parts").glob("Other*"))
+    plain = stems.export("Unit pitch", 100, "C", [dict(A, slots=dict(A["slots"], other=part("other", 2, ct=25)))], reveal=False)
+    assert plain["areas"] == 0 and len(names()) == 1
+    dry = names()
+
     r = stems.export("Unit pitch", 100, "C", [A], reveal=False, layout="both")
-    assert r["areas"] == 3
+    assert (r["areas"], r["areas_as"]) == (3, "baked")
+    ls = _live_set(dest / r["als"])
+    assert not list(ls.iter("ClipEnvelope"))
+    assert {c.find("WarpMode").get("Value") for c in ls.iter("AudioClip")} == {"0"}
+    assert len(names()) == 2                                                 # the part with its areas is its own file
+    import soundfile as sf
+    a, b = (sf.read(str(dest / "Parts" / f))[0] for f in names())
+    assert a.shape == b.shape and float(np.abs(a - b).max()) > 1e-3
+
+    r = stems.export("Unit pitch", 100, "C", [A], reveal=False, layout="both", areas="live")
+    assert (r["areas"], r["areas_as"]) == (3, "live") and len(names()) == 2
     ls = _live_set(dest / r["als"])
     tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
     assert not list(tr["Drums"].iter("ClipEnvelope")) and not list(tr["Bass"].iter("ClipEnvelope"))
+    assert {c.find("WarpMode").get("Value") for c in tr["Bass"].iter("AudioClip")} == {"0"}
     clips = list(tr["Other"].iter("AudioClip"))
     assert len(clips) == 2                                                   # the scene's and the arrangement's
     target = tr["Other"].find("DeviceChain/MainSequencer/TranspositionModulationTarget").get("Id")
@@ -831,11 +849,117 @@ def test_mashup_export_writes_pitch_areas_as_transposition_envelopes(tmp_path, m
         ev = [(float(e.get("Time")), float(e.get("Value"))) for e in env.iter("FloatEvent")]
         assert ev == [(-63072000, 5), (2, 5), (2, -2), (4, -2), (4, 0), (10, 0), (10, 3), (12, 3), (12, 0)]
         assert len({e.get("Id") for e in env.iter("FloatEvent")}) == len(ev)
-        assert c.find("IsWarped").get("Value") == "true"
-    plain = stems.export("Unit pitch", 100, "C", [dict(A, slots=dict(A["slots"], other=part("other", 2, ct=25)))], reveal=False)
-    assert plain["areas"] == 0
-    names = lambda d: sorted(f.name for f in (d / "Parts").glob("Other*"))
-    assert len(names(dest)) == 1                                             # the same dry file with and without areas
+        assert c.find("IsWarped").get("Value") == "true" and c.find("WarpMode").get("Value") == "6"
+        assert c.find("SampleRef/FileRef/Path").get("Value").rsplit("/", 1)[-1] in dry
+    with pytest.raises(ValueError):
+        stems.export("Unit pitch", 100, "C", [A], reveal=False, areas="both")
+
+
+def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch):
+    """The mixer's EQ, delay and reverb in the Live set, from Live's own default presets: an EQ Eight with the three
+    bands, a Delay at the note value and feedback with its Dry/Wet from the amount (and the dry made up in the clip's
+    gain), the reverb amount as the send to the first return, which holds a filter and a Hybrid Reverb playing our
+    impulse response. A track without an effect gets no device; effects=False is the dry set."""
+    import xml.etree.ElementTree as ET
+    import soundfile as sf
+    from digitalcrate import als
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    try:
+        als.devices_ok()
+    except FileNotFoundError:
+        pytest.skip("needs Live's default device presets")
+    dest = tmp_path / "ableton" / "Mashups" / "Unit fx"
+    A["slots"]["other"].update(eq=[3, 0, -4.5], dly=0.25, dt="3/16", fb=0.5, rev=0.4)
+    A["slots"]["bass"].update(eq=[2, 0, 0], eqOn=False, dly=0.3, dlyOn=False, rev=0.6, revOn=False)
+    A["slots"]["drums"].update(rev=0.1)
+    B["slots"]["drums"].update(rev=0.9, eq=[6, 6, 6])                        # a later snapshot's settings: not carried
+    r = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, reverb=dict(type="hall", decay=2.0))
+    assert r["effects"] == dict(eq=2, delay=1, reverb=2)
+    ls = _live_set(dest / r["als"])
+    tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
+    devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
+    man = lambda d, k: d.find(k + "/Manual").get("Value")
+    assert [[d.tag for d in devs(tr[k])] for k in ("Drums", "Other", "Tops", "Bass")] == [[], ["Eq8", "Delay"], [], ["Eq8"]]
+    assert [d.get("Id") for d in devs(tr["Other"])] == ["0", "1"]
+    eq, dl = devs(tr["Other"])
+    band = lambda d, i: (man(d, f"Bands.{i}/ParameterA/IsOn"), man(d, f"Bands.{i}/ParameterA/Mode"),
+                         float(man(d, f"Bands.{i}/ParameterA/Freq")), float(man(d, f"Bands.{i}/ParameterA/Gain")))
+    assert [band(eq, i) for i in range(3)] == [("true", "2", 200, 3), ("true", "3", 1000, 0), ("true", "5", 5000, -4.5)]
+    assert abs(float(man(eq, "Bands.1/ParameterA/Q")) - 0.8) < 1e-6 and man(eq, "On") == "true" and man(eq, "AdaptiveQ") == "false"
+    assert all(man(eq, f"Bands.{i}/Parameter{ab}/IsOn") == "false" for i in range(8) for ab in "AB" if (i, ab) not in ((0, "A"), (1, "A"), (2, "A")))
+    assert man(devs(tr["Bass"])[0], "On") == "false"                         # its EQ is switched off: the device too
+    assert (man(dl, "DelayLine_SyncL"), man(dl, "DelayLine_SyncR"), man(dl, "DelayLine_SyncedSixteenthL"),
+            man(dl, "DelayLine_SyncedSixteenthR"), man(dl, "DelayLine_Link"), man(dl, "Filter_On")) == ("true", "true", "2", "2", "true", "true")
+    assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 0.2) < 1e-6
+    assert dl.find("DryWetMode").get("Value") == "0"
+    clip = lambda t: next(t.iter("AudioClip"))
+    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25) < 1e-4   # the dry at its level again
+    assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
+    send = lambda t, k=0: float(t.find("DeviceChain/Mixer/Sends")[k].find("Send/Manual").get("Value"))
+    assert [round(send(tr[k]), 4) for k in ("Drums", "Other", "Tops", "Bass")] == [0.1, 0.4, 0.0003, 0.0003]
+    assert all(round(send(t, 1), 4) == 0.0003 for t in tr.values())
+    rets = [t for t in ls.find("Tracks") if t.tag == "ReturnTrack"]
+    for t in ls.find("Tracks"):
+        assert len(t.find("DeviceChain/Mixer/Sends")) == len(rets) == len(ls.find("SendsPre"))
+    assert rets[0].find("Name/UserName").get("Value") == "Reverb"
+    assert abs(float(rets[0].find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 0.9) < 1e-6
+    f, hy = devs(rets[0])
+    assert (f.tag, hy.tag) == ("Eq8", "Hybrid")
+    assert [band(f, i) for i in range(2)] == [("true", "1", 180, 0), ("true", "6", 9000, 0)]
+    assert (man(hy, "Routing"), float(man(hy, "DryWet")), man(hy, "Eq_On"), float(man(hy, "PreDelay_Time"))) == ("3", 1, "false", 0)
+    assert hy.find("Convolution_IrPostProcessingOn").get("Value") == "false"
+    ref = hy.find("ImpulseResponseHandler/SampleSlot/Value/SampleRef")
+    from pathlib import Path as Path_
+    ir = Path_(ref.find("FileRef/Path").get("Value"))
+    assert ir.exists() and ir.parent == dest / "Parts" and ref.find("FileRef/RelativePath").get("Value") == f"Parts/{ir.name}"
+    assert ref.find("FileRef/RelativePathType").get("Value") == "1" and not len(hy.find("ImpulseResponseHandler/SampleSlotTrueStereo/Value"))
+    y, sr = sf.read(str(ir), dtype="float32")
+    assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
+    assert np.array_equal(y.T, stems.reverb_ir("hall", 2.0)) and abs(float((y ** 2).sum()) / 2 - 1) < 1e-3
+    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
+    ET.tostring(ls)
+
+    dry = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, effects=False)
+    assert dry["effects"] == "none: off"
+    ld = _live_set(dest / dry["als"])
+    for t in A["slots"].values():
+        for k in ("eq", "eqOn", "dly", "dlyOn", "dt", "fb", "rev", "revOn"):
+            t.pop(k, None)
+    B["slots"]["drums"].pop("rev"); B["slots"]["drums"].pop("eq")
+    plain = _live_set(dest / stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, effects=False)["als"])
+    assert ET.tostring(ld) == ET.tostring(plain)                             # nothing of the effects in a dry set
+    assert not [d for t in ld.find("Tracks") if t.tag == "AudioTrack" for d in t.find("DeviceChain/DeviceChain/Devices")]
+    none = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)          # nothing in use: no devices, the return left alone
+    ln = _live_set(dest / none["als"])
+    assert none["effects"] == dict(eq=0, delay=0, reverb=0) and ET.tostring(ln) == ET.tostring(plain)
+    monkeypatch.setattr(als, "device", lambda name: (_ for _ in ()).throw(FileNotFoundError("no presets")))
+    assert stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)["effects"] == "none: no presets"
+
+
+def test_the_reverb_impulse_response_is_the_pages():
+    """reverb_ir follows the page's makeIR: the same seeded noise (its first draws checked against the generator run
+    by hand), silent through the pre-delay, unit energy per channel, the length from the decay, the same every time."""
+    from digitalcrate import stems
+    a = stems.reverb_ir("plate", 1.8, 44100)
+    assert a.shape == (2, int(np.ceil((1.8 * 1.25 + 0.012) * 44100))) and a.dtype == np.float32
+    assert not a[:, :int(0.012 * 44100) + 1].any() and abs(float((a ** 2).sum()) / 2 - 1) < 1e-4
+    assert np.array_equal(a, stems.reverb_ir("plate", 1.8, 44100)) and not np.array_equal(a[0], a[1])
+    seed, u = 1234567, []
+    for _ in range(12):
+        seed = (seed * 1664525 + 1013904223) % 2 ** 32
+        u.append(seed / 4294967296)
+    kL, kH = np.exp(-2 * np.pi * 350 / 44100), np.exp(-2 * np.pi * 3500 / 44100)
+    att, pre, lp, lp2, raw = int(0.012 * 44100), int(0.012 * 44100), 0.0, 0.0, []
+    for k in range(3):                                                       # the page's loop, its first three samples
+        x, t = (sum(u[4 * k:4 * k + 4]) - 2) * 1.2, k / 44100
+        lp, lp2 = kL * lp + (1 - kL) * x, kH * lp2 + (1 - kH) * x
+        raw.append((lp * 10 ** (-3 * t / (1.8 * 1.15)) * 1.6 + (lp2 - lp) * 10 ** (-3 * t / 1.8)
+                    + (x - lp2) * 10 ** (-3 * t / (1.8 * (0.35 + 0.45 * 0.9))) * 0.9) * min(1, k / att))
+    b = a.astype(np.float64)
+    assert b[0, pre] == 0 and raw[1] and abs(b[0, pre + 2] / b[0, pre + 1] - raw[2] / raw[1]) < 1e-4
+    assert stems.reverb_ir("hall", 3.2, 44100).shape[1] > a.shape[1]
+    assert abs(float(np.abs(stems.reverb_ir("room")).max()) - float(np.abs(stems.reverb_ir("room", 0.7)).max())) < 1e-9
 
 
 def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch):
@@ -1304,6 +1428,51 @@ def test_one_shot_export_plays_backwards_and_in_part(tmp_path, monkeypatch):
     q = n // 4
     assert a[q] < a[3 * q] and b[q] > b[3 * q]                         # the other way round
     assert abs(c[q] - a[q]) < 1e-3 and abs(c[3 * q]) < 1e-4 and abs(a[3 * q]) > 0.5   # the first half only
+
+
+def test_one_shot_export_renders_pitch_areas(tmp_path, monkeypatch):
+    """A one-shot's pitch areas in the Live set's loop, as the mixer plays them: a hit in an area sounds at its shift
+    (here an octave up), one outside doesn't; a held hit changes pitch at the area's edge without a gap; the loop is
+    as long as without areas, and areas=False leaves them out."""
+    import soundfile as sf
+    from digitalcrate import conform, stems
+    t = np.arange(int(3.0 * SR)) / SR
+    tone = (0.5 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    sample = tmp_path / "tone.wav"
+    sf.write(sample, np.stack([tone, tone]).T, SR, subtype="FLOAT")
+    monkeypatch.setattr(conform, "render", lambda path, key=None: (sample, None))
+    read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0][:, 0]
+    step = 60 / 100 / 4 * SR
+    def hz(y, s0, s1):
+        seg = y[int(s0 * step) + 400:int(s1 * step) - 400]
+        return np.argmax(np.abs(np.fft.rfft(seg * np.hanning(len(seg))))) * SR / len(seg)
+    part = dict(sample=sample.name, steps=[0, 8], n=1, gate={"0": 0.1, "8": 0.1}, pr=[[8, 16, 12]])
+    stems.oneshot_loop(part, 100, None, tmp_path / "a.wav")
+    stems.oneshot_loop(part, 100, None, tmp_path / "b.wav", areas=False)
+    a, b = read(tmp_path / "a.wav"), read(tmp_path / "b.wav")
+    assert len(a) == len(b)
+    assert abs(hz(a, 0, 3) - 220) < 12 and abs(hz(a, 8, 10) - 440) < 12 and abs(hz(b, 8, 10) - 220) < 12
+    held = dict(sample=sample.name, steps=[0], n=1, hold=True, pr=[[8, 16, 12]])
+    stems.oneshot_loop(held, 100, None, tmp_path / "c.wav")
+    c = read(tmp_path / "c.wav")
+    assert len(c) == len(a) and abs(hz(c, 2, 7) - 220) < 12 and abs(hz(c, 9, 15) - 440) < 12
+    env = np.abs(c[int(7.5 * step):int(7.5 * step) + 6600]).reshape(-1, 220).max(1)   # across the edge: no hole
+    assert env.min() > 0.2
+
+
+def test_a_sample_is_judged_where_the_tracks_hits_are():
+    """A track with hits placed keeps them when its sample changes, so a sample's fit is taken at the bars those hits
+    sound in, by how long it sounds in each (wrapping at the end of the cycle); a track without hits: its best bar."""
+    from digitalcrate import stems
+    F = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.5, 1.0, 0.0], [0.2, 0.2, 0.2, 1.0]])
+    bar, long = 2.0, np.array([1.0, 3.0, 4.0])
+    assert list(stems._fit_where_played(F, None, 4, bar, long)) == [1.0, 1.0, 1.0]
+    assert list(stems._fit_where_played(F, dict(sample="x", steps=[]), 4, bar, long)) == [1.0, 1.0, 1.0]
+    got = stems._fit_where_played(F, dict(sample="x", steps=[16]), 4, bar, long)   # a hit at bar 2
+    assert abs(got[0]) < 1e-6 and abs(got[1] - (0.5 + 0.5 * 1.0) / 1.5) < 1e-6 and abs(got[2] - 0.2) < 1e-6
+    got = stems._fit_where_played(F, dict(sample="x", steps=[56]), 4, bar, long)   # half way through the last bar
+    assert abs(got[0] - 0.0) < 1e-6                                              # half a bar long: all in bar 4
+    assert abs(got[2] - (0.5 * 1.0 + 1.0 * 0.2 + 0.5 * 0.2) / 2.0) < 1e-6          # two bars long: round into bars 1 and 2
 
 
 def test_pitch_areas_are_kept_clean():

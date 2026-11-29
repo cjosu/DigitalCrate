@@ -2016,9 +2016,28 @@ def _with_song(con, O, sample, song):
     return O["rows"] + more, (np.vstack([O["ch"], c]) if len(O["rows"]) else c)
 
 
+def _fit_where_played(F, cur, n, bar, long):
+    """One fit a sample from its fit to each bar (F: samples x n). A track that has hits placed keeps them when its
+    sample changes, so a sample is judged where those hits would sound: each hit's bars, by how long the sample (long:
+    seconds at the pitch it plays at, per sample) sounds in each. A track without hits yet: its best bar (the first
+    hit goes there). Without this, a 16-bar cycle gave almost any single note a bar it fits, and so 100%."""
+    hits = sorted({int(x) for x in (cur or {}).get("steps") or [] if 0 <= int(x) < 16 * n}) if (cur or {}).get("sample") else []
+    if not hits:
+        return F.max(1)
+    L = np.minimum(np.maximum(np.asarray(long, float) / bar, 1 / 16), n)[:, None]  # (in bars; a 16th at least)
+    j = np.arange(n)[None, :]
+    cover = np.zeros(F.shape)
+    for h in hits:
+        a = h / 16.0
+        for a0 in (a, a - n):  # (and what rings past the end of the cycle, at its start)
+            cover += np.clip(np.minimum(a0 + L, j + 1) - np.maximum(a0, j), 0, 1)
+    return (F * cover).sum(1) / (cover.sum(1) + 1e-9)
+
+
 def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, song=None, only=None):
     """A library sample for a one-shot slot with a cycle of n bars: drawn from the best by fit + taste (or `path`:
     the one you chose). Comes with the bar it fits best (its first hit goes there) and its fit to every bar.
+    The fit is taken where the slot's own hits are when it has some (_fit_where_played), else at the best bar.
     rec: a dict to fill with what was on offer (deal()). song (with top): a sample's path: list the other samples cut
     from its song instead, best fit first. only: the categories the dice may deal (a vocal one-shot track: VOX_CATS)."""
     rng = rng or np.random.default_rng()
@@ -2050,7 +2069,9 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
     z = (t - np.nanmean(t)) / (np.nanstd(t) + 1e-9) if np.isfinite(t).any() else np.zeros(len(rows))
     z = np.clip(np.nan_to_num(z), -2, 2)  # your favorites score far above the rest: capped, or they'd be all you get
     best = F.argmax(1)
-    score = FIT_W[fmode] * F.max(1) + 0.35 * z
+    fitv = _fit_where_played(F, (state.get("slots") or {}).get(slot), n, bar,
+                             np.array([r["dur"] for r in rows], float) * 2.0 ** (-semis / 12.0))
+    score = FIT_W[fmode] * fitv + 0.35 * z
     if path is not None:
         idx = [i for i, r in enumerate(rows) if r["path"] == path]
         if not idx:
@@ -2071,12 +2092,12 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         k = int(rng.choice(best40, p=p / p.sum()))
     if rec is not None and not top:
         if path is not None:
-            _sample_rec(rec, "oneshot", state, slot, n, target, rows, [k], [1.0], 0, score, F.max(1), z, semis,
+            _sample_rec(rec, "oneshot", state, slot, n, target, rows, [k], [1.0], 0, score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode, draw=None))
         else:
             rest = cand[np.argsort(-score[cand])[40:]]
             _sample_rec(rec, "oneshot", state, slot, n, target, rows, list(best40) + list(rest),
-                        list(p / p.sum()) + [0.0] * len(rest), list(best40).index(k), score, F.max(1), z, semis,
+                        list(p / p.sum()) + [0.0] * len(rest), list(best40).index(k), score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode,
                              draw=dict(over=len(best40), score_temp=0.35)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
@@ -2087,12 +2108,12 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
                     off=0, semis=int(semis[k]), ct=int(cts[k]),
                     key=(r["key"] + ("m" if r["scale"] == "minor" else "")) if r["key_from"] != "none" else None,
                     fit=[round(float(v), 3) for v in F[k]],
-                    why=dict(fit=round(float(F[k].max()), 3), taste=round(float(z[k]), 2)))
+                    why=dict(fit=round(float(fitv[k]), 3), taste=round(float(z[k]), 2)))
     if top and song:  # the rest of that sample's song, whatever its length (you asked for the song)
         tid = next((r["track_id"] for r in rows if r["path"] == song), None)
         cand = np.array([i for i, r in enumerate(rows) if tid is not None and r["track_id"] == tid and r["path"] != song], int)
     if top:  # the best fits, in order (top_fits)
-        return [part(int(i)) for i in cand[np.argsort(-F.max(1)[cand])[:top]]]
+        return [part(int(i)) for i in cand[np.lexsort((-z[cand], -np.round(fitv[cand], 2)))[:top]]]  # (equal fits: your taste first)
     return part(k)
 
 
@@ -2617,9 +2638,11 @@ def oneshot_warp(path, key, trim, beats, bpm, semis=0):
     return out
 
 
-def oneshot_loop(p, bpm, key, out):
+def oneshot_loop(p, bpm, key, out, areas=True):
     """A one-shot slot's pattern as a loop: its sample (shifted to the key, trimmed, at your pitch offset) at each of
-    its steps, in a file exactly as long as the pattern takes to come round (cycle x every). -> beats"""
+    its steps, in a file exactly as long as the pattern takes to come round (cycle x every). -> beats
+    areas: pitch areas rendered in, as the mixer plays them: a hit at its step's shift (pitch and length together; a
+    warped piece keeps its length); a held hit changes pitch at each area edge and carries on from where it was."""
     import soundfile as sf
     from .stretch import repitch
     warped = bool(p.get("warp"))
@@ -2658,6 +2681,19 @@ def oneshot_loop(p, bpm, key, out):
 
     gate = {int(k): float(v) for k, v in (p.get("gate") or {}).items()}
     n, every = int(p.get("n") or 1), int(p.get("every") or 1)
+    pr = clean_pr(p.get("pr"), 16 * n) if areas else []
+    shifted = {0: y}
+
+    def at(r):
+        """The piece an area's shift r plays."""
+        if r not in shifted:
+            if warped:
+                w, _ = sf.read(str(oneshot_warp(p["sample"], key, p.get("trim"), p["warp"], bpm, semis + r)), dtype="float32", always_2d=True)
+                w = w.T if w.shape[1] == 2 else np.repeat(w.T, 2, 0)
+                shifted[r] = w[:, ::-1] if p.get("back") else w
+            else:
+                shifted[r] = repitch(y, r)
+        return shifted[r]
     beats = n * every * 4
     N = int(round(beats * 60.0 / float(bpm) * C.SR))
     loop = np.zeros((2, N), np.float32)
@@ -2667,10 +2703,43 @@ def oneshot_loop(p, bpm, key, out):
         a = int(round(st * step))
         if p.get("hold") and not warped and not p.get("back"):  # held until the next hit (or once round, with one hit)
             later = [s2 for s2 in steps_ if s2 > st]
-            gap = ((later[0] if later else steps_[0] + n * 16 * every) - st) * step
-            y1 = hit(1.0, _sustain(y, int(gap), p["sample"]))
+            g = (later[0] if later else steps_[0] + n * 16 * every) - st
+            gap = g * step
+            runs = []  # [steps, shift]: the hold, split where the pitch changes
+            for j in range(int(g)):
+                r = _pr_at(pr, (st + j) % (16 * n))
+                if runs and runs[-1][1] == r:
+                    runs[-1][0] += 1
+                else:
+                    runs.append([1, r])
+            if len(runs) < 2:
+                r = runs[0][1] if runs else 0
+                y1 = hit(1.0, _sustain(at(r), int(gap), p["sample"]))
+            else:
+                full = _sustain(y, int(sum(c * step * 2 ** (r / 12) for c, r in runs)) + 64, p["sample"])
+                xf_, pos, parts = int(0.012 * C.SR), 0.0, []
+                for c, r in runs:
+                    take = c * step * 2 ** (r / 12)
+                    piece = full[:, int(pos):int(pos + take) + int(xf_ * 2 ** (r / 12))]
+                    piece = repitch(piece, r) if r else piece.copy()
+                    want = int(round(c * step)) + xf_
+                    piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
+                    parts.append(piece)
+                    pos += take
+                y1 = np.zeros((2, int(gap) + xf_), np.float32)
+                ramp = np.sin(np.linspace(0, np.pi / 2, xf_, dtype=np.float32))
+                o = 0
+                for i, piece in enumerate(parts):
+                    piece = piece.copy()
+                    if i:
+                        piece[:, :xf_] *= ramp
+                    piece[:, -xf_:] *= ramp[::-1]
+                    m_ = min(piece.shape[1], y1.shape[1] - o)
+                    y1[:, o:o + m_] += piece[:, :m_]
+                    o += piece.shape[1] - xf_
+                y1 = hit(1.0, y1[:, :int(gap)])
         else:
-            y1 = hit(gate.get(int(st), 1.0))
+            y1 = hit(gate.get(int(st), 1.0), at(_pr_at(pr, st % (16 * n))))
         seg = y1[:, :max(0, N - a)]
         loop[:, a:a + seg.shape[1]] += seg
         if y1.shape[1] > N - a:  # it rings past the end: into the start of the next time round
@@ -2678,6 +2747,70 @@ def oneshot_loop(p, bpm, key, out):
             loop[:, :tail.shape[1]] += tail
     sf.write(str(out), np.clip(loop, -1, 1).T, C.SR, subtype="PCM_24")
     return beats
+
+
+REVERBS = {"room": dict(decay=0.7, pre=0.008, bright=0.75, er=5), "plate": dict(decay=1.8, pre=0.012, bright=0.9, er=0),
+           "hall": dict(decay=3.2, pre=0.028, bright=0.6, er=8)}  # (the page's BLEND.REVERBS)
+REVERB_WET = 0.9
+
+
+def reverb_ir(kind="plate", decay=None, sr=None):
+    """The mixer's reverb as its impulse response: the page's BLEND.makeIR, number for number (the same seeded noise,
+    three bands each with its own decay, a few early echoes, scaled to the same loudness whatever its length).
+    -> float32 (2, n)"""
+    from scipy.signal import lfilter
+    sr = int(sr or C.SR)
+    kind = kind if kind in REVERBS else "plate"
+    R = REVERBS[kind]
+    T = max(0.2, min(8.0, float(decay or 0) or R["decay"]))
+    n = int(np.ceil((T * 1.25 + R["pre"]) * sr))
+    pre = int(R["pre"] * sr)
+    m, er = n - pre, int(R["er"])
+    draws = 2 * (4 * m + 2 * er)
+    # the page's generator (seed = seed * 1664525 + 1013904223 mod 2^32, from 1234567), all its draws at once:
+    # x_k = a^k x_0 + c (a^(k-1) + ... + 1), the powers and their sums wrapping in 32 bits as its seed does
+    ak = np.cumprod(np.full(draws, 1664525, np.uint32), dtype=np.uint32)
+    geo = np.concatenate([[1], 1 + np.cumsum(ak[:-1], dtype=np.uint32)]).astype(np.uint32)
+    u = (ak * np.uint32(1234567) + np.uint32(1013904223) * geo).astype(np.uint32) / 4294967296.0
+    out = np.zeros((2, n))
+    t = np.arange(m) / sr
+    kL, kH = np.exp(-2 * np.pi * 350 / sr), np.exp(-2 * np.pi * 3500 / sr)
+    tL, tM, tH = T * 1.15, T, T * (0.35 + 0.45 * R["bright"])
+    att = int(0.012 * sr)
+    e = lambda b: 10 ** (-3 * t / b)  # -60 dB at each band's decay time
+    k = 0
+    for ch in range(2):
+        x = (u[k:k + 4 * m].reshape(m, 4).sum(1) - 2) * 1.2
+        k += 4 * m
+        lp = lfilter([1 - kL], [1, -kL], x)
+        lp2 = lfilter([1 - kH], [1, -kH], x)
+        low, high, mid = lp, x - lp2, lp2 - lp
+        out[ch, pre:] = (low * e(tL) * 1.6 + mid * e(tM) + high * e(tH) * R["bright"]) * np.minimum(1, np.arange(m) / att)
+        for j in range(er):
+            at = pre + int((0.004 + u[k] * 0.05) * sr * (1.6 if kind == "hall" else 1))
+            sign = -1 if u[k + 1] < 0.5 else 1
+            k += 2
+            if at < n:
+                out[ch, at] += sign * (0.9 - j * 0.08)
+    out *= 1 / np.sqrt((out ** 2).sum() / 2 + 1e-12)
+    return out.astype(np.float32)
+
+
+def _export_fx(p):
+    """A slot's effects as the Live set takes them: {eq, eq_on, delay, send, dry} with only what is in use.
+    dry: what the Delay device leaves of the dry sound (made up in the clip's gain)."""
+    out = {}
+    eq = [float(g or 0) for g in (list(p.get("eq") or []) + [0, 0, 0])[:3]]
+    if any(eq):
+        out["eq"], out["eq_on"] = eq, p.get("eqOn") is not False
+    amount = float(p.get("dly") or 0)
+    if amount > 0 and p.get("dlyOn") is not False:
+        fb = p.get("fb")
+        out["delay"] = dict(note=p.get("dt") or "1/8", feedback=0.35 if fb is None else float(fb), amount=amount)
+    rev = float(p.get("rev") or 0)
+    if rev > 0 and p.get("revOn") is not False:
+        out["send"] = rev
+    return out
 
 
 def _export_mutes(sections):
@@ -2701,13 +2834,18 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects=True, reverb=None):
     """The mashup as a Live set, dry: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
     Mute and solo carry over as _export_mutes says.
-    Pitch areas are not rendered into the parts: each becomes a step in its clip's Transposition envelope, so it
-    can be changed in Live (Live's warping does the shift, so it sounds a little different from the mixer).
+    effects: the mixer's EQ, delay and reverb as Live's devices (als.write_mashup says how), set as each track has
+    them in the first section it plays in; False, or a Live whose device presets can't be found, gives a dry set
+    (the result's effects then says "none: why"). reverb: the mixer's {type, decay}. Harmonics, the duck and the
+    blends are not written.
+    areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
+    "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
+    changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
 
     layout: "session" puts each section (a snapshot, or just the mixer as it is) in a scene of its own, its parts in
     their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
@@ -2717,6 +2855,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     import shutil
     from .als import write_mashup
+    if areas not in ("baked", "live"):
+        raise ValueError(f"unknown areas {areas!r}: baked or live")
+    live = areas == "live"
+    fx_note = None
+    if effects:
+        from . import als as _als
+        try:
+            _als.devices_ok()
+        except (FileNotFoundError, KeyError, OSError) as e:
+            effects, fx_note = False, f"none: {e}"
+    else:
+        fx_note = "none: off"
     if layout not in ("session", "arrangement", "both"):
         raise ValueError(f"unknown layout {layout!r}: session, arrangement or both")
     from .export import _safe
@@ -2742,9 +2892,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
                 if not p.get("sample") or not p.get("steps"):
                     continue
                 f = dest / "Parts" / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
-                beats = oneshot_loop(p, bpm, key, f)
+                beats = oneshot_loop(p, bpm, key, f, areas=not live)
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
-                areas = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
+                ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
@@ -2753,18 +2903,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
                 legacy = bool(p.get("legacyLoop"))
                 cond = int(p.get("cond") or 0) if role == "bass" else 0
                 cut = clean_cut(p.get("cut"), len(m["bars"]) - 1)
+                beats = (cut_bars(cut) / k if cut else n) * 4
+                ar = clean_pr(p.get("pr"), int(round(beats * 4))) if role not in DRUM_ROLES else []
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
-                             xf=p.get("xf") or 0)
+                             xf=p.get("xf") or 0, pr=None if live else ar)
                 b0 = int(p["bar0"])
                 variant = (" legacy" if legacy else "") + (f" even{cond}" if cond else "")
-                if role == "bass" or cut:
+                if role == "bass" or cut or (ar and not live):
                     variant += f" {src.stem}"
                 f = dest / "Parts" / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
                                       + f" b{b0 + 1}-{b0 + src_bars(n, k)} {semis:+g}st{variant}.wav")
                 if not f.exists():
                     shutil.copy2(src, f)
-                beats = (cut_bars(cut) / k if cut else n) * 4
-                areas = clean_pr(p.get("pr"), int(round(beats * 4))) if role not in DRUM_ROLES else []
                 label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1}–{b0 + src_bars(n, k)}")
             else:
                 continue
@@ -2773,12 +2923,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
                 order.append(sid)
                 tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
-                                   mute=sid in off_all, solo=sid in solo)
+                                   mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
-            tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=10 ** ((db - tr["db"]) / 20),
-                                    label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in areas]))
-            n_areas += len(areas)
+            makeup = 1 + tr["delay"]["amount"] if tr.get("delay") else 1  # (Delay's Dry/Wet turns the dry down: als.delay_wet)
+            tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
+                                    label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
+            n_areas += len(ar)
             n_clips += 1
     if not n_clips:
         raise ValueError("nothing to export: the mashup has no parts playing")
@@ -2789,13 +2940,23 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
             tr["label"] = f"{tr['label']} · {next(iter(tr['names']))}"[:80]
         out_tracks.append(tr)
     scenes = [nm for _, nm in locators] if layout != "arrangement" else None
+    rev = None
+    if effects and any(t.get("send") for t in out_tracks):
+        import soundfile as sf
+        kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
+        ir = reverb_ir(kind, (reverb or {}).get("decay"))
+        f = dest / "Parts" / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
+        sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
+        rev = dict(ir=f, level=REVERB_WET)
     als = write_mashup(dest, _safe(name), out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
-                       arrangement=layout != "session")
+                       arrangement=layout != "session", reverb=rev)
+    fx = fx_note or dict(eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
+                         reverb=sum(1 for t in out_tracks if t.get("send")))
     if reveal:
         import subprocess
         subprocess.run(["open", "-R", str(als)])
     return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
-                layout=layout, scenes=len(scenes or ()), areas=n_areas)
+                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
 
 
 # ---------------------------------------------------------------- saved combinations

@@ -448,6 +448,6 @@ def test_more_from_this_song_lists_the_rest_of_a_one_shots_song(mashup):
                                       "parent_id IS NULL AND kind != 'loop' AND path != ?", (tid, path))}
     assert out and {p["sample"] for p in out} <= same and len(out) == min(40, len(same))  # its song, not itself
     fits = [p["fitp"] for p in out]
-    assert fits == sorted(fits, reverse=True)
+    assert all(b <= a + 0.011 for a, b in zip(fits, fits[1:]))   # best first (equal to a hundredth: by taste)
     assert all(stems.oneshot(STATE, 1, path=p["sample"])["sample"] == p["sample"] for p in out)
     assert {p["sample"] for p in stems.top_fits("oneshot", STATE, None, 1, 12)} != same  # the ordinary list is untouched

@@ -178,7 +178,7 @@ Hover over the song for the full name and why that part was picked.
   Drag either amount from 0 to 12 dB to set how much room Other makes. **FX** leaves Duck as you set it. Muted
   tracks duck nothing. Older mixes and snapshots use the defaults for missing settings and keep any saved Duck switches.
 - **One-shot tracks** play a library sample at chosen moments. Set a cycle of 1, 2, 4 or 8 bars and click a step to
-  place or remove a hit. The die picks a sample that fits and keeps your steps. **Choose a sample** searches the
+  place or remove a hit. The die picks a sample that fits. A new sample, from the die, a best fit or your own choice, keeps your steps. **Choose a sample** searches the
   library, **▶** plays it once, and **✦ Mashup** in the sample panel sends the current sample to a one-shot track.
   The sample follows the mashup's key, and the pitch numbers also change its speed. Bar numbers under the steps are
   tinted by how well it fits each bar's harmony. **Every time**, **every 2nd** and **every 4th** set how often the
@@ -211,17 +211,21 @@ Hover over the song for the full name and why that part was picked.
   crossfade at each edge; the old loop plays until the new one is ready. The area shows as a band along the bottom of
   the loop (on a splice, wherever the pieces play those beats); click it to change it. Moving or resizing the loop or
   the splice keeps the areas on the same beats of the loop (cut to its new length); a new part from the die or
-  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks. In the
-  Ableton export an area is a step in the clip's Transposition envelope (Clip View, Envelopes, Clip, Transposition),
-  so it can be moved or changed in Live; Live's warping does the shift, so it sounds a little different.
-- **⇩ Ableton** writes the mashup as a Live set, dry: a track per slot, each part a looping clip at the tempo. In
+  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks. The
+  Ableton export renders the areas into the parts, as you hear them here (**areas rendered**). **areas editable**
+  instead writes each as a step in the clip's Transposition envelope (Clip View, Envelopes, Clip, Transposition),
+  which you can move or change in Live; Live's Complex Pro warping then does the shift, so it sounds different.
+- **⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. In
   Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
   the Arrangement (4, 8 or 16 bars each, with a marker each), or both. Parts and set go to `Mashups/<name>/` in your
-  Ableton samples folder. The effects are not exported yet; [what carries over](plans/mashup-ableton.md#what-carries-over)
-  lists each control.
+  Ableton samples folder. With **effects: Live devices** your EQ, delay and reverb come along as
+  Live's own devices: an EQ Eight and a Delay on the track, and a Reverb return (Hybrid Reverb playing the mixer's
+  own impulse response) with each track's amount as its send. They are set as each track first plays; a setting that
+  changes from snapshot to snapshot is not carried, nor are harmonics, the duck and the blends. **effects: dry**, or
+  FX switched off, leaves them out. [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
 - **💾 save** keeps a named combination (open it again from the menu next to it).

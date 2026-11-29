@@ -16,7 +16,7 @@ import soundfile as sf
 
 COLORS = {"Vocals": 26, "Vocal Atmospheres": 25, "Pads & Atmospheres": 16, "Strings & Orchestral": 14, "Chords & Keys": 13, "Bass & Sub": 2,
           "Percussion": 4, "Leads & Melodic": 9, "FX & Textures": 21}
-WARP = {"beats": 0, "complex": 4}
+WARP = {"beats": 0, "complex": 4, "pro": 6}
 
 
 def template():
@@ -156,12 +156,14 @@ def write_arrangement(dest, name, tracks, bpm, total_beats, locators=()):
 
 
 def _clip(cid, c, color, drums, a, b):
-    """An AudioClip looping c's file (exactly c["beats"] long) from a to b, warped 1:1 at the set's tempo."""
+    """An AudioClip looping c's file (exactly c["beats"] long) from a to b, warped 1:1 at the set's tempo.
+    Warp mode: Beats, which at 1:1 plays the file as it is (Complex would process it even with nothing to stretch);
+    Complex Pro only for a clip with a Transposition envelope, where Live has to shift the pitch."""
     info = sf.info(str(c["file"]))
     secs = info.frames / info.samplerate
     return ET.fromstring(CLIP.format(id=cid, a=f"{a:g}", b=f"{b:g}", ls="0", le=f"{c['beats']:g}",
                                      loop="true", gain=f"{float(c.get('gain', 1)):.6f}", color=color,
-                                     frames=info.frames, sr=info.samplerate, warp=WARP["beats" if drums else "complex"],
+                                     frames=info.frames, sr=info.samplerate, warp=WARP["pro" if c.get("pitch") else "beats"],
                                      sec1=f"{secs:.6f}", beat1=f"{c['beats']:g}"))
 
 
@@ -197,6 +199,137 @@ def _transpose(clip, target, areas):
     ET.SubElement(sp, "RightTime", Value="0")
 
 
+# ---------------------------------------------------------------- the mixer's effects as Live's devices
+# Device XML is the installed Live's own default preset (Core Library/Defaults/Audio Effects/<name>.adv), with the
+# values set; nothing from Ableton is stored here. Numbers below that come from Live's files: EQ Eight's filter types
+# (1 low cut 12 dB, 2 low shelf, 3 bell, 5 high shelf, 6 high cut 12 dB: as its factory presets use them), Delay's
+# synced times (the index into 1, 2, 3, 4, 5, 6, 8, 16 sixteenths), a send's value (a plain gain: 1 = 0 dB, the
+# template's lowest 0.000316 = -70 dB), Hybrid Reverb's routing (3: convolution only, as its convolution presets).
+SEND_MIN = 0.0003162277571
+SIXTEENTHS = {"1/16": 0, "1/8": 1, "3/16": 2, "1/4": 3}
+DEVICES = ("EQ Eight", "Delay", "Hybrid Reverb")
+
+
+def device(name):
+    """Live's default preset of an audio effect, as its device element (a fresh copy)."""
+    f = template().parents[2] / "Core Library" / "Defaults" / "Audio Effects" / f"{name}.adv"
+    if not f.exists():
+        raise FileNotFoundError(f"Live's default {name} preset isn't where it is expected ({f.name})")
+    return ET.parse(gzip.open(f)).getroot()[0]
+
+
+def devices_ok():
+    """Raises FileNotFoundError when the devices the effects need can't be taken from the installed Live."""
+    for n in DEVICES:
+        device(n)
+
+
+def _par(dev, name, value):
+    el = dev.find(f"{name}/Manual")
+    if el is None:
+        raise KeyError(f"{dev.tag} has no parameter {name}")
+    el.set("Value", ("true" if value else "false") if isinstance(value, bool) else f"{value:g}" if isinstance(value, int) else f"{float(value):.6f}")
+
+
+def eq8(bands, on=True):
+    """EQ Eight with only these bands on. bands: [(mode, Hz, gain dB, Q)], at most 8. Adaptive Q is off, so a bell's
+    width doesn't change with its gain (the mixer's doesn't)."""
+    d = device("EQ Eight")
+    _par(d, "On", bool(on))
+    _par(d, "AdaptiveQ", False)
+    for i in range(8):
+        for side in ("ParameterA", "ParameterB"):
+            _par(d, f"Bands.{i}/{side}/IsOn", False)
+    for i, (mode, hz, gain, q) in enumerate(bands):
+        b = f"Bands.{i}/ParameterA"
+        _par(d, f"{b}/IsOn", True); _par(d, f"{b}/Mode", int(mode)); _par(d, f"{b}/Freq", hz)
+        _par(d, f"{b}/Gain", gain); _par(d, f"{b}/Q", q)
+    return d
+
+
+def mixer_eq(gains, on=True):
+    """The mixer's EQ: low shelf 200 Hz, bell 1 kHz (Q 0.8), high shelf 5 kHz."""
+    lo, mid, hi = (max(-15.0, min(15.0, float(g))) for g in gains)
+    return eq8([(2, 200, lo, 0.7071), (3, 1000, mid, 0.8), (5, 5000, hi, 0.7071)], on)
+
+
+def delay_wet(amount):
+    """Delay's Dry/Wet for the mixer's delay amount (the echoes' level beside the untouched dry sound). With the
+    plain crossfade (DryWetMode 0: dry 1 - w, wet w) the echoes are `amount` of the dry at w = amount / (1 + amount);
+    the dry then plays at 1 / (1 + amount), which the exporter makes up in the clips' gain."""
+    a = max(0.0, float(amount))
+    return a / (1 + a)
+
+
+def mixer_delay(note, feedback, amount):
+    """The mixer's delay on its own track: one synced note value on both sides, its feedback, the echoes filtered
+    (Live's filter is a band-pass: set wide, 17 Hz to 4.5 kHz, for the mixer's 4.5 kHz low-pass)."""
+    d = device("Delay")
+    k = SIXTEENTHS.get(note, 1)
+    _par(d, "DelayLine_Link", True); _par(d, "DelayLine_PingPong", False)
+    for side in "LR":
+        _par(d, f"DelayLine_Sync{side}", True); _par(d, f"DelayLine_SyncedSixteenth{side}", k)
+        _par(d, f"DelayLine_Offset{side}", 0.0)
+    _par(d, "Feedback", max(0.0, min(0.95, float(feedback))))
+    _par(d, "Filter_On", True); _par(d, "Filter_Frequency", 280.0); _par(d, "Filter_Bandwidth", 8.0)
+    _par(d, "Modulation_AmountTime", 0.0); _par(d, "Modulation_AmountFilter", 0.0)
+    _par(d, "DryWet", delay_wet(amount))
+    d.find("DryWetMode").set("Value", "0")
+    return d
+
+
+def convolver(ir, dest):
+    """Hybrid Reverb playing only an impulse response file of ours (a WAV under dest), nothing added: no algorithm,
+    no pre-delay, no shaping of the response, its own EQ off, all wet."""
+    ir = Path(ir)
+    info = sf.info(str(ir))
+    d = device("Hybrid Reverb")
+    h = d.find("ImpulseResponseHandler")
+    ref = h.find("SampleSlot/Value/SampleRef")
+    if ref is None:
+        raise FileNotFoundError("Live's default Hybrid Reverb preset holds no impulse response to replace")
+    _set(ref, "FileRef/RelativePathType", 1)
+    _set(ref, "FileRef/RelativePath", str(ir.relative_to(dest)))
+    _set(ref, "FileRef/Path", str(ir))
+    _set(ref, "FileRef/OriginalFileSize", ir.stat().st_size)
+    _set(ref, "FileRef/OriginalCrc", 0)
+    _set(ref, "LastModDate", int(ir.stat().st_mtime))
+    _set(ref, "DefaultDuration", info.frames)
+    _set(ref, "DefaultSampleRate", info.samplerate)
+    two = h.find("SampleSlotTrueStereo/Value")  # (a second file for the right input: ours is one stereo file)
+    for c in list(two):
+        two.remove(c)
+    _set(d, "UserName", "")
+    _set(d, "Convolution_IrPostProcessingOn", "false")
+    _par(d, "Routing", 3)
+    _par(d, "PreDelay_Sync", False); _par(d, "PreDelay_Time", 0.0); _par(d, "PreDelay_FeedbackTime", 0.0)
+    _par(d, "Eq_On", False); _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
+    _par(d, "Send", 1.0); _par(d, "DryWet", 1.0)
+    return d
+
+
+def _renumber(el, nxt):
+    """Fresh set-wide ids for everything automation can point at inside el. -> the next free id"""
+    for e in el.iter():
+        if "Id" in e.attrib and (e.tag.endswith("Target") or e.tag == "Pointee"):
+            e.set("Id", str(nxt)); nxt += 1
+    return nxt
+
+
+def _insert(track, devs, nxt):
+    """Put devices at the end of a track's chain, in order. -> the next free id"""
+    chain = track.find("DeviceChain/DeviceChain/Devices")
+    used = {int(d.get("Id")) for d in chain if d.get("Id") is not None}
+    k = 0
+    for d in devs:
+        while k in used:
+            k += 1
+        d.set("Id", str(k)); used.add(k)
+        nxt = _renumber(d, nxt)
+        chain.append(d)
+    return nxt
+
+
 def _slots(csl, n):
     """A track's clip slot list resized to n empty slots (Ids 0..n-1), each with its stop button, as Live writes them."""
     proto = copy.deepcopy(csl[0])
@@ -212,10 +345,14 @@ def _slots(csl, n):
         csl.append(s)
 
 
-def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True):
+def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True, reverb=None):
     """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
     tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
     A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
+    The effects (all optional): a track's eq: [low, mid, high] dB with eq_on (an EQ Eight, switched off when eq_on is
+    false), delay: {note, feedback, amount} (a Delay), send: the gain into the reverb. reverb: {ir: a WAV under dest,
+    level} makes the template's first return track "Reverb": an EQ Eight (180 Hz low cut, 9 kHz high cut) into a
+    Hybrid Reverb playing that impulse response, the return's fader at level.
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -235,9 +372,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     for k, tr in enumerate(tracks):
         t = copy.deepcopy(proto)
         t.set("Id", str(1000 + k))
-        for el in t.iter():
-            if "Id" in el.attrib and (el.tag.endswith("Target") or el.tag == "Pointee"):
-                el.set("Id", str(nxt)); nxt += 1
+        nxt = _renumber(t, nxt)
         _set(t, "Name/EffectiveName", tr["label"])
         _set(t, "Name/UserName", tr["label"])
         color = COLORS.get(tr.get("category"), 0)
@@ -248,6 +383,14 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         if tr.get("solo"):
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
+        devs = []
+        if tr.get("eq") is not None:
+            devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
+        if tr.get("delay"):
+            devs.append(mixer_delay(tr["delay"].get("note"), tr["delay"].get("feedback", 0.35), tr["delay"]["amount"]))
+        nxt = _insert(t, devs, nxt)
+        if reverb and tr.get("send"):
+            _set(dc, "Mixer/Sends/TrackSendHolder/Send/Manual", f"{max(SEND_MIN, min(1.0, float(tr['send']))):.10g}")
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
 
         def ref(clip, c):
@@ -276,6 +419,17 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 v.append(ref(_clip(cid, c, color, tr.get("drums"), 0, c["beats"]), c))
                 cid += 1
         tr_el.insert(len(tr_el) - len(returns), t)
+    if reverb:
+        rt = tr_el.find("ReturnTrack")
+        if rt is None:
+            raise FileNotFoundError("Live's empty set has no return track for the reverb")
+        _set(rt, "Name/EffectiveName", "A-Reverb")
+        _set(rt, "Name/UserName", "Reverb")
+        chain = rt.find("DeviceChain/DeviceChain/Devices")
+        for d in list(chain):
+            chain.remove(d)
+        nxt = _insert(rt, [eq8([(1, 180, 0, 1.122), (6, 9000, 0, 1.122)]), convolver(reverb["ir"], dest)], nxt)
+        _set(rt, "DeviceChain/Mixer/Volume/Manual", f"{float(reverb.get('level', 1)):.6f}")
     if scenes is not None:
         sc = ls.find("Scenes")
         sproto = copy.deepcopy(sc[0])
