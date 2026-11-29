@@ -3244,11 +3244,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const expanded = H.MX.trimOpen === id;
       tail = device('harm', toggle('harm', 'Harmonics', harmOn) + octave, fx && harmOn);
       tail += device('trim', `<span>Trim</span><canvas class="mxtrim" data-mxtrim="${id}" title="drag to choose the piece that plays · drag an edge to adjust · double-click for the whole sample"></canvas>
-        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button><button type="button" class="tbtn trfine" data-mxpropen="${id}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole cycle · for a part only, Shift-drag across its steps or drag along the bar numbers">Pitch</button>`);
+        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button><button type="button" class="tbtn trfine" data-mxpropen="${id}" aria-expanded="${!!(H.MX.pr&&H.MX.pr.id===id)}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole cycle · for a part only, Shift-drag across its steps or drag along the bar numbers">Pitch</button>`);
     } else {
       tail = device('harm', '<span class="trfxlabel">Harmonics</span>' + num('harm', 'amount') + octave, fx && BLEND.harmAmt(p) > 0);
       const role = H.role(id);
-      if (H.prOK(id, p)) tail += `<button type="button" class="tbtn trfine" data-mxpropen="${id}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole loop · for a part only, Shift-drag along the waveform inside the loop">Pitch</button>`;
+      if (H.prOK(id, p)) tail += `<button type="button" class="tbtn trfine" data-mxpropen="${id}" aria-expanded="${!!(H.MX.pr&&H.MX.pr.id===id)}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole loop · for a part only, Shift-drag along the waveform inside the loop">Pitch</button>`;
       if (role === 'bass') {
         const even = !!p.cond;
         tail += device('even', toggle('even', 'Even', even,
@@ -4302,7 +4302,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    <span class="mxlab">free</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${D?D.now:0}" title="any shift, in semitones (-12 to 12)"><span class="mxlab">st</span><button class="tbtn" data-mxprfree="1">apply</button>
    ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}
    <span class="sub mxprhint">${os?'For a part of the track only: Shift-drag across its steps, or drag along the bar numbers under them.':'For a part of the loop only: Shift-drag along the waveform inside the loop (Shift-click: one beat). Click a band to change it.'}</span></div>`}
- async function prOpen(id,a,b){const p=MX.slots[id];if(!prOK(id,p))return;MX.best=null;MX.find=null;const M=MX.pr={id,a,b,loading:true};draw();
+ async function prOpen(id,a,b){const p=MX.slots[id];if(!prOK(id,p))return;MX.best=null;MX.find=null;if(MX.trimOpen===id)MX.trimOpen=null;const M=MX.pr={id,a,b,loading:true};draw();
   try{M.data=await api('api/stems/shifts',{state:state(),slot:id,a,b})}catch(e){M.err='no options: '+e.message}
   if(MX.pr===M){M.loading=false;draw()}}
  // a loop moved, resized or spliced: its areas stay on the same steps, cut to its new length (their menu closes)
@@ -4610,7 +4610,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(q._loading||q.err)await sync();
    else if(isOS(nid))await refreshShot(nid);
    return}
-  if(ds.mxtrimopen){MX.trimOpen=MX.trimOpen===ds.mxtrimopen?null:ds.mxtrimopen;draw();return}
+  if(ds.mxtrimopen){MX.trimOpen=MX.trimOpen===ds.mxtrimopen?null:ds.mxtrimopen;if(MX.trimOpen&&MX.pr&&MX.pr.id===MX.trimOpen)MX.pr=null;draw();return}
   if(ds.mxpropen){const id=ds.mxpropen,p=MX.slots[id];if(MX.pr&&MX.pr.id===id){MX.pr=null;draw();return}if(!prOK(id,p)){toast('drums and percussion have no pitch to shift');return}prOpen(id,0,prLen(id,p));return}
   if(ds.mxtrimall){const p=MX.slots[ds.mxtrimall];p.trim=null;save();draw();refreshShot(ds.mxtrimall);return}
   if(ds.mxhk){

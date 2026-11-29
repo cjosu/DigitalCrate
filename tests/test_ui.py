@@ -4361,6 +4361,15 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "Shift-drag" in page.inner_text(".mxprm")
     page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
+    page.click(f'[data-mxtrimopen="{os}"]')                                        # with Shape open, Pitch takes its place
+    page.wait_for_selector(".mxtrimbox")
+    page.click(f'[data-mxpropen="{os}"]')
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.locator(".mxtrimbox").count() == 0 and page.locator(".mxprm").is_visible()
+    page.click(f'[data-mxtrimopen="{os}"]')                                        # and Shape takes Pitch's
+    page.wait_for_selector(".mxtrimbox")
+    assert page.locator(".mxprm").count() == 0
+    page.click(f'[data-mxtrimopen="{os}"]')
     a, b = step(8), step(15)
     page.keyboard.down("Shift")
     page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()

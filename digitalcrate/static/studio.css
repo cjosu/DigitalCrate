@@ -236,3 +236,5 @@ body.mash .projbar{display:none}
 .tabs{flex-wrap:wrap}
 
 .mxprm .mxprhint{flex-basis:100%;margin-top:2px}
+.mxtrimbox,.mxfind.mxprm{background:#1b2130;border-color:#3a4760;box-shadow:inset 3px 0 0 var(--acc)}
+.tbtn[data-mxtrimopen][aria-expanded="true"],.tbtn[data-mxpropen][aria-expanded="true"]{background:var(--acc);color:#000;border-color:var(--acc)}
