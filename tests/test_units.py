@@ -810,6 +810,34 @@ def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
         stems.export("Unit mash", 100, "C", [A], reveal=False, layout="clips")
 
 
+def test_mashup_export_writes_pitch_areas_as_transposition_envelopes(tmp_path, monkeypatch):
+    """A pitch area isn't rendered into the exported part: it is a step in the clip's Transposition envelope (pointing
+    at its track's transposition target), in the clip's beats. Drums never get one; a part without areas has none."""
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit pitch"
+    A["slots"]["other"]["pr"] = [[0, 8, 5], [8, 16, -2], [40, 48, 3]]
+    A["slots"]["drums"]["pr"] = [[0, 16, 4]]
+    r = stems.export("Unit pitch", 100, "C", [A], reveal=False, layout="both")
+    assert r["areas"] == 3
+    ls = _live_set(dest / r["als"])
+    tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
+    assert not list(tr["Drums"].iter("ClipEnvelope")) and not list(tr["Bass"].iter("ClipEnvelope"))
+    clips = list(tr["Other"].iter("AudioClip"))
+    assert len(clips) == 2                                                   # the scene's and the arrangement's
+    target = tr["Other"].find("DeviceChain/MainSequencer/TranspositionModulationTarget").get("Id")
+    for c in clips:
+        (env,) = c.findall("Envelopes/Envelopes/ClipEnvelope")
+        assert env.find("EnvelopeTarget/PointeeId").get("Value") == target
+        ev = [(float(e.get("Time")), float(e.get("Value"))) for e in env.iter("FloatEvent")]
+        assert ev == [(-63072000, 5), (2, 5), (2, -2), (4, -2), (4, 0), (10, 0), (10, 3), (12, 3), (12, 0)]
+        assert len({e.get("Id") for e in env.iter("FloatEvent")}) == len(ev)
+        assert c.find("IsWarped").get("Value") == "true"
+    plain = stems.export("Unit pitch", 100, "C", [dict(A, slots=dict(A["slots"], other=part("other", 2, ct=25)))], reveal=False)
+    assert plain["areas"] == 0
+    names = lambda d: sorted(f.name for f in (d / "Parts").glob("Other*"))
+    assert len(names(dest)) == 1                                             # the same dry file with and without areas
+
+
 def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch):
     """Muted in every snapshot: the track keeps its clips and its mute button is off. Muted in some: an empty slot
     with its stop button there. Soloed the same everywhere: the track's solo button; otherwise soloed away = muted."""

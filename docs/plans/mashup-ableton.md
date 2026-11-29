@@ -77,6 +77,7 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | Loop position and length | carried over (baked, clip) | the bars are rendered; the clip loops over them |
 | Half and double time | carried over (baked) | |
 | Pitch offset and cents | carried over (baked) | |
+| Pitch areas | carried over (clip envelope), not checked in Live | not rendered in: a step per area in the clip's Transposition envelope, pointing at the track's transposition target, so it stays editable. Live's warp does the shift (Complex mode), so it sounds a little different from the mixer; a one-shot's area keeps its length in Live where the mixer shifts it tape-style |
 | Splices (pieces, rev, 2× and ½× long, repeats, rests, crossfade) | carried over (baked) | |
 | Even (bass) | carried over (baked) | the same bass render |
 | One-shot steps, cycle, every, gate, hold, reverse, trim, warp, fades, pitch | carried over (baked) | the pattern is rendered as one loop; step 3 makes the hits MIDI |

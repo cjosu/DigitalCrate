@@ -211,8 +211,9 @@ Hover over the song for the full name and why that part was picked.
   crossfade at each edge; the old loop plays until the new one is ready. The area shows as a band along the bottom of
   the loop (on a splice, wherever the pieces play those beats); click it to change it. Moving or resizing the loop or
   the splice keeps the areas on the same beats of the loop (cut to its new length); a new part from the die or
-  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks, and the
-  Ableton export (it plays the track without its areas).
+  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks. In the
+  Ableton export an area is a step in the clip's Transposition envelope (Clip View, Envelopes, Clip, Transposition),
+  so it can be moved or changed in Live; Live's warping does the shift, so it sounds a little different.
 - **⇩ Ableton** writes the mashup as a Live set, dry: a track per slot, each part a looping clip at the tempo. In
   Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its

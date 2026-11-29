@@ -2706,6 +2706,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
     Mute and solo carry over as _export_mutes says.
+    Pitch areas are not rendered into the parts: each becomes a step in its clip's Transposition envelope, so it
+    can be changed in Live (Live's warping does the shift, so it sounds a little different from the mixer).
 
     layout: "session" puts each section (a snapshot, or just the mixer as it is) in a scene of its own, its parts in
     their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
@@ -2723,7 +2725,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
     (dest / "Parts").mkdir(parents=True, exist_ok=True)
     bars = max(1, int(bars))
     tracks, order = {}, []
-    locators, n_clips = [], 0
+    locators, n_clips, n_areas = [], 0, 0
     keep, solo, off_all = _export_mutes(sections)
     for si, sec in enumerate(sections):
         start = si * bars * 4
@@ -2741,6 +2743,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
                     continue
                 f = dest / "Parts" / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
                 beats = oneshot_loop(p, bpm, key, f)
+                pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
+                areas = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
@@ -2760,6 +2764,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
                 if not f.exists():
                     shutil.copy2(src, f)
                 beats = (cut_bars(cut) / k if cut else n) * 4
+                areas = clean_pr(p.get("pr"), int(round(beats * 4))) if role not in DRUM_ROLES else []
                 label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1}–{b0 + src_bars(n, k)}")
             else:
                 continue
@@ -2772,7 +2777,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=10 ** ((db - tr["db"]) / 20),
-                                    label=label, scene=si))
+                                    label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in areas]))
+            n_areas += len(areas)
             n_clips += 1
     if not n_clips:
         raise ValueError("nothing to export: the mashup has no parts playing")
@@ -2789,7 +2795,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
         import subprocess
         subprocess.run(["open", "-R", str(als)])
     return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
-                layout=layout, scenes=len(scenes or ()))
+                layout=layout, scenes=len(scenes or ()), areas=n_areas)
 
 
 # ---------------------------------------------------------------- saved combinations

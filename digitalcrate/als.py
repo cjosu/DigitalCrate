@@ -165,6 +165,38 @@ def _clip(cid, c, color, drums, a, b):
                                      sec1=f"{secs:.6f}", beat1=f"{c['beats']:g}"))
 
 
+def _transpose(clip, target, areas):
+    """Pitch areas as the clip's Transposition envelope (Live: Clip View > Envelopes > Clip > Transposition): a step up
+    or down in semitones over each area, 0 elsewhere. target: the track's TranspositionModulationTarget Id.
+    areas: [(from beat, to beat, semitones)] in the clip's own beats, sorted, not overlapping. Event layout as Live
+    writes a stepped envelope: one event far before the start, then two at each change (the old value, the new)."""
+    at = lambda t: next((sm for a, b, sm in areas if a <= t < b), 0)
+    first = at(0)
+    merged, cur = [], first
+    for t in sorted({x for a, b, _ in areas for x in (a, b) if x > 0}):
+        merged.append((t, cur, at(t)))
+        cur = at(t)
+    env = ET.SubElement(clip.find("Envelopes/Envelopes"), "ClipEnvelope", Id="0")
+    ET.SubElement(ET.SubElement(env, "EnvelopeTarget"), "PointeeId", Value=str(target))
+    auto = ET.SubElement(env, "Automation")
+    ev = ET.SubElement(auto, "Events")
+    k = 0
+    ET.SubElement(ev, "FloatEvent", Id=str(k), Time="-63072000", Value=f"{first:g}")
+    for t, old, new_ in merged:
+        if old == new_:
+            continue
+        for val in (old, new_):
+            k += 1
+            ET.SubElement(ev, "FloatEvent", Id=str(k), Time=f"{t:g}", Value=f"{val:g}")
+    tv = ET.SubElement(auto, "AutomationTransformViewState")
+    ET.SubElement(tv, "IsTransformPending", Value="false")
+    ET.SubElement(tv, "TimeAndValueTransforms")
+    ET.SubElement(ET.SubElement(env, "LoopSlot"), "Value")
+    sp = ET.SubElement(env, "ScrollerTimePreserver")
+    ET.SubElement(sp, "LeftTime", Value="0")
+    ET.SubElement(sp, "RightTime", Value="0")
+
+
 def _slots(csl, n):
     """A track's clip slot list resized to n empty slots (Ids 0..n-1), each with its stop button, as Live writes them."""
     proto = copy.deepcopy(csl[0])
@@ -183,6 +215,7 @@ def _slots(csl, n):
 def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True):
     """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
     tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
+    A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -215,12 +248,16 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         if tr.get("solo"):
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
+        tpose = dc.find("MainSequencer/TranspositionModulationTarget")
+
         def ref(clip, c):
             _set(clip, "Name", c.get("label") or tr["label"])
             _set(clip, "SampleRef/FileRef/RelativePath", str(Path(c["file"]).relative_to(dest)))
             _set(clip, "SampleRef/FileRef/Path", str(c["file"]))
             _set(clip, "SampleRef/FileRef/OriginalFileSize", Path(c["file"]).stat().st_size)
             _set(clip, "SampleRef/LastModDate", int(Path(c["file"]).stat().st_mtime))
+            if c.get("pitch") and tpose is not None:
+                _transpose(clip, tpose.get("Id"), c["pitch"])
             return clip
 
         if arrangement:
