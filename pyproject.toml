@@ -36,7 +36,7 @@ digitalcrate = "digitalcrate.__main__:main"
 packages = ["digitalcrate"]
 
 [tool.setuptools.package-data]
-digitalcrate = ["static/*"]
+digitalcrate = ["static/*", "dragpad.swift"]
 
 [tool.uv]
 override-dependencies = ["resampy==0.4.3"]

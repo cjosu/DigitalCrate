@@ -94,9 +94,18 @@ stays selectable (`fit: old` in `_data/reco/settings.json`). The logged deals ca
 one-shots of 144 dealt): this one is judged by ear. On 40 steady samples the tuning agreed with a pitch tracker within
 15 cents for 85%.
 
-**How a stem part's fit is scored** (`stems.chord_fit`, `stemfit: new | old`). Each bar's chord (its three strongest
-notes where no chord is known) against the same per-bar worths, read the same way over the tracks you hear: 1 when
-every chord tone is one of the other tracks', 0.5 when none is but all are in the key, 0 when all are outside it.
+**How a stem part's fit is scored** (`stems.part_fit`, `stemfit: new | chords | old`). Half from its chords, half
+from the notes its bars play. The chords: each bar's chord (its three strongest notes where no chord is known) against
+the same per-bar worths, read the same way over the tracks you hear: 1 when every chord tone is one of the other
+tracks', 0.5 when none is but all are in the key, 0 when all are outside it. The notes: each bar's 12-note harmony on
+file (the song's bass, vocals and other together), its floor (the bar's median) taken off and made into shares, times
+the worths a one-shot's notes get (1 a chord tone, 0.25 in the key, 0 a semitone above a chord tone, -1 outside the
+key), cut to 0..1 and averaged over the bars that sound; read at the bars, semitones and cents the chords are. A bar
+named by its chord alone ties every part of one chord that lands on the others' at 1.0: with several tracks playing,
+the best-fits list for an empty 4-bar other track in a saved mix showed 127 of 320 songs at 100%, in no order, one of
+them at 35% by the notes it plays (G and A natural against A flat). With the notes counted none of the 320 is at
+100%, the top 12 run 0.95 to 0.99 with no ties, and that part falls from 16th to 234th. The chords alone stay
+selectable (`stemfit: chords`).
 One-shot and pad tracks count as harmony here too. A part from a song that sits steadily 8 cents or more off the
 others' tuning is dealt with the cents that bring it in. Where the others' tuning is across the half-semitone line
 from the song's (+45 against -45), it is brought in the long way (+90, not -10, which would play its C as their B), so
@@ -108,6 +117,14 @@ candidate 74% of the time [67, 81] and tuning closeness 74% [65, 83], the cosine
 [44, 65]. In the dice itself (the saved song's best part against every other song's), the fit went from 0.52 to 0.65
 (+0.13 [-0.03, +0.30]) and the whole score from 0.66 to 0.69 (+0.035 [-0.006, +0.073]): better, the interval touching
 zero, so not shown by the switching rule; it is on by request, to judge by ear, and the old fit stays selectable.
+Counting the notes was measured the same way (28 distinct saved parts against every other song's four most active
+stretches, 95% bootstrap intervals over the parts): the saved part ranked above a random candidate 83% of the time
+[75, 90] against 78% [70, 84] by the chords alone, +5.4 points [+1.6, +9.0]; the notes alone gave 80%, the lower of
+the two 81%, a third notes and two thirds chords the same as half and half. In the dice (the saved song's best part
+against every other song's best, 27 parts), the saved song's rank by fit went from the 72nd to the 78th percentile
+(+6 [-1, +13]) and by whole score from the 78th to the 80th (+2.2 [+0.3, +4.0]). Fits run lower than before (the saved
+parts' mean 0.89 to 0.80), as the notes rarely all land on chord tones. A roll or best-fits list over the library's
+335 songs takes about 0.19 s, up from 0.12 s.
 
 ## Limits
 

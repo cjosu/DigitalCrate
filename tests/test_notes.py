@@ -222,6 +222,13 @@ def _chords(monkeypatch, stems, lib, track, chords):
     stems._CHROMA.pop((track, "tones"), None)
 
 
+def _plays(monkeypatch, lib, track, notes):
+    """A song's bars all playing these notes (its per-bar chroma; a little of every other note underneath)."""
+    c = np.full(12, 0.1)
+    c[list(notes)] = 1.0
+    monkeypatch.setitem(lib[track], "chroma", [c.tolist()] * (len(lib[track]["bars"]) - 1))
+
+
 def _tuned(con, **cents):
     from digitalcrate import notes as N
     N._tables(con)
@@ -229,6 +236,37 @@ def _tuned(con, **cents):
         con.execute("INSERT OR REPLACE INTO track_tuning VALUES (?, ?, 0.3)", (int(t[1:]), c))
     con.commit()
     N._T["n"] = -1
+
+
+def test_a_stem_part_is_scored_on_the_notes_its_bars_play_too(mashup, monkeypatch):
+    """Two parts whose bars are all named C, against a C track: by their names alone both fit fully (a tie). Scored
+    on the notes they play as well, the one playing C E G stays near the top and the one playing F# A# C# (out of the
+    key) falls well below it, in features() too, where the dice and the best-fits list read it."""
+    stems, con = mashup
+    from digitalcrate.reco import live
+    lib = stems.library()
+    for t in (1, 3, 4):
+        _chords(monkeypatch, stems, lib, t, ["C"])
+    _plays(monkeypatch, lib, 3, (0, 4, 7))
+    _plays(monkeypatch, lib, 4, (6, 10, 1))
+    mode = {"stemfit": "new"}
+    monkeypatch.setattr(live, "policy", lambda s: mode.get(s, "w0" if s == "mashup" else "new"))
+    monkeypatch.setattr(stems, "key_semis", lambda *a, **k: 0)          # (both heard where they are named)
+    state = dict(STATE, key="C")
+    tgt = stems.stem_target(state, 4, "zz", lib, con)
+    assert tgt[3].shape == (4, 12)
+    assert stems.chord_fit(lib[3], 0, 4, 0, 1, tgt[1]) == stems.chord_fit(lib[4], 0, 4, 0, 1, tgt[1]) == pytest.approx(1)
+    assert stems.notes_fit(lib[3], 0, 4, 0, 1, tgt[3]) > 0.9 and stems.notes_fit(lib[4], 0, 4, 0, 1, tgt[3]) == 0
+    good, bad = stems.part_fit(lib[3], 0, 4, 0, 1, tgt), stems.part_fit(lib[4], 0, 4, 0, 1, tgt)
+    assert good > 0.9 and bad == pytest.approx(0.5)
+    fit = lambda t: stems.features("other", lib[t], 0, 4, state, lib, {}, (0, "major"), 1, "zz", con=con)[0][3]
+    assert fit(3) == pytest.approx(good) and fit(4) == pytest.approx(bad)
+    silent = dict(lib[4], track=99, chroma=[[0.0] * 12] * (len(lib[4]["bars"]) - 1))   # nothing sounding: chords alone
+    assert stems.notes_fit(silent, 0, 4, 0, 1, tgt[3]) is None
+    assert stems.part_fit(silent, 0, 4, 0, 1, tgt) == pytest.approx(1)
+    mode["stemfit"] = "chords"                                          # the chord names alone: the tie, as before
+    tgt = stems.stem_target(state, 4, "zz", lib, con)
+    assert tgt[3] is None and fit(3) == fit(4) == pytest.approx(1)
 
 
 def test_harmony_is_read_over_the_cycle_the_tracks_make_together(mashup, monkeypatch):
@@ -266,6 +304,7 @@ def test_a_song_tuned_across_the_half_semitone_line_is_dealt_the_long_way_and_sc
     lib = stems.library()
     _chords(monkeypatch, stems, lib, 1, ["C"])
     _chords(monkeypatch, stems, lib, 3, ["C"])
+    _plays(monkeypatch, lib, 3, (0, 4, 7))                            # (and plays them)
     _tuned(con, t1=45.0, t3=-45.0)
     state = dict(STATE, key="C")
     cents = stems.stem_target(state, 4, "bass", lib, con)[2]
@@ -352,6 +391,7 @@ def test_takes_and_logs_are_scored_at_the_pitch_that_plays(mashup, monkeypatch):
     lib = stems.library()
     _chords(monkeypatch, stems, lib, 1, ["C"])
     _chords(monkeypatch, stems, lib, 3, ["C"])
+    _plays(monkeypatch, lib, 3, (0, 4, 7))
     bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
     at = lambda off: dict(STATE, key="C", slots=dict(STATE["slots"], bass=dict(bass, off=off)))
     fits = lambda off: [a["why"]["fit"] for a in stems.alts(at(off), "bass") if "why" in a]

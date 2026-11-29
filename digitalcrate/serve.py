@@ -649,6 +649,10 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "not a library file"}, 400)
                 subprocess.Popen(["open", "-R", str(f)])
                 return self._json({"ok": True})
+            elif self.path == "/api/dragpad":  # the selected sample in the drag window (a real file, for Live)
+                from .dragpad import show
+                r = show(path, start=bool(req.get("open")))
+                return self._json(r, 400 if "error" in r else 200)
             elif self.path.startswith("/api/stems/"):
                 from . import stems as SM
                 what, state = self.path.rsplit("/", 1)[1], req.get("state") or {}
@@ -705,7 +709,7 @@ class Handler(SimpleHTTPRequestHandler):
                     rec = {} if deal else None
                     fn = SM.pad if pad else SM.oneshot
                     part = fn(state, req.get("n") or (4 if pad else 1), set(req.get("avoid") or []), path=req.get("path"),
-                              rec=rec, slot=req.get("slot"))
+                              rec=rec, slot=req.get("slot"), **(dict(only=SM.VOX_CATS) if req.get("kind") == "vox" else {}))
                     self._notes()
                     if part and rec:
                         surface = "mashup.best" if deal == "best" else "mashup.find" if req.get("path") \

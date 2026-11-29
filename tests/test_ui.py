@@ -397,7 +397,7 @@ def test_taste_and_activity_pages_render(site, browser):
         pg.wait_for_timeout(1500)
         if path == "taste":  # every recommender's measurement, and the switch between models
             pg.wait_for_selector("text=How well each recommender predicts you", timeout=60000)
-            assert pg.locator("[data-reco]").count() == 9
+            assert pg.locator("[data-reco]").count() == 10   # (stemfit has three choices: new, chords, old)
             pg.click("[data-reco=mashup][data-val=w0]")
             pg.wait_for_selector("[data-reco=mashup][data-val=w0].on", timeout=60000)
             got = json.load(urllib.request.urlopen(site["base"] + "api/taste/explain", timeout=120))
@@ -443,6 +443,29 @@ def test_rows_drag_out_as_files(page):
         return {promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list')}})()""")
     assert got["promise"].startswith("audio/wav:") and "/" in got["promise"]
     assert got["uri"].startswith("file://") and got["uri"].endswith(".wav")
+
+
+def test_to_live_opens_the_drag_window_and_follows_the_selection(page):
+    """⇱ to Live asks for the drag window with the selected sample, then sends each newly selected one."""
+    sent = []
+
+    def take(route):
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(json={"alive": True})
+    page.route("**/api/dragpad", take)
+    page.wait_for_function("document.querySelectorAll('#list .row[data-i]').length>1", timeout=10000)
+    ids = page.evaluate("[...document.querySelectorAll('#list .row[data-i]')].slice(0,2).map(r=>+r.dataset.i)")
+    page.evaluate(f"select({ids[0]},'list')")
+    page.click("#dragpad")
+    for _ in range(50):
+        if sent:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(300)   # (the page notes the window is open once the answer is back)
+    page.evaluate(f"select({ids[1]},'list')")
+    page.wait_for_timeout(400)
+    assert len(sent) == 2 and sent[0]["open"] is True and not sent[1].get("open")
+    assert sent[0]["path"].endswith(".wav") and sent[1]["path"] != sent[0]["path"]
 
 
 @needs_live
@@ -2415,7 +2438,7 @@ def test_old_drums_parts_in_a_full_mixer(site, page):
       Storage.prototype.setItem=()=>{}})()""")   # (the page being left mustn't autosave over it: a render may still be finishing)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.order.length===13", timeout=60000)   # 8 tracks, 5 of them old Drums
-    assert page.locator("#mxadd").count() == 1                                       # (16 tracks at most now: room for more)
+    assert page.locator("#mxadd").count() == 1                                       # (20 tracks at most now: room for more)
 
 
 VDUCK_AUDIO = """async () => {
@@ -4139,6 +4162,38 @@ def test_a_mashup_left_playing_can_be_stopped_from_another_tab(site, page):
     page.click("#mxstopg")
     page.wait_for_function("!CRATE.MX.on")
     assert page.is_hidden("#mxstopg")
+    # the button can be reached on every tab (the tab row once ran off the list column and hid it), and ■ stop all stops it too
+    page.set_viewport_size({"width": 1400, "height": 850})
+    for tab in ("tabC", "tabS", "tabK"):
+        page.click("#tabM")
+        page.click("#mxplay")
+        page.wait_for_function("CRATE.MX.on")
+        page.click("#" + tab)
+        page.wait_for_selector("#mxstopg:not([hidden])")
+        assert page.evaluate("""(()=>{const r=document.getElementById('mxstopg').getBoundingClientRect();
+            return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2).id})()""") == "mxstopg", tab
+        if tab == "tabS":
+            page.click("#stop")
+        else:
+            page.click("#mxstopg")
+        page.wait_for_function("!CRATE.MX.on")
+
+
+def test_a_vocal_one_shot_track_is_dealt_voices_only(site, page):
+    """＋ add slot → vocal one-shot: a one-shot track whose dice and best fits are asked for voices only."""
+    _mixer(site, page)
+    asked = []
+    page.route("**/api/stems/oneshot", lambda route: (asked.append(json.loads(route.request.post_data)), route.continue_()))
+    page.select_option("#mxaddrole", "vox")
+    page.click("#mxadd")
+    for _ in range(300):
+        if asked:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(1500)
+    got = page.evaluate("(()=>{const id=CRATE.MX.order.find(id=>CRATE.MX.roles[id]==='vox'),p=CRATE.MX.slots[id];return {name:document.querySelector(`[data-mxrow=\"${id}\"] .trname`).textContent,cat:p&&p.cat}})()")
+    assert asked and asked[-1]["kind"] == "vox" and got["name"] == "Vocal shot"
+    assert got["cat"] in (None, "Vocals", "Vocal Atmospheres")   # (the test library may hold no voice to deal)
 
 
 def test_a_one_shot_cycle_can_be_sixteen_bars(site, page):

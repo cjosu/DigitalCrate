@@ -220,6 +220,7 @@ const _selectC=select;select=function(i,from){_selectC(i,from);
  if(SERVED&&['Pads & Atmospheres','Strings & Orchestral','Chords & Keys','Vocal Atmospheres'].includes(S[i][F.cat])&&S[i][F.kind]!=='oneshot'){const xb=document.querySelector('#detail [data-xp]');
   if(xb&&!$('playit'))xb.insertAdjacentHTML('afterend',`<button id="playit" data-i="${i}" title="for Live: a Simpler instrument tuned to its chord (each key plays it from that note, holding on its loop), and its chords as a MIDI clip to start from">🎹 playable</button>`)}
  if(SERVED){const xb=document.querySelector('#detail [data-xp]');if(xb&&!$('reveal'))xb.insertAdjacentHTML('afterend',`<button id="reveal" title="show the file in Finder, selected: drag it from there into Live (or anywhere)">↗ Finder</button>`)}
+ if(SERVED){const rv=$('reveal');if(rv&&!$('dragpad'))rv.insertAdjacentHTML('afterend',`<button id="dragpad" title="a small window that holds this sample as a real file: drag it from there straight into Live (it follows the sample you select)">⇱ to Live</button>`);dragpadFollow(i)}
  if(SERVED&&S[i][F.cat]==='Percussion'&&S[i][F.kind]!=='loop'){const xb=document.querySelector('#detail [data-xp]');if(xb&&!$('kitaround'))xb.insertAdjacentHTML('afterend',`<button id="kitaround" title="start (or add to) the sketchpad's drum lane with this hit, then find the rest of a kit that sounds like it">🥁 build a kit around this</button>`)}const xb=document.querySelector('#detail [data-xp]');if(xb&&SERVED&&!$('detail').querySelector('[data-col]'))xb.insertAdjacentHTML('afterend',colBtn(i,true))};
 // the Favorites tab's 📁 view
 let COLSEL=lsj('atlasColSel','');
@@ -272,9 +273,15 @@ document.addEventListener('dragstart',e=>{const row=e.target.closest&&e.target.c
  const dt=e.dataTransfer;dt.effectAllowed='copy';
  dt.setData('DownloadURL',`audio/wav:${name}:${location.origin}/${p.split('/').map(encodeURIComponent).join('/')}`);  // a file promise: Finder, the desktop, most apps
  if(LIBROOT){const abs=LIBROOT+'/'+p;dt.setData('text/uri-list','file://'+abs.split('/').map(encodeURIComponent).join('/'));dt.setData('text/plain',abs)}  // the real file, for apps that take a path
- toast('drop it in Live, Finder or anywhere that takes audio files · if Live won’t take it, ↗ Finder in the sample panel')});
+ toast('drop it in Finder or on the desktop · Live takes it from ⇱ to Live in the sample panel')});
 // rows are draggable (but not their buttons, sliders or text you select)
 new MutationObserver(()=>document.querySelectorAll('#list .row[data-i]:not([draggable])').forEach(r=>r.setAttribute('draggable','true'))).observe($('list'),{subtree:true,childList:true});
+// the drag window (dragpad.swift): a page can only offer Live a download promise, which it refuses
+var DRAGPAD=false,DRAGPAD_AT=null;  // (var: the panel can render before this line runs)
+function dragpadFollow(i){if(!DRAGPAD||i==null||DRAGPAD_AT===i)return;DRAGPAD_AT=i;api('api/dragpad',{path:S[i][F.path]}).then(r=>{if(!r.alive)DRAGPAD=false}).catch(()=>{DRAGPAD=false})}
+document.addEventListener('click',async e=>{const b=e.target.closest('#dragpad');if(!b)return;e.stopPropagation();const i=st.sel;if(i==null)return;
+ toast('opening the drag window (the first time takes up to half a minute)');
+ try{await api('api/dragpad',{path:S[i][F.path],open:true});DRAGPAD=true;DRAGPAD_AT=i;toast('drag it from the small window into Live · it follows the sample you select')}catch(err){toast("couldn't open the drag window: "+err.message)}},true);
 document.addEventListener('click',async e=>{const b=e.target.closest('#reveal');if(!b)return;e.stopPropagation();const i=st.sel;if(i==null)return;
  try{await api('api/reveal',{path:S[i][F.path]});toast('shown in Finder: drag it from there into Live')}catch(err){toast("couldn't show it: "+err.message)}},true);
 
@@ -3239,7 +3246,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // the die: a solid face in the button's colour, five pips cut out of it
   TR.DIE = '<svg class="die" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="4.2" fill="currentColor"/><g fill="#12151a"><circle cx="6.2" cy="6.2" r="1.7"/><circle cx="13.8" cy="6.2" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="6.2" cy="13.8" r="1.7"/><circle cx="13.8" cy="13.8" r="1.7"/></g></svg>';
-  TR.name = role => ({ drums: 'Drums', tops: 'Tops', bass: 'Bass', vocals: 'Vocals', other: 'Other', oneshot: 'One-shot', pad: 'Pad' })[role];
+  TR.name = role => ({ drums: 'Drums', tops: 'Tops', bass: 'Bass', vocals: 'Vocals', other: 'Other', oneshot: 'One-shot', vox: 'Vocal shot', pad: 'Pad' })[role];
   let menuId = null;
   TR.isOpen = id => menuId === id;
   TR.more = (id, roles, back) => {
@@ -3249,7 +3256,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       <div class="trmenu">
         ${item('find', os ? 'Choose a sample' : 'Choose the song')}
         ${item('best', 'Best fits…')}
-        ${filled && p.sample && H.role(id) === 'oneshot' && !String(p.sample).startsWith('stem:') ? item('same', 'More from this song…') : ''}
+        ${filled && p.sample && (H.role(id) === 'oneshot' || H.role(id) === 'vox') && !String(p.sample).startsWith('stem:') ? item('same', 'More from this song…') : ''}
         ${filled && !os ? item('alt', 'Other takes') : ''}
         ${filled && !os ? item('shot', 'Play it as a one-shot') : ''}
         ${filled && !os ? item('splice', 'Splice pieces…') : ''}
@@ -3697,11 +3704,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 // (digitalcrate/stems.py, docs/plans/stems.md). Parts are rendered by the server to exactly n bars at the tempo and
 // looped here on one bar clock; volume, EQ and delay are live Web Audio.
 {const api=(...args)=>window.CRATE.api(...args),TR=window.TRACKS,PROJ=window.PROJ||{};  // (this file's main part is one closure; what's appended after it gets its helpers from CRATE)
- const STEMS=['drums','tops','bass','vocals','other'],ROLES=[...STEMS,'oneshot','pad'],ICON={drums:'🥁',tops:'🥢',bass:'🎸',vocals:'🎤',other:'🎹',oneshot:'✦',pad:'☁'},PITCHED=new Set(['bass','vocals','other']);
+ const STEMS=['drums','tops','bass','vocals','other'],ROLES=[...STEMS,'oneshot','vox','pad'],ICON={drums:'🥁',tops:'🥢',bass:'🎸',vocals:'🎤',other:'🎹',oneshot:'✦',vox:'✧',pad:'☁'},PITCHED=new Set(['bass','vocals','other']);
  const F_=F;  // the library's sample fields (F is also a local name in places below)
  // (a pad track is a one-shot track that holds its sample: the same machinery, its own dice and search)
- const MAXT=16;  // tracks in a mashup (it was 8: there was no reason for so few)
- const isPad=id=>role(id)==='pad',isOS=id=>role(id)==='oneshot'||role(id)==='pad',has=p=>!!p&&(p.track!=null||!!p.sample);  // a one-shot slot plays a library sample at steps of a cycle; has: the slot holds something
+ const MAXT=20;  // tracks in a mashup
+ const isPad=id=>role(id)==='pad',isVox=id=>role(id)==='vox',isOS=id=>role(id)==='oneshot'||role(id)==='vox'||role(id)==='pad',  // (vox: a one-shot track dealt voices only)
+ has=p=>!!p&&(p.track!=null||!!p.sample);  // a one-shot slot plays a library sample at steps of a cycle; has: the slot holds something
  const KEYS=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'].flatMap(k=>[k,k+'m']);
  // slots have ids; MX.roles[id] is the stem a slot plays (several slots can play one stem); MX.slots[id] is its part
  const MX={bpm:PROJ.bpm||100,key:'',reverb:{type:'plate',decay:1.8},mast:{on:true,chain:null,built:0},glue:{on:true},slots:{},order:STEMS.slice(),roles:Object.fromEntries(STEMS.map(x=>[x,x])),on:false,t0:0,n:null,info:null,rated:0,recent:{},master:null};
@@ -4133,7 +4141,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  async function roll(stem,quiet,track,via,with_){via=via||(track==null?'dice':'find');const old=MX.slots[stem];if(old&&old.lock&&track==null)return;leaving(stem);
   const rec=MX.recent[stem]||(MX.recent[stem]=[]);
   const pre=track==null&&!isOS(stem)?MX.pre[stem]:null,hit=pre&&pre.ready&&pre.sig===ctxSig(stem)?pre:null;delete MX.pre[stem];
-  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:rec.slice(-12),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
+  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:rec.slice(-12),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
   if(!r.part){if(!quiet)toast(isOS(stem)?'no one-shot found: the library has no short samples that fit':`no ${role(stem)} part fits this tempo${PITCHED.has(role(stem))?' and key':''}: try another tempo, or prepare more songs`);return}
   if(has(old))out('replaced',stem,{by:via});const pre_=r.part.pre;delete r.part.pre;
   if(has(old)&&!(MX.hist[stem]||[]).length)hpush(stem);  // what was there before the first roll can be gone back to as well
@@ -4161,7 +4169,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(isOS(stem)){const q=(F.q||'').toLowerCase().trim(),lim=2*barLenM()+0.05,out=[];
    const padT=isPad(stem),PADC=['Pads & Atmospheres','Strings & Orchestral','Vocal Atmospheres'];
    for(let i=0;i<S.length&&out.length<16;i++){const x=S[i];if(x[F_.parent]||GONE.has(i)||TASTE.disliked.has(x[F_.path]))continue;
-    if(padT){if(!PADC.includes(x[F_.cat])||x[F_.dur]<1.5)continue}else{if(x[F_.dur]>lim)continue;if(x[F_.kind]!=='oneshot'&&!(x[F_.cat]==='Vocals'||x[F_.cat]==='Vocal Atmospheres'))continue}
+    if(padT){if(!PADC.includes(x[F_.cat])||x[F_.dur]<1.5)continue}else{if(x[F_.dur]>lim)continue;if(isVox(stem)?!(x[F_.cat]==='Vocals'||x[F_.cat]==='Vocal Atmospheres'):x[F_.kind]!=='oneshot'&&!(x[F_.cat]==='Vocals'||x[F_.cat]==='Vocal Atmospheres'))continue}
     if(q&&!(`${x[F_.artist]} ${x[F_.title]} ${x[F_.sub]} ${x[F_.cat]} ${x[F_.id]} ${(x[F_.tags]||[]).join(' ')} ${(typeof WORDS!=='undefined'&&WORDS[i])||''}`.toLowerCase().includes(q)))continue;out.push(i)}
    return `<div class="mxfind"><button class="tbtn mxfindx" data-mxfindx="1" title="close the search (Esc)">✕</button><input id="mxq" placeholder="${padT?"search your library's pads, strings and vocal beds (artist, title, mood…)":"search your library's one-shots, drum hits and short vocals (artist, title, words, mood…)"}" value="${esc(F.q||'')}" style="width:340px">${out.map(i=>`<button class="tbtn" data-mxospick="${stem}:${i}" title="${esc(S[i][F_.sub])} · ${S[i][F_.dur]} s${S[i][F_.cam]?' · '+S[i][F_.cam]:''}">${esc(S[i][F_.artist])} — ${esc(S[i][F_.title])} <span class="sub">${esc(S[i][F_.sub])} · ${S[i][F_.dur]}s</span></button>`).join('')||'<span class="sub">nothing short enough matches</span>'}</div>`}const q=(F.q||'').toLowerCase(),rows=(MX.songs||[]).filter(x=>x.stems.includes(role(stem))&&(!q||(x.artist+' '+x.title).toLowerCase().includes(q))).slice(0,14);
   return `<div class="mxfind"><button class="tbtn mxfindx" data-mxfindx="1" title="close the search (Esc)">✕</button><input id="mxq" placeholder="search the ${MX.songs?MX.songs.length:''} prepared songs…" value="${esc(F.q||'')}">${rows.map(x=>`<button class="tbtn" data-mxsong="${stem}:${x.track}" title="${x.bpm} bpm · ${x.key}">${esc(x.artist)} — ${esc(x.title)} <span class="sub">${Math.round(x.bpm)} · ${x.key}</span></button>`).join('')||'<span class="sub">no prepared song matches</span>'}</div>`}
@@ -4357,7 +4365,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    ${MX.ask?`<div class="mxask">The ${MX.snaps.length===1?'snapshot':MX.snaps.length+' snapshots'} above came with “${esc(MX.snapsOf)}”. Save “${esc(MX.ask)}” <button id="mxdropsn">without them</button> <button id="mxkeepsn">with them</button> <button id="mxaskno">cancel</button></div>`:''}
    ${BLEND.stripHTML()}
    ${MX.order.map(row).join('')}
-   ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x}</option>`).join('')}</select><button id="mxadd" title="another slot (up to 8): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button></div>`:''}
+   ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x==='vox'?'vocal one-shot':x}</option>`).join('')}</select><button id="mxadd" title="another track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button></div>`:''}
    <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and pitched parts follow the key</div>
    <details class="mxsongs" id="mxsongs" ${MX.showSongs?'open':''}><summary>${MX.n==null?'':MX.n+' '}songs prepared for Mashup</summary>${songsHTML()}</details></div>`;
   const dt=$('mxsongs');if(dt)dt.ontoggle=async()=>{MX.showSongs=dt.open;if(dt.open){await refreshSongs();const el=dt.querySelector('.mxsl2');if(el)el.outerHTML=songsHTML();const sm=dt.querySelector('summary');if(sm)sm.textContent=`${MX.n} songs prepared for Mashup`}};
@@ -4569,6 +4577,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  $('tabM').insertAdjacentHTML('afterend',`<button id="mxstopg" hidden title="stop the mashup that is playing">■ stop mashup</button>`);
  $('mxstopg').onclick=e=>{e.stopPropagation();play(false);if(st.tab==='M')draw()};
  function stopBtn(){const b=$('mxstopg');if(b)b.hidden=!(MX.on&&st.tab!=='M')}
+ // away from the Mashup tab, ■ stop all stops a mashup left playing too (Space there only stops samples: by design)
+ if($('stop'))$('stop').addEventListener('click',()=>{if(MX.on&&st.tab!=='M')play(false)});
  const _rM=render;render=function(...a){$('tabM').classList.toggle('on',st.tab==='M');stopBtn();if(st.tab!=='M'){TR.closeMenu();document.body.classList.remove('mash');if(MX._refit){MX._refit=false;if(typeof scheduleRefit==='function')scheduleRefit()}return _rM.apply(this,a)}
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.id==='tabM'));try{localStorage.setItem('dcTab','M')}catch(e){}
   document.body.classList.add('wide','mash');['cats','subsBox','sbanner','tbanner'].forEach(id=>{if($(id))$(id).hidden=true});$('count').textContent='mashup';draw();

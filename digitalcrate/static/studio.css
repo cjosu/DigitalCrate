@@ -225,3 +225,6 @@ body.mash .projbar{display:none}
 .mxpcstrip>span.dropbefore{box-shadow:inset 4px 0 0 #fff}.mxpcstrip>span.dropafter{box-shadow:inset -4px 0 0 #fff}.mxpcstrip>span.dragging{opacity:.35}
 .mxpc.dropbefore>*{box-shadow:0 -2px 0 #fff}.mxpc.dropafter>*{box-shadow:0 2px 0 #fff}.mxpc.dragging>*{opacity:.35}
 .trk.dropbefore{box-shadow:0 -3px 0 var(--acc)}.trk.dropafter{box-shadow:0 3px 0 var(--acc)}.trk.dragging{opacity:.4}.mxpc.hi>i,.mxpcstrip>span.hi{outline:2px solid #fff;outline-offset:-2px}
+
+/* the tab row wraps: on a narrow list column the last tabs (Scout, Mashup, stop mashup) were cut off */
+.tabs{flex-wrap:wrap}

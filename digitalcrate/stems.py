@@ -1005,28 +1005,76 @@ def _tone_masks(m):
 
 
 def stem_target(state, n, slot=None, lib=None, con=None):
-    """How a stem part's fit is scored here (reco.live, stemfit) -> ("old",) or ("new", A, cents): A (n, 12) is what each
-    note of a bar's chord is worth against what the other tracks play (a third for one of their chord tones, minus a
-    third outside the key: cycle_target, over the cycle the tracks you hear make together, averaged onto these n bars),
-    None with nothing pitched heard; cents their shared tuning (or None)."""
+    """How a stem part's fit is scored here (reco.live, stemfit) -> ("old",) or ("new", A, cents, W): A (n, 12) is what
+    each note of a bar's chord is worth against what the other tracks play (a third for one of their chord tones, minus
+    a third outside the key: cycle_target, over the cycle the tracks you hear make together, averaged onto these n
+    bars), None with nothing pitched heard; cents their shared tuning (or None); W (n, 12) the worths a one-shot's
+    notes are scored with (CHORD, SCALE, AVOID, OUT), for the notes the part's bars play (stemfit new; None with
+    stemfit chords, the chord names alone, or nothing heard)."""
     from .reco import live
-    if live.policy("stemfit") == "old":
+    mode = live.policy("stemfit")
+    if mode == "old":
         return ("old",)
     W, cents = _cycle_long(state, n, skip=slot, lib=lib, con=con)
-    return ("new", None if W is None else _fold(((W == CHORD) * 1.0 - (W == OUT) * 1.0) / 3.0, max(1, int(n))), cents)
+    if W is None:
+        return ("new", None, cents, None)
+    n = max(1, int(n))
+    return ("new", _fold(((W == CHORD) * 1.0 - (W == OUT) * 1.0) / 3.0, n), cents,
+            _fold(W, n) if mode == "new" else None)
+
+
+def _bars_at(bar0, n, k, L):
+    """The song's bars under the scored track's L bars (n bars of the mixer, k of the song's per mixer bar)."""
+    return bar0 + ((np.arange(L) % max(1, n)) * k).astype(int)
 
 
 def chord_fit(m, bar0, n, semis, k, A):
     """How well a part's chords sit on the other tracks', bar by bar: 1 = every chord tone is one of theirs, 0.5 =
     none is but all are in the key, 0 = all outside the key. On 21 saved parts this ranked the saved part above a
-    random candidate 74% of the time [67, 81]; the cosine of the bars' chromas it replaces, 54% [44, 65]."""
+    random candidate 74% of the time [67, 81]; the cosine of the bars' chromas it replaces, 54% [44, 65]. Alone (stemfit
+    chords) it ties every part of one chord that lands on the others' at 1.0, whatever notes it plays: part_fit."""
     M = _tone_masks(m)
-    L = len(A)
-    idx = bar0 + ((np.arange(L) % max(1, n)) * k).astype(int)
+    idx = _bars_at(bar0, n, k, len(A))
     idx = idx[idx < len(M)]
     if not len(idx):
         return 0.5
     return float(0.5 + 0.5 * np.mean(np.sum(np.roll(M[idx], int(semis), axis=1) * A[:len(idx)], axis=1)))
+
+
+def _shares(m):
+    """(bars, 12): the share of each bar's harmony (the song's chroma, bass + vocals + other) on each note, its floor
+    (the bar's median) taken off, as a one-shot's chroma is before it is measured. A silent bar: all 0. Made once."""
+    src = m["chroma"]
+    got = _CHROMA.get((m.get("track"), "shares"))
+    if got is None or got[0] is not src:
+        C_ = _chroma_all(m)
+        P = np.maximum(C_ - np.median(C_, axis=1, keepdims=True), 0) if len(C_) else C_.copy()
+        P = P / (P.sum(1, keepdims=True) + 1e-9)
+        got = _CHROMA[m.get("track"), "shares"] = (src, P)
+    return got[1]
+
+
+def notes_fit(m, bar0, n, semis, k, W):
+    """How well the notes a part's bars play sit on the other tracks', read as a one-shot's are: each bar's shares
+    times what each note is worth there (W: 1 chord tone, 0.25 in the key, 0 a semitone above a chord tone, -1
+    outside the key), cut to 0..1, the mean over the bars that sound. None when none does."""
+    P = _shares(m)
+    idx = _bars_at(bar0, n, k, len(W))
+    ok = idx < len(P)
+    S, W = np.roll(P[idx[ok]], int(semis), axis=1), W[ok]
+    on = S.sum(1) > 0.5
+    if not on.any():
+        return None
+    return float(np.mean(np.clip(np.sum(S[on] * W[on], axis=1), 0.0, 1.0)))
+
+
+def part_fit(m, bar0, n, semis, k, tgt):
+    """A stem part's harmony fit against stem_target()'s tgt: its chords (chord_fit), and with stemfit new also the
+    notes its bars play (notes_fit), FIT_MIX of the way: two parts with the same chords no longer tie, and one whose
+    chord names fit while its notes don't scores lower."""
+    f = chord_fit(m, bar0, n, semis, k, tgt[1])
+    g = notes_fit(m, bar0, n, semis, k, tgt[3]) if len(tgt) > 3 and tgt[3] is not None else None
+    return f if g is None else float((1 - FIT_MIX) * f + FIT_MIX * g)
 
 
 def tune_ct(con, track, cents, own=0.0):
@@ -1060,7 +1108,7 @@ def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others
         from . import notes as NT
         heard_ += _named(NT.song_tuning(con or _db()).get(int(m["track"])), ct, tgt[2] if tgt[0] == "new" else None)
     if stem in PITCHED and tgt[0] == "new":
-        fits = [chord_fit(m, bar0, n, heard_, k, tgt[1])] if tgt[1] is not None else []
+        fits = [part_fit(m, bar0, n, heard_, k, tgt)] if tgt[1] is not None else []
     elif stem in PITCHED and others is not None:  # (the other pitched parts' chromas, worked out once by the caller)
         mine = _chroma(m, bar0, n, heard_, k)
         fits = [_fit(mine, c) for c in others]
@@ -1290,9 +1338,10 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 3  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 4  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
-            # policy.fit says which: new / old)
+            # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
+            # policy.fit there says which: new / chords / old)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -1512,6 +1561,7 @@ def cycle_harmony(state, n, lib=None):
 
 _SCALE = dict(major=(0, 2, 4, 5, 7, 9, 11), minor=(0, 2, 3, 5, 7, 8, 10))
 CHORD, SCALE, AVOID, OUT, LOOSE = 1.0, 0.25, 0.0, -1.0, -0.3  # what a note is worth against a bar (cycle_target)
+FIT_MIX = 0.5  # a stem part's fit: how much of it is the notes its bars play (part_fit), the rest its chord names
 FIT_W = dict(old=4.0, new=2.5)  # the fit's weight in the dice's score (the new fit spreads wider than the old)
 
 
@@ -1801,11 +1851,11 @@ def _with_song(con, O, sample, song):
     return O["rows"] + more, (np.vstack([O["ch"], c]) if len(O["rows"]) else c)
 
 
-def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, song=None):
+def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, song=None, only=None):
     """A library sample for a one-shot slot with a cycle of n bars: drawn from the best by fit + taste (or `path`:
     the one you chose). Comes with the bar it fits best (its first hit goes there) and its fit to every bar.
     rec: a dict to fill with what was on offer (deal()). song (with top): a sample's path: list the other samples cut
-    from its song instead, best fit first."""
+    from its song instead, best fit first. only: the categories the dice may deal (a vocal one-shot track: VOX_CATS)."""
     rng = rng or np.random.default_rng()
     con = _db()
     O = _oneshots(con)
@@ -1846,7 +1896,8 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         # (shifting to the key is tape-style, so it changes the length: down a tritone is 41% longer)
         long = np.array([r["dur"] for r in rows]) * 2.0 ** (-semis / 12.0)
         ok = np.array([long[i] <= 2 * bar + 0.05 and r["path"] not in bad and r["path"] not in avoid
-                       and r["category"] != "Percussion" and r["kind"] != "loop" for i, r in enumerate(rows)])  # a loop isn't a hit
+                       and r["category"] != "Percussion" and r["kind"] != "loop"
+                       and (only is None or r["category"] in only) for i, r in enumerate(rows)])  # a loop isn't a hit
         if not ok.any():
             return None
         cand = np.where(ok)[0]
@@ -1884,6 +1935,7 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
 # A pad track holds a library pad (a held chord, strings, a vocal bed) under the cycle: the same machinery as a one-shot
 # slot, with "hold" on: a hit sustains until the next one, on the sample's seamless loop where it has one.
 
+VOX_CATS = ("Vocals", "Vocal Atmospheres")  # what a vocal one-shot track is dealt
 PAD_CATS = ("Pads & Atmospheres", "Strings & Orchestral", "Vocal Atmospheres")
 _PADS = dict(n=-1, rows=[], ch=None)
 
@@ -2014,11 +2066,12 @@ def top_fits(role, state, slot=None, n=None, top=12, rec=None, song=None):
     bars; for a one-shot or pad track, library samples. Drums and Tops have no harmony: theirs are ranked by the
     overall score. -> [part with "fitp": 0..1]. rec: a dict to fill with the list as shown (a ranking: no chances)."""
     top = max(1, min(40, int(top or 12)))
-    if role in ("oneshot", "pad"):
+    if role in ("oneshot", "vox", "pad"):
         cur = (state.get("slots") or {}).get(slot) or {}
         fn = pad if role == "pad" else oneshot
         nn = int(n or cur.get("n") or (4 if role == "pad" else 1))
-        out = (oneshot(state, nn, top=top, song=song, slot=slot) if song and role == "oneshot"
+        out = (oneshot(state, nn, top=top, song=song, slot=slot) if song and role in ("oneshot", "vox")
+               else oneshot(state, nn, top=top, slot=slot, only=VOX_CATS) if role == "vox"
                else fn(state, nn, top=top, slot=slot)) or []
         for p in out:
             p["fitp"] = p["why"]["fit"]
@@ -2234,7 +2287,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
             if not p or p.get("mute"):
                 continue
             role = (sec.get("roles") or {}).get(sid) or p.get("stem") or sid
-            if role in ("oneshot", "pad"):
+            if role in ("oneshot", "vox", "pad"):
                 if not p.get("sample") or not p.get("steps"):
                     continue
                 f = dest / "Parts" / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
@@ -2264,7 +2317,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
             db = float(p.get("db") or 0)
             if sid not in tracks:
                 order.append(sid)
-                tracks[sid] = dict(label=role.capitalize() if role != "oneshot" else "One-shot", category=ROLE_CAT.get(role),
+                tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set())
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])

@@ -1,0 +1,92 @@
+// A small floating window that holds one library sample as a real file, to drag into Live (a web page can only offer
+// a download promise, which Live refuses). Started by the server (dragpad.py), which writes the path of the selected
+// sample to stdin, one a line. Closing the window, or the server going away, ends it.
+//
+//   dragpad <file>            show the window with this file
+//   dragpad --check <file>    print the pasteboard types a drag of this file would carry, and exit (for the tests)
+import AppKit
+
+func item(_ url: URL) -> NSPasteboardItem {
+    let it = NSPasteboardItem()
+    it.setString(url.absoluteString, forType: .fileURL)
+    return it
+}
+
+final class Pad: NSView, NSDraggingSource {
+    var url: URL? { didSet { needsDisplay = true } }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }  // one press drags, without a click to focus first
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedWhite: 0.11, alpha: 1).setFill()
+        bounds.fill()
+        guard let url = url else { return }
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.draw(in: NSRect(x: 10, y: (bounds.height - 40) / 2, width: 40, height: 40))
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingMiddle
+        let name = url.deletingPathExtension().lastPathComponent as NSString
+        name.draw(in: NSRect(x: 58, y: bounds.height / 2 - 1, width: bounds.width - 66, height: 18),
+                  withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white, .paragraphStyle: p])
+        ("drag into Live" as NSString).draw(in: NSRect(x: 58, y: bounds.height / 2 - 19, width: bounds.width - 66, height: 16),
+                  withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor(calibratedWhite: 0.6, alpha: 1)])
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let url = url, FileManager.default.fileExists(atPath: url.path) else { return }
+        let d = NSDraggingItem(pasteboardWriter: item(url))
+        let at = convert(event.locationInWindow, from: nil)
+        d.setDraggingFrame(NSRect(x: at.x - 20, y: at.y - 20, width: 40, height: 40), contents: NSWorkspace.shared.icon(forFile: url.path))
+        beginDraggingSession(with: [d], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
+final class Closer: NSObject, NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+}
+
+let args = CommandLine.arguments
+if args.count >= 3 && args[1] == "--check" {
+    let pb = NSPasteboard(name: NSPasteboard.Name("digitalcrate.dragpad.check"))
+    pb.clearContents()
+    pb.writeObjects([item(URL(fileURLWithPath: args[2]))])
+    let back = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    print((pb.types ?? []).map { $0.rawValue }.joined(separator: " "))
+    print(back.first?.path ?? "")
+    pb.releaseGlobally()
+    exit(back.isEmpty ? 1 : 0)
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)  // no Dock icon, never takes the keyboard from the browser or Live
+let win = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 60),
+                  styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel], backing: .buffered, defer: false)
+win.title = "DigitalCrate"
+win.level = .floating
+win.hidesOnDeactivate = false
+win.isFloatingPanel = true
+win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+let pad = Pad(frame: win.contentLayoutRect)
+pad.url = args.count >= 2 ? URL(fileURLWithPath: args[1]) : nil
+win.contentView = pad
+let closer = Closer()
+win.delegate = closer
+if !win.setFrameUsingName("dragpad") {
+    let s = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+    win.setFrameOrigin(NSPoint(x: s.maxX - 320, y: s.minY + 40))
+}
+win.setFrameAutosaveName("dragpad")
+win.orderFrontRegardless()
+
+Thread.detachNewThread {
+    while let line = readLine() {
+        let p = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if p.isEmpty { continue }
+        DispatchQueue.main.async { pad.url = URL(fileURLWithPath: p); win.orderFrontRegardless() }
+    }
+    DispatchQueue.main.async { NSApp.terminate(nil) }  // (the server went away)
+}
+app.run()

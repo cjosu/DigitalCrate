@@ -32,7 +32,9 @@ Everything the [README](../README.md) skips. The small **?** buttons in the app 
   start from. **♪ MIDI** transcribes its actual notes.
 - **Sections:** with song sections found, a filter picks samples from the intro, verse, chorus, a break or the
   outro (*intro · break · outro* are where songs are most exposed), and the panel says where a sample comes from.
-- **Drag** any row into Live or Finder; **↗ Finder** shows the file.
+- **Drag** any row into Finder or onto the desktop; **↗ Finder** shows the file. Live doesn't take a file dragged from a
+  web page, so **⇱ to Live** opens a small window that holds the selected sample as a real file: drag it from there into
+  Live. It follows the sample you select until you close it (built on first use; needs Xcode's command-line tools).
 
 ## Sketchpad
 
@@ -121,7 +123,8 @@ Hover over the song for the full name and why that part was picked.
   on steps of a cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp;
   ↶ brings the loop back. **Keep on “all”** locks the part. **Duplicate** copies the track and its settings right
   below. **Empty this track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-  **＋ add slot** adds another track, up to sixteen. Drag a track by its name to move it up or down.
+  **＋ add slot** adds another track, up to twenty. A **vocal one-shot** track is a one-shot track that is dealt voices
+  only (Vocals and Vocal Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
   lasts the whole cycle, going round the sample's seamless loop where the library found one, with a soft fade in and
@@ -133,7 +136,8 @@ Hover over the song for the full name and why that part was picked.
   is dealt already tuned: its **ct** box shows the cents (set it to 0 to hear it as recorded).
   Stem parts are chosen the same way, by their bars' chords, and come tuned to the other tracks too. The Taste
   page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for stems).
-- **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab.
+- **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
+  **■ stop all** stops it too.
 - **Rating on a track:** a stem track has **+** and **−** (this part works here, or doesn't: they teach the
   recommendations for that part alone); a one-shot track has **fav** and **no**, the library's favorite and
   not-for-me for that sample. **Clear all** empties the mixer.

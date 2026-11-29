@@ -1261,3 +1261,32 @@ def test_a_job_does_not_wait_for_itself(tmp_path, monkeypatch):
     assert r.stdout.strip() == "True", r.stderr                           # anyone else sees a job running
     held.close()
     assert not M._job_running()
+
+
+def test_the_drag_window_only_takes_library_files(tmp_path, monkeypatch):
+    """A path outside the library is refused, and following the selection never opens a window by itself."""
+    from digitalcrate import config, dragpad
+    monkeypatch.setattr(config, "LIB_ROOT", tmp_path / "lib")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "a.wav").write_bytes(b"x")
+    (tmp_path / "out.wav").write_bytes(b"x")
+    monkeypatch.setattr(dragpad, "_PROC", None)
+    assert "error" in dragpad.show("../out.wav")
+    assert "error" in dragpad.show("missing.wav")
+    assert dragpad.show("a.wav", start=False) == {"alive": False}
+
+
+def test_the_drag_window_carries_a_real_file(tmp_path):
+    """The helper builds, and what it puts on a drag is the file itself (what Live takes), not a promise."""
+    import shutil
+    import subprocess
+    from digitalcrate import dragpad
+    if not shutil.which("swiftc"):
+        pytest.skip("no Swift compiler")
+    exe = dragpad.build(tmp_path / "bin")
+    assert dragpad.build(tmp_path / "bin") == exe  # (kept, not rebuilt)
+    f = tmp_path / "a sample.wav"
+    f.write_bytes(b"x")
+    r = subprocess.run([str(exe), "--check", str(f)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and "public.file-url" in r.stdout
+    assert r.stdout.strip().splitlines()[-1].endswith("a sample.wav")
