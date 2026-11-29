@@ -4801,7 +4801,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   order.splice(order.indexOf(to.id)+(after?1:0),0,d.id);MX.order=order;save();markSave();draw()});
  // an open search closes with Esc from anywhere, or a click outside it
  window.addEventListener('keydown',e=>{if(st.tab==='M'&&e.key==='Escape'&&(MX.find||MX.best||MX.pr)){MX.find=null;MX.best=null;MX.pr=null;draw()}});
- document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest(`.mxprm,[data-mxprband],[data-mxpropen],.mxsax,.mxsg,.trwave[data-mxwave="${CSS.escape(MX.pr.id)}"]`))return;MX.pr=null;setTimeout(draw,0)},true);
+ document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest(`.mxprm,[data-mxprband],[data-mxpropen],.mxsax,.mxsg,[data-mxsolo],[data-mxmute],[data-mxdb],[data-mxrow="${CSS.escape(MX.pr.id)}"]`))return;MX.pr=null;setTimeout(draw,0)},true);
  // choosing a pitch area: Shift-drag across a one-shot or pad track's steps, or a plain drag along its bar numbers, snapped
  // to 16ths. It is a drag once the pointer reaches another step (a Shift-click on one step still cycles how much it
  // plays). A click on an area's band opens its menu again.
@@ -4818,7 +4818,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(d.moved){MX._prDragged=true;setTimeout(()=>{MX._prDragged=false},0);prOpen(d.id,Math.min(d.s0,d.s1),Math.max(d.s0,d.s1)+1);return}
    if(d.band){const [id,k]=d.band.split(':'),x=(MX.slots[id]?.pr||[])[+k];if(x)prOpen(id,x[0],x[1])}};
   window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)}
- document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.find||!e.target.closest)return;if(e.target.closest('.mxfind,.trmenu,[data-trmore],[data-mxfind]'))return;MX.find=null;setTimeout(draw,0)},true);
+ document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.find||!e.target.closest)return;if(e.target.closest(`.mxfind,.trmenu,[data-trmore],[data-mxfind],[data-mxsolo],[data-mxmute],[data-mxdb],[data-mxrow="${CSS.escape(MX.find.stem)}"] .trh`))return;MX.find=null;setTimeout(draw,0)},true);
  // ⌘S on this tab saves the mashup (not the sketch)
  window.addEventListener('keydown',e=>{if(st.tab!=='M'||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='s')return;e.preventDefault();e.stopImmediatePropagation();const b=$('mxsave');if(b&&!b.disabled)b.click()},true);
  // space starts and stops the mashup (the strip while it is open), whatever control has the focus: it presses the play

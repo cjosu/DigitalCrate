@@ -3758,6 +3758,11 @@ def test_the_song_search_closes(site, page):
     assert page.locator(".mxfind").count() == 0
     open_(); page.click('[data-mxrow="drums"] .trname')
     page.wait_for_function("!document.querySelector('.mxfind')")
+    open_()                                                          # mixing leaves it open: this track's or another's
+    for sel in ('[data-mxrow="bass"] [data-mxsolo]', '[data-mxrow="bass"] [data-mxsolo]', '[data-mxrow="drums"] [data-mxmute]', '[data-mxrow="drums"] [data-mxmute]'):
+        page.click(sel); page.wait_for_timeout(150)
+        assert page.locator(".mxfind #mxq").count() == 1
+    page.keyboard.press("Escape")
     open_(); page.fill("#mxq", "a")                                 # typing in it and clicking a result still work
     assert page.locator(".mxfind").count() == 1
     track = page.evaluate("+document.querySelector('.mxfind [data-mxsong]').dataset.mxsong.split(':')[1]")
@@ -4366,6 +4371,10 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.click(f'[data-mxpropen="{os}"]')
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.locator(".mxtrimbox").count() == 0 and page.locator(".mxprm").is_visible()
+    page.click(f'[data-mxrow="{os}"] [data-mxsolo]'); page.click(f'[data-mxrow="{os}"] [data-mxsolo]')   # the track's own controls leave it open
+    assert page.locator(".mxprm").is_visible()
+    page.click('[data-mxrow="drums"] [data-mxmute]'); page.click('[data-mxrow="drums"] [data-mxmute]')   # and so does mixing another track
+    assert page.locator(".mxprm").is_visible()
     page.click(f'[data-mxtrimopen="{os}"]')                                        # and Shape takes Pitch's
     page.wait_for_selector(".mxtrimbox")
     assert page.locator(".mxprm").count() == 0
