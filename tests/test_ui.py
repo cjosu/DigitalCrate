@@ -4400,6 +4400,17 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert "Shift-drag" in page.inner_text(".mxprm")
     page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
+    page.click(f'[data-mxpropen="{os}"]')                                          # a free shift: typed, kept through a redraw, Enter sets it
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    before = page.evaluate(f"JSON.stringify(CRATE.MX.slots['{os}'].pr||null)")
+    page.fill("[data-mxprn]", "-7")
+    page.evaluate("CRATE.mxSync()"); page.wait_for_timeout(600)                    # (the menu is drawn again)
+    assert page.input_value("[data-mxprn]") == "-7"
+    page.press("[data-mxprn]", "Enter")
+    page.wait_for_function(f"(CRATE.MX.slots['{os}'].pr||[]).length===1&&CRATE.MX.slots['{os}'].pr[0][2]===-7")
+    assert "-7 st" in page.inner_text("#toast")
+    page.evaluate(f"(b=>{{const p=CRATE.MX.slots['{os}'];if(b)p.pr=b;else delete p.pr;CRATE.MX.pr=null;CRATE.mxSync()}})({{before}})".replace("{before}", before))
+    page.wait_for_function("!CRATE.MX.pr")
     wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()        # a plain drag over the waveform selects too
     y = wave["y"] + wave["height"] / 2
     page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down()

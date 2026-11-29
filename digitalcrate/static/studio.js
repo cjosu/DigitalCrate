@@ -4326,7 +4326,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   return `<div class="mxfind mxprm"><button class="tbtn mxfindx" data-mxprx="1" title="close (Esc)">×</button><b>${head}${D&&D.chord?` · plays ${D.chords?D.chords.map(c=>esc(signs(c))).join(' then '):esc(signs(D.chord))}`:''}</b>
    <span class="sub">${M.loading?'looking…':M.err?esc(M.err):D?(D.key?`in ${esc(signs(D.key))} · `:'')+(D.kind==='note'?'a single note: the notes of the key':D.chords?`chords of the key like ${esc(signs(D.chord))}, the one it plays most (the others move with it)`:'chords of the key like the one it plays')+', best fit with the other tracks first':''}</span>
    ${D?D.options.map(o=>`<button class="tbtn${o.semis===D.now?' on':''}" data-mxprpick="${o.semis}" title="${st_(o.semis)} from where it plays without the area${o.fit!=null?` · fits the other tracks ${Math.round(o.fit*100)}% over bar${D.bars.length===1?'':'s'} ${D.bars.join(', ')}`:''}">${o.chord?esc(signs(o.chord))+(o.deg?' · '+esc(signs(o.deg)):''):st_(o.semis)}${o.semis?'':' (as it is)'} <span class="sub">${o.chord?st_(o.semis):''}${pc(o.fit)}</span></button>`).join(''):''}
-   <span class="mxlab">free</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${D?D.now:0}" title="any shift, in semitones (-12 to 12)"><span class="mxlab">st</span><button class="tbtn" data-mxprfree="1">apply</button>
+   <span class="mxlab">free</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${M.free!=null?esc(M.free):D?D.now:0}" title="any shift, in semitones (-12 to 12): Enter or apply sets it"><span class="mxlab">st</span><button class="tbtn" data-mxprfree="1">apply</button>
    ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}
    <span class="sub mxprhint">${os?'For a part of the track only: drag across the waveform or the bar numbers under the steps (or Shift-drag across the steps).':'For a part of the loop only: Shift-drag along the waveform inside the loop (Shift-click: one beat). Click a band to change it.'}</span></div>`}
  async function prOpen(id,a,b){const p=MX.slots[id];if(!prOK(id,p))return;MX.best=null;MX.find=null;if(MX.trimOpen===id)MX.trimOpen=null;const M=MX.pr={id,a,b,loading:true};draw();
@@ -4337,6 +4337,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function prApply(semis){const M=MX.pr,p=M&&MX.slots[M.id];if(!p)return;const id=M.id;
   p.pr=TR.prSet(p.pr,M.a,M.b,Math.max(-12,Math.min(12,Math.round(semis)||0)),prLen(id,p));if(!p.pr.length)delete p.pr;
   const entry=MX.hist[id]?.[MX.hpos[id]];if(sameHistoryPart(entry,snap(id,p)))entry.pr=snap(id,p).pr;  // (↶ ↷ keep it with the part)
+  M.free=null;const now=TR.prAt(p.pr,M.a);toast(`${barTxt(M.a,M.b)}: ${now?`${now>0?'+':''}${now} st`:'at the track\'s own pitch'}${p.warp||!isOS(id)?' · rendering…':''}`);
   if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();refits();if(p.warp||!isOS(id))sync()}  // (a stem track: rendered again)
  // the best fits for a track, in order (the dice draws; this lists): click one to put it in
  function bestHTML(id){const B=MX.best;if(!B||B.id!==id)return'';const pc=v=>v==null?'':` <span class="sub">${Math.round(v*100)}%</span>`;
@@ -4702,11 +4703,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxsolo){heard();const p=MX.slots[ds.mxsolo];p.solo=!p.solo;MX.order.forEach(apply);draw();refits();return}
   if(ds.mxmute){heard();const p=MX.slots[ds.mxmute];p.mute=!p.mute;MX.order.forEach(apply);save();draw();refits();return}});
  L.addEventListener('input',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset;
+  if(ds.mxprn!=null){if(MX.pr)MX.pr.free=t.value;return}  // (kept: the menu is redrawn under you while other tracks load)
   if(t.id==='mxq'){MX.find.q=t.value;draw();return}if(t.id==='mxname'){MX.name=t.value;return}
   if(ds.mxdb){MX.slots[ds.mxdb].db=+t.value;apply(ds.mxdb);t.title=dbv(+t.value)+' · double-click for 0 dB'}
   else if(ds.mxfade){const [id,w]=ds.mxfade.split(':'),p=MX.slots[id];p[w]=+t.value;t.nextElementSibling.textContent=t.value+' ms';osTrimDraw(id,p)}
   else if(ds.mxpcxf){t.nextElementSibling.textContent=t.value+' ms'}
   else if(t.id==='mxrvdecay'){t.parentNode.querySelector('output').textContent=(+t.value).toFixed(1)+' s'}markSave()});
+ L.addEventListener('keydown',e=>{if(st.tab!=='M'||e.key!=='Enter'||!e.target.dataset||e.target.dataset.mxprn==null)return;e.preventDefault();prApply(+e.target.value)});
  L.addEventListener('change',async e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset;
   if(t.id==='mxmaster'){MX.mast.on=t.checked;BLEND.mxRoute(MX);mxMeter();save();markSave();return}
   if(t.id==='mxglue'){MX.glue.on=t.checked;MX.bus?.g?.set(MX.glue.on);mxMeter();save();markSave();return}
