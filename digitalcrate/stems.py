@@ -2904,15 +2904,18 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects=True, reverb=None, to=None):
-    """The mashup as a Live set, dry: a track per slot; every part a looping clip of exactly its bars at the tempo.
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None):
+    """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
     Mute and solo carry over as _export_mutes says.
-    effects: the mixer's EQ, delay and reverb as Live's devices on each track (als.write_mashup says how), set as each track has
-    them in the first section it plays in; False, or a Live whose device presets can't be found, gives a dry set
-    (the result's effects then says "none: why"). reverb: the mixer's {type, decay}. Harmonics, the duck and the
-    blends are not written.
+    effects: what becomes of the mixer's EQ, delay and reverb. "live" (also True) writes them as Live's devices on
+    each track (als.write_mashup), set as the track has them in the first section it plays in: an approximation that
+    can be changed in Live; a Live whose device presets can't be found gives a dry set instead. "rendered" writes
+    them into each part's audio as the mixer computes them (mixfx.channel), the echoes and reverb that ring past the
+    loop's end wrapped into its start; each section's clip has that section's own settings; no devices. "dry" (also
+    False) leaves them out. reverb: the mixer's {type, decay}. Harmonics, the ducks, the master and the blends are
+    never written. The result's effects: {mode, eq, delay, reverb: how many tracks, note: why a mode fell back}.
     areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
     "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
     changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
@@ -2931,15 +2934,45 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
     live = areas == "live"
+    mode = {True: "live", False: "dry", None: "dry"}[effects] if isinstance(effects, (bool, type(None))) else effects
+    if mode not in ("rendered", "live", "dry"):
+        raise ValueError(f"unknown effects {effects!r}: rendered, live or dry")
     fx_note = None
-    if effects:
+    if mode == "live":
         from . import als as _als
         try:
             _als.devices_ok()
         except (FileNotFoundError, KeyError, OSError) as e:
-            effects, fx_note = False, f"none: {e}"
-    else:
-        fx_note = "none: off"
+            mode, fx_note = "dry", f"none: {e}"
+    effects = mode == "live"
+    rev_kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
+    rev_decay = (reverb or {}).get("decay")
+    used = dict(eq=set(), delay=set(), reverb=set())
+    ir_ = []
+
+    def baked(f, p, sid):
+        """The part's file with this slot's effects rendered in (f itself when it has none in use)."""
+        import hashlib
+        import soundfile as sf
+        from . import mixfx
+        fx = _export_fx(p)
+        if fx.get("eq_on") is False:
+            fx.pop("eq", None)
+        on = mixfx.in_use(fx)
+        if not any(on.values()):
+            return f
+        for k_, v in on.items():
+            if v:
+                used[k_].add(sid)
+        sig = json.dumps([fx.get("eq") if on["eq"] else None, fx.get("delay") if on["delay"] else None,
+                          [fx.get("send"), rev_kind, rev_decay] if on["reverb"] else None, float(bpm)], sort_keys=True)
+        g = f.with_name(f"{f.stem} fx{hashlib.sha1(sig.encode()).hexdigest()[:8]}.wav")
+        if not g.exists():
+            y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+            if on["reverb"] and not ir_:
+                ir_.append(reverb_ir(rev_kind, rev_decay, sr))
+            sf.write(str(g), mixfx.channel(y.T, sr, bpm, fx, ir_[0] if on["reverb"] else None).T, sr, subtype="FLOAT")
+        return g
     if layout not in ("session", "arrangement", "both"):
         raise ValueError(f"unknown layout {layout!r}: session, arrangement or both")
     from .export import _safe
@@ -2972,6 +3005,11 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     continue
                 f = parts / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
                 beats = oneshot_loop(p, bpm, key, f, areas=not live)
+                if mode == "rendered":
+                    g = baked(f, p, sid)
+                    if g != f:
+                        f.unlink(missing_ok=True)  # (the pattern without its effects: not used by this set)
+                        f = g
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
                 ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
@@ -2994,6 +3032,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                                       + f" b{b0 + 1}-{b0 + src_bars(n, k)} {semis:+g}st{variant}.wav")
                 if not f.exists():
                     shutil.copy2(src, f)
+                if mode == "rendered":
+                    f = baked(f, p, sid)
                 label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1}–{b0 + src_bars(n, k)}")
             else:
                 continue
@@ -3031,8 +3071,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
     als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
                        arrangement=layout != "session")
-    fx = fx_note or dict(eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
-                         reverb=sum(1 for t in out_tracks if t.get("send")))
+    fx = dict(mode=mode, eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
+              reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
+    if fx_note:
+        fx["note"] = fx_note
     if reveal:
         import subprocess
         subprocess.run(["open", "-R", str(als)])
@@ -3055,12 +3097,16 @@ def export_ask(name):
     if os.environ.get("DIGITALCRATE_NO_DIALOG"):  # (the tests: no window to answer)
         return ""
     d.parent.mkdir(parents=True, exist_ok=True)
-    q = lambda t: '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    r = subprocess.run(["osascript", "-e", "tell current application to activate", "-e",
-                        f"POSIX path of (choose file name with prompt \"Save the Live set as\" default name {q(d.name)} "
-                        f"default location POSIX file {q(d.parent)})"], capture_output=True, text=True)
-    out = r.stdout.strip()
-    if r.returncode or not out:
+    try:  # the helper's own dialog: there at once
+        from . import dragpad
+        out = dragpad.save_panel(d.parent, d.name)
+    except Exception:  # (no Swift compiler: AppleScript's, which takes a few seconds to come up)
+        q = lambda t: '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
+        r = subprocess.run(["osascript", "-e", "tell current application to activate", "-e",
+                            f"POSIX path of (choose file name with prompt \"Save the Live set as\" default name {q(d.name)} "
+                            f"default location POSIX file {q(d.parent)})"], capture_output=True, text=True)
+        out = "" if r.returncode else r.stdout.strip()
+    if not out:
         try:
             d.parent.rmdir()  # (cancelled: the folder made for the dialog goes again, if nothing is in it)
         except OSError:

@@ -397,6 +397,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             devs.append(mixer_delay(tr["delay"].get("note"), tr["delay"].get("feedback", 0.35), tr["delay"]["amount"]))
         if tr.get("reverb"):
             devs.append(convolver(tr["reverb"]["ir"], dest, tr["reverb"]["wet"]))
+        devs.extend(tr.get("devices") or [])  # (device elements made by the caller: the calibration set's)
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
 

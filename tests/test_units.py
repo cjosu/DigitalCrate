@@ -877,7 +877,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     A["slots"]["drums"].update(rev=0.1)
     B["slots"]["drums"].update(rev=0.9, eq=[6, 6, 6])                        # a later snapshot's settings: not carried
     r = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, reverb=dict(type="hall", decay=2.0))
-    assert r["effects"] == dict(eq=2, delay=1, reverb=2)
+    assert r["effects"] == dict(mode="live", eq=2, delay=1, reverb=2)
     ls = _live_set(dest / r["als"])
     tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
@@ -922,7 +922,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     ET.tostring(ls)
 
     dry = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, effects=False)
-    assert dry["effects"] == "none: off"
+    assert dry["effects"] == dict(mode="dry", eq=0, delay=0, reverb=0)
     ld = _live_set(dest / dry["als"])
     for t in A["slots"].values():
         for k in ("eq", "eqOn", "dly", "dlyOn", "dt", "fb", "rev", "revOn"):
@@ -940,9 +940,254 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert not [d for t in ld.find("Tracks") if t.tag == "AudioTrack" for d in t.find("DeviceChain/DeviceChain/Devices")]
     none = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)          # nothing in use: no devices, the return left alone
     ln = _live_set(dest / none["als"])
-    assert none["effects"] == dict(eq=0, delay=0, reverb=0) and ET.tostring(ln) == ET.tostring(plain)
+    assert none["effects"] == dict(mode="live", eq=0, delay=0, reverb=0) and ET.tostring(ln) == ET.tostring(plain)
     monkeypatch.setattr(als, "device", lambda name: (_ for _ in ()).throw(FileNotFoundError("no presets")))
-    assert stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)["effects"] == "none: no presets"
+    assert stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)["effects"] == dict(mode="dry", eq=0, delay=0, reverb=0, note="none: no presets")
+
+
+def test_mixer_effects_port_against_known_answers():
+    """mixfx against answers worked out without it. The delay: an impulse gives echoes at whole multiples of the delay
+    time, the first at the send's level, each next one down by the feedback (below the low-pass's corner). The EQ: flat
+    at 0 dB; a +6 dB low shelf lifts 50 Hz by 6 dB and leaves 5 kHz. The reverb: the input high-passed, convolved with
+    the impulse response, low-passed, times the send and 0.9 (done here with scipy and numpy, the long way)."""
+    from scipy.signal import lfilter
+    from digitalcrate import mixfx
+    sr, bpm = 44100, 120
+    n = sr * 8
+    x = np.zeros((2, n)); x[:, 0] = 1
+    fx = dict(delay=dict(note="1/8", feedback=0.5, amount=0.4))
+    y = mixfx.channel(x, sr, bpm, fx).astype(np.float64)
+    D = int(round(0.25 * sr))                                                # an eighth at 120: a quarter second
+    assert abs(y[0, 0] - 1) < 1e-4                                           # the dry impulse, untouched
+    b, a = mixfx.biquad("lowpass", sr, 4500)
+    lp = lambda v: lfilter(b / a[0], a / a[0], v)
+    imp = np.zeros(2048); imp[0] = 1
+    e1, e2 = 0.4 * lp(imp), 0.4 * 0.5 * lp(lp(imp))                          # echo k: through the low-pass k times
+    assert np.abs(y[0, D:D + 2048] - e1).max() < 1e-4 and np.abs(y[0, 2 * D:2 * D + 2048] - e2).max() < 1e-4
+    assert np.abs(y[0, 200:D - 200]).max() < 1e-4 and int(np.argmax(np.abs(y[0, 100:]))) + 100 in range(D, D + 8)
+    low = lambda seg: np.abs(np.fft.rfft(seg))[1:20].mean()                  # below 430 Hz: the low-pass is flat there
+    ratios = [low(y[0, (k + 1) * D:(k + 1) * D + 2048]) / low(y[0, k * D:k * D + 2048]) for k in (1, 2, 3)]
+    assert all(abs(r - 0.5) < 0.01 for r in ratios)
+    s = np.sin(2 * np.pi * np.arange(n) / sr * 50) + np.sin(2 * np.pi * np.arange(n) / sr * 5000)
+    amp = lambda v, hz: np.abs(np.fft.rfft(v))[int(hz * n / sr)] / (n / 2)
+    flat = mixfx.channel(np.stack([s, s]), sr, bpm, dict(eq=[0, 0, 0]))
+    assert np.abs(flat[0] - s).max() < 1e-5
+    up = mixfx.channel(np.stack([s, s]), sr, bpm, dict(eq=[6, 0, 0]))[0]
+    assert abs(20 * np.log10(amp(up, 50)) - 6) < 0.3 and abs(20 * np.log10(amp(up, 5000))) < 0.1
+    rng = np.random.default_rng(3)
+    ir = rng.standard_normal((2, 3000)) * np.exp(-np.arange(3000) / 600) * 0.05
+    z = np.zeros((2, n)); z[:, :2000] = rng.standard_normal((2, 2000)) * 0.3
+    got = mixfx.channel(z, sr, bpm, dict(send=0.5), ir).astype(np.float64)
+    hp, lo9 = mixfx.biquad("highpass", sr, 180), mixfx.biquad("lowpass", sr, 9000)
+    for ch in range(2):
+        v = lfilter(hp[0] / hp[1][0], hp[1] / hp[1][0], z[ch])
+        v = np.convolve(v, ir[ch])[:n]
+        v = lfilter(lo9[0] / lo9[1][0], lo9[1] / lo9[1][0], v)
+        assert np.abs(got[ch] - (z[ch] + 0.5 * 0.9 * v)).max() < 1e-4
+    q = mixfx.biquad("lowpass", sr, 1000, q=-3.0103)                         # Q in dB: this one is Butterworth, -3 dB at 1 kHz
+    w = np.exp(-2j * np.pi * 1000 / sr)
+    assert abs(20 * np.log10(abs((q[0][0] + q[0][1] * w + q[0][2] * w * w) / (q[1][0] + q[1][1] * w + q[1][2] * w * w))) + 3.01) < 0.01
+
+
+def test_mixer_effects_wrap_round_the_loop():
+    """A loop through the channel is what you'd hear once it has gone round long enough: the same as playing it many
+    times through the effects one sample at a time (done here the long way) and keeping the last time round; twice as
+    many times round gives the same. The length doesn't change."""
+    from scipy.signal import lfilter
+    from digitalcrate import mixfx, stems
+    sr, bpm = 44100, 100
+    n = int(round(4 * 60 / bpm * sr))                                        # one bar
+    rng = np.random.default_rng(5)
+    x = np.zeros((2, n)); x[:, 1000:3000] = rng.standard_normal((2, 2000)) * 0.2; x[:, n - 4000:n - 3000] = 0.3
+    ir = stems.reverb_ir("room", 0.7, sr).astype(np.float64)
+    fx = dict(eq=[3, -2, 4], delay=dict(note="3/16", feedback=0.6, amount=0.5), send=0.4)
+    y = mixfx.channel(x, sr, bpm, fx, ir)
+    assert y.shape == (2, n) and y.dtype == np.float32
+
+    def long_way(times):
+        v = np.tile(x, (1, times))
+        for b, a in mixfx.eq_filters(fx["eq"], sr):
+            v = lfilter(b / a[0], a / a[0], v, axis=1)
+        D = mixfx.delay_seconds("3/16", bpm) * sr
+        i, f = int(D), D - int(D)
+        lp = mixfx.biquad("lowpass", sr, 4500)
+        hp, lo9 = mixfx.biquad("highpass", sr, 180), mixfx.biquad("lowpass", sr, 9000)
+        out = v.copy()
+        e = 0.5 * v
+        for _ in range(40):                                                  # echo after echo: 0.6^40 is nothing
+            d = np.zeros_like(e)
+            d[:, i:] += (1 - f) * e[:, :e.shape[1] - i]
+            d[:, i + 1:] += f * e[:, :e.shape[1] - i - 1]
+            e = lfilter(lp[0] / lp[1][0], lp[1] / lp[1][0], d, axis=1)
+            out += e
+            e = 0.6 * e
+        for ch in range(2):
+            w = lfilter(hp[0] / hp[1][0], hp[1] / hp[1][0], v[ch])
+            w = np.convolve(w, ir[ch])[:v.shape[1]]
+            out[ch] += 0.4 * 0.9 * lfilter(lo9[0] / lo9[1][0], lo9[1] / lo9[1][0], w)
+        return out[:, -n:]
+    a, b = long_way(8), long_way(16)
+    assert np.abs(a - b).max() < 2e-4                                        # settled
+    assert np.abs(y - b).max() < 2e-3 and np.abs(y - b).max() < 0.02 * np.abs(b).max()
+    assert np.abs(y[:, :900]).max() > 1e-3                                   # the tail has come round into the start
+
+
+def test_mashup_export_renders_the_effects_into_the_parts(tmp_path, monkeypatch):
+    """effects="rendered": no devices; a part with an effect in use is another file than the dry one, as long, and the
+    same as the dry part through mixfx.channel; each snapshot's clip has that snapshot's settings; a part with its
+    effects off or at zero is the dry file. "live" (the default) writes devices and plays the dry files; "dry" neither."""
+    import soundfile as sf
+    from digitalcrate import mixfx
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit baked"
+    A["slots"]["other"].update(eq=[3, 0, -4.5], dly=0.25, dt="3/16", fb=0.5, rev=0.4)
+    A["slots"]["bass"].update(eq=[2, 0, 0], eqOn=False, dly=0.3, dlyOn=False, rev=0.6, revOn=False)
+    A["slots"]["drums"].update(rev=0.1)
+    B["slots"]["drums"].update(rev=0.5)
+    B["slots"]["bass"].update(eq=[0, 0, 0], dly=0, rev=0)
+    files = lambda ls: {t.find("Name/EffectiveName").get("Value").split(" ")[0]:
+                        [c.find("SampleRef/FileRef/Path").get("Value") for c in t.find("DeviceChain/MainSequencer/ClipSlotList").iter("AudioClip")]
+                        for t in ls.find("Tracks") if t.tag == "AudioTrack"}
+    devices = lambda ls: [d.tag for t in ls.find("Tracks") if t.tag == "AudioTrack" for d in t.find("DeviceChain/DeviceChain/Devices")]
+    gains = lambda ls: sorted(round(float(c.find("SampleVolume").get("Value")), 4) for c in ls.iter("AudioClip"))
+    dry = stems.export("Unit baked", 100, "C", [A, B, C], reveal=False, effects="dry")
+    ld = _live_set(dest / dry["als"]); fd = files(ld)
+    r = stems.export("Unit baked", 100, "C", [A, B, C], reveal=False, effects="rendered", reverb=dict(type="room", decay=0.7))
+    assert r["effects"] == dict(mode="rendered", eq=1, delay=1, reverb=2)
+    lr = _live_set(dest / r["als"]); fr = files(lr)
+    assert not devices(lr) and not devices(ld) and gains(lr) == gains(ld)
+    assert fr["Bass"] == fd["Bass"] and fr["Tops"] == fd["Tops"]             # effects off or at zero: the dry file
+    assert fr["Other"] != fd["Other"] and " fx" in fr["Other"][0]
+    assert fr["Drums"][0] != fd["Drums"][0] and fr["Drums"][1] != fd["Drums"][1] and fr["Drums"][0] != fr["Drums"][1]   # each snapshot its own
+    x, sr = sf.read(fd["Other"][0], dtype="float32", always_2d=True)
+    y, _ = sf.read(fr["Other"][0], dtype="float32", always_2d=True)
+    want = mixfx.channel(x.T, sr, 100, dict(eq=[3, 0, -4.5], delay=dict(note="3/16", feedback=0.5, amount=0.25), send=0.4),
+                         stems.reverb_ir("room", 0.7, sr))
+    assert y.shape == x.shape and np.abs(y.T - want).max() < 1e-6 and np.abs(y - x).max() > 1e-3
+    assert stems.export("Unit baked", 100, "C", [A, B, C], reveal=False, effects="rendered", reverb=dict(type="hall"))["effects"]["reverb"] == 2
+    lh = files(_live_set(dest / dry["als"]))
+    assert lh["Other"] != fr["Other"] and lh["Bass"] == fr["Bass"]           # another reverb: another file
+    live = stems.export("Unit baked", 100, "C", [A, B, C], reveal=False)
+    assert live["effects"]["mode"] == "live"
+    try:
+        from digitalcrate import als
+        als.devices_ok()
+        ll = _live_set(dest / live["als"])
+        assert devices(ll) and files(ll) == fd                               # devices, on the dry files
+    except FileNotFoundError:
+        pass
+    assert stems.export("Unit baked", 100, "C", [A, B, C], reveal=False, effects=True)["effects"]["mode"] == live["effects"]["mode"]
+    with pytest.raises(ValueError):
+        stems.export("Unit baked", 100, "C", [A, B, C], reveal=False, effects="wet")
+
+
+def test_live_calibration_reads_a_bounce(tmp_path):
+    """livecal.analyze on a bounce made here with known answers (no Live): every test's slot holds the test signal
+    through a stand-in device with chosen gains, echo times, a chosen filter and a scaled, delayed reverb, the whole
+    thing 37 samples late. The report gives those numbers back."""
+    import json
+    import soundfile as sf
+    from scipy.signal import lfilter
+    from digitalcrate import livecal, mixfx, stems
+    sr = 44100
+    sig = livecal.signal(sr).astype(np.float64)
+    assert len(sig) == 16 * sr and sig[0] == 0.5 and not sig[1:4 * sr].any() and abs(np.abs(sig[4 * sr:5 * sr]).max() - 10 ** (-12 / 20)) < 0.01
+    ir = stems.reverb_ir("plate", None, sr).astype(np.float64)[0]
+    (tmp_path / "Parts").mkdir()
+    sf.write(str(tmp_path / "Parts" / "Reverb plate.wav"), np.stack([ir, ir]).T, sr, subtype="FLOAT")
+    man = livecal.manifest(sr=sr, ir="Parts/Reverb plate.wav")
+    (tmp_path / "manifest.json").write_text(json.dumps(man))
+    six = sr * 60 / 120 / 4
+    steps = [1, 2, 3, 4, 5, 6, 8, 16]
+    lp = mixfx.biquad("lowpass", sr, 3000, q=-3.0103)
+    filt = lambda v: lfilter(lp[0] / lp[1][0], lp[1] / lp[1][0], v)
+    def shift(v, k):
+        o = np.zeros_like(v); k = int(round(k)); o[k:] = v[:len(v) - k]
+        return o
+    out = []
+    for t in man["tests"]:
+        P = t["params"]
+        if t["kind"] == "reference":
+            y = sig.copy()
+        elif t["device"] == "delay":
+            D = steps[P["sync"]] * six
+            dry, wet = (1 - P["wet"], P["wet"]) if P["mode"] == 0 else (np.cos(P["wet"] * np.pi / 2), np.sin(P["wet"] * np.pi / 2))
+            y, e = dry * sig, wet * shift(sig, D)
+            for _ in range(12):
+                e = filt(e) if P["filter"] else e
+                y = y + e
+                e = 0.8 * P["feedback"] * shift(e, D)                        # (a knob that gives 0.8 of what it says)
+        elif t["device"] == "eq":
+            b, a = mixfx.biquad("lowshelf", sr, 200, gain=P["gains"][0])
+            y = lfilter(b / a[0], a / a[0], sig)
+        else:
+            w = 0.7 * shift(np.convolve(sig, ir)[:len(sig)], 0.010 * sr)     # the response at 0.7, 10 ms late
+            y = w if P["wet"] == 1 else 0.5 * sig + 0.5 * w
+        out.append(y)
+    bounce = 0.9 * shift(np.concatenate(out), 37)                            # the export 37 samples late, a little quieter
+    sf.write(str(tmp_path / "bounce.wav"), np.stack([bounce, bounce]).T, sr, subtype="FLOAT")
+    R = livecal.analyze(tmp_path / "bounce.wav", tmp_path / "manifest.json")
+    assert R["reference"]["click_at_samples"] == 37 and abs(R["reference"]["click"] - 0.45) < 1e-4
+    a = R["delay drywet 25 mode 0"]; b = R["delay drywet 50 mode 1"]
+    assert (a["dry_gain"], a["wet_gain"], a["echo_sixteenths"]) == (0.75, 0.25, 4.0)
+    assert abs(b["dry_gain"] - 0.7071) < 1e-3 and abs(b["wet_gain"] - 0.7071) < 1e-3
+    assert [R[f"delay time index {i}"]["echo_sixteenths"] for i in range(8)] == [float(v) for v in steps]
+    assert R["delay time index 5"]["dry_gain"] == 0 and R["delay time index 5"]["wet_gain"] == 1
+    assert abs(R["delay feedback 50"]["repeat_ratio"] - 0.4) < 1e-3 and abs(R["delay feedback 35"]["repeat_ratio"] - 0.28) < 1e-3
+    assert abs(R["delay feedback 50"]["repeat_ratio_next"] - 0.4) < 1e-3
+    f1, f2 = R["delay filter feedback 50"]["first_echo_db"], R["delay filter feedback 50"]["second_echo_db"]
+    w8 = np.exp(-2j * np.pi * 8000 / sr)
+    at8k = 20 * np.log10(abs((lp[0][0] + lp[0][1] * w8 + lp[0][2] * w8 * w8) / (lp[1][0] + lp[1][1] * w8 + lp[1][2] * w8 * w8)))
+    assert abs(f1["200"]) < 0.2 and abs(f1["8000"] - at8k) < 0.5            # the first echo: once through the filter
+    assert abs((f2["500"] - f1["500"]) - 20 * np.log10(0.4)) < 0.3          # the second: the repeat's gain,
+    assert abs((f2["8000"] - f1["8000"]) - (20 * np.log10(0.4) + at8k)) < 0.7   # and the filter once more
+    e = R["eq +6 dB"]["response_db"]
+    assert abs(e["50"] - 6) < 0.3 and abs(e["5000"]) < 0.2 and abs(R["eq -6 dB"]["response_db"]["50"] + 6) < 0.3
+    v = R["reverb wet 100"]
+    assert abs(v["ir"]["gain"] - 0.7) < 0.01 and abs(v["ir"]["lag_ms"] - 10) < 0.1 and v["ir"]["correlation"] > 0.999
+    assert v["ir_filtered"]["correlation"] < v["ir"]["correlation"] and abs(v["dry_gain"]) < 1e-3
+    h = R["reverb wet 50"]
+    assert abs(h["dry_gain"] - 0.5) < 1e-3 and abs(h["ir"]["gain"] - 0.35) < 0.01 and h["ir"]["correlation"] > 0.99
+
+
+def test_live_calibration_set_is_written(tmp_path, monkeypatch):
+    """livecal.write: one track per test with its device (none on the reference), each clip in its own 8 bars of the
+    Arrangement at 120, the same signal file, faders at 0 dB, Beats mode, the loop brace over everything, ids unique;
+    the manifest lists every test's place and the values written."""
+    import json
+    import xml.etree.ElementTree as ET
+    from digitalcrate import als, livecal
+    try:
+        als.devices_ok()
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live installed, with its default device presets")
+    monkeypatch.setattr(livecal.C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    assert livecal.default_dest() == tmp_path / "ableton" / "Mashups" / "_Calibration"
+    f = livecal.write()
+    assert f == tmp_path / "ableton" / "Mashups" / "_Calibration" / "Calibration.als"
+    man = json.loads((f.parent / "manifest.json").read_text())
+    ls = _live_set(f)
+    tr = [t for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+    assert len(tr) == len(man["tests"]) == 22 and man["bpm"] == 120
+    want = {None: [], "delay": ["Delay"], "eq": ["Eq8"], "reverb": ["Hybrid"]}
+    for k, (t, m) in enumerate(zip(tr, man["tests"])):
+        assert t.find("Name/EffectiveName").get("Value") == f"{k + 1:02d} {m['name']}"
+        assert [d.tag for d in t.find("DeviceChain/DeviceChain/Devices")] == want[m["device"]]
+        (c,) = list(t.iter("AudioClip"))
+        assert (float(c.get("Time")), float(c.find("CurrentEnd").get("Value"))) == (k * 32, k * 32 + 32) == (m["start_beat"], m["start_beat"] + m["beats"])
+        assert c.find("WarpMode").get("Value") == "0" and c.find("SampleRef/FileRef/Path").get("Value").endswith("Calibration signal.wav")
+        assert float(t.find("DeviceChain/Mixer/Volume/Manual").get("Value")) == 1 and float(c.find("SampleVolume").get("Value")) == 1
+        assert not list(t.find("DeviceChain/MainSequencer/ClipSlotList").iter("AudioClip"))
+    d = tr[3].find("DeviceChain/DeviceChain/Devices/Delay")                 # "delay drywet 25 mode 1"
+    assert (d.find("DryWet/Manual").get("Value"), d.find("DryWetMode").get("Value"), d.find("Filter_On/Manual").get("Value")) == ("0.250000", "1", "false")
+    assert man["tests"][3]["written"]["DryWetMode"] == "1" and man["tests"][-1]["written"]["Eq_On"] == "false"
+    assert float(tr[-2].find("DeviceChain/DeviceChain/Devices/Hybrid/DryWet/Manual").get("Value")) == 0.5
+    assert (f.parent / man["reverb"]["ir"]).exists() and "Convolution_IrSize" in man["tests"][-1]["written"]
+    tp = ls.find("Transport")
+    assert (float(tp.find("LoopStart").get("Value")), float(tp.find("LoopLength").get("Value")), tp.find("LoopOn").get("Value")) == (0, 22 * 32, "true")
+    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
+    ET.tostring(ls)
 
 
 def test_the_reverb_impulse_response_is_the_pages():

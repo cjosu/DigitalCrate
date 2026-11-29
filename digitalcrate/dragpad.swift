@@ -4,6 +4,7 @@
 //
 //   dragpad <file>            show the window with this file ("-" : no window yet, wait for stdin)
 //   stdin: "<path>" puts a file in the window; "DRAG\t<path>" starts a drag of it at the pointer (button held)
+//          "SAVE\t<folder>\t<name>" shows the Mac's save dialog there and prints "SAVED\t<chosen path>" (empty: cancelled)
 //   dragpad --check <file>    print the pasteboard types a drag of this file would carry, and exit (for the tests)
 import AppKit
 
@@ -124,6 +125,21 @@ Thread.detachNewThread {
     while let line = readLine() {
         let p = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.isEmpty { continue }
+        if p.hasPrefix("SAVE\t") {  // "SAVE <folder> <name>": the save dialog; answers "SAVED <path>" ("SAVED " if cancelled) on stdout
+            let f = p.dropFirst(5).split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                let sp = NSSavePanel()
+                sp.message = "Save the Live set as"
+                sp.directoryURL = URL(fileURLWithPath: f.first ?? NSHomeDirectory())
+                sp.nameFieldStringValue = f.count > 1 ? f[1] : "Mashup.als"
+                sp.canCreateDirectories = true
+                let ok = sp.runModal() == .OK
+                print("SAVED\t" + (ok ? (sp.url?.path ?? "") : ""))
+                fflush(stdout)
+            }
+            continue
+        }
         if p.hasPrefix("DRAG\t") {
             let f = String(p.dropFirst(5))
             DispatchQueue.main.async { pad.url = URL(fileURLWithPath: f); Carrier.start(URL(fileURLWithPath: f)) }

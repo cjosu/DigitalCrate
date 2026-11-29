@@ -223,11 +223,14 @@ Hover over the song for the full name and why that part was picked.
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
   the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. By default parts and set go to `Mashups/<name>/` in your
-  Ableton samples folder. With **effects: Live devices** your EQ, delay and reverb come along as
-  Live's own devices: an EQ Eight, a Delay and a Hybrid Reverb (playing the mixer's own impulse response)
-  on each track that uses them. They are set as each track first plays; a setting that
-  changes from snapshot to snapshot is not carried, nor are harmonics, the duck and the blends. **effects: dry**, or
-  FX switched off, leaves them out. [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
+  Ableton samples folder. Your EQ, delay and reverb come along one of two ways (the **?** beside
+  the choice explains them). **effects as Live devices** (the default) puts Live's own devices on each track that
+  uses them: an EQ Eight, a Delay and a Hybrid Reverb playing the mixer's own impulse response. You can change them in
+  Live, but they are an approximation and sound different from the mixer; they are set as each track first plays.
+  **effects rendered** writes the effects into each part's audio exactly as you hear them here, the echoes and
+  reverb wrapped round the loop, each snapshot with its own settings; nothing to change in Live. **dry**, or FX
+  switched off, leaves them out. Harmonics, the ducks and the blends are not exported.
+  [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
 - **💾 save** keeps a named combination (open it again from the menu next to it).

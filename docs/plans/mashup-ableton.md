@@ -1,7 +1,8 @@
 # Plan: Mashup to Ableton Live
 
 Status: steps 1 and 2 (the Arrangement and Session View exports) built. Of step 4, the EQ, the delay and the reverb
-are written as Live's devices on each track (the set opens in Live; levels not checked yet); harmonics, the duck, the master and the blends are planned
+are written either as Live's devices on each track (the default; the set opens in Live, but it sounds different
+from the mixer and is to be calibrated) or rendered into the parts; harmonics, the duck, the master and the blends are planned
 here, not built. Step 3 is open.
 
 ## How a mashup maps onto a Live set
@@ -54,7 +55,31 @@ it matches your Live version.
 | **Duck** | the drums' lows (below 100 Hz) push a low shelf (120 Hz) on the bass down 3 to 12 dB | **Multiband Dynamics** on the bass, low band up to 120 Hz, sidechained from the drums track (its sidechain EQ low-passed at 100 Hz), set for the same depth | approximate (a compressor band, not a keyed shelf) | hard |
 | **Blends between snapshots** | per layer: equal-power crossfade, or a filter handoff (one cutoff sweeping 20 Hz to 20 kHz, high-passing the outgoing part and low-passing the incoming at 24 dB/oct) | **automation** in the Arrangement over the transition's bars: track volume for a crossfade; an **Auto Filter** pair (24 dB) with the cutoff automated for a handoff | close | hard (automation envelopes) |
 
-**Built so far (`effects` in `api/stems/export`, on by default; the page's "effects: Live devices / dry"):**
+**Three modes (`effects` in `api/stems/export`; the page's effects select, with a ? beside it):**
+
+- **live** (the default, "effects as Live devices"): the parts are exported dry and each track gets Live's devices
+  set to match, as listed below. They can be changed in Live. It is an approximation: compared by ear in Live, the
+  delay and the reverb sound different from the mixer, and the mapping has not been matched to Live yet (see the
+  calibration set below).
+- **rendered** ("effects rendered"): the exact but fixed alternative. Each part is written through the mixer's
+  channel as the page computes it (`mixfx.channel`): the EQ, then the echoes and the reverb added to the dry sound,
+  with what rings past the loop's end wrapped into its start, so the clip loops as the mixer sounds once it has
+  settled. Every scene's clip carries that snapshot's own settings. No devices, no make-up gain; the part gets its
+  own file, named with a short hash of the settings. Nothing can be changed in Live.
+- **dry**: no effects. FX switched off in the mixer also gives this.
+
+Not carried in any mode: harmonics and octave (not linear), the ducks (they depend on other tracks), the master and
+glue, and the blends between snapshots.
+
+What `mixfx` follows from the page: the EQ's three biquads, then the fader; after the fader the delay amount feeds a
+delay line of one note value at the set's tempo, then a 4.5 kHz low-pass, whose output goes both to the mix and
+through the feedback gain back into the line (so echo k has passed the low-pass k times, at amount x feedback^(k-1));
+also after the fader the reverb amount feeds a 180 Hz high-pass, the impulse response, a 9 kHz low-pass and a gain
+of 0.9. Not exact: the page runs at the browser's audio rate (often 48 kHz) and builds its impulse response at that
+rate, the export at 44.1 kHz, so the reverb's noise is the same recipe but not the same samples; and the mixer's
+reverb is one shared unit after the drums' and tops' group, which makes no difference to a single track's sound.
+
+**The device mapping ("live" mode):**
 
 - **EQ:** an EQ Eight on the track, bands 1 to 3 as the mixer's (low shelf 200 Hz, bell 1 kHz Q 0.8, high shelf 5 kHz),
   Adaptive Q off, the device switched off when the slot's EQ is. No device when all three gains are 0.
@@ -79,6 +104,18 @@ it matches your Live version.
 w) and of Hybrid Reverb (assumed the same), and so the level of a track with either; the level of the convolution
 against the mixer's (Live may scale an impulse response its own way); that Hybrid Reverb finds the impulse response
 file; its EQ's slope setting (1 is taken to be 12 dB per octave); the width of the Delay's filter.
+
+**Calibration set (`digitalcrate/livecal.py`):** to replace the assumptions above with measurements.
+`python -m digitalcrate.livecal` writes `Mashups/_Calibration/Calibration.als` in the Ableton samples folder: one track
+per test, each in its own 8 bars of the Arrangement at 120 BPM, all playing the same signal (a click, then a sine
+sweep 2 bars later). The tests: no device; the Delay at Dry/Wet 25% and 50% in both Dry/Wet modes; every synced time
+index; feedback 35% and 50%; the filter as the exporter sets it; EQ Eight at +6 and -6 dB on all three bands; Hybrid
+Reverb as the exporter sets it at 100% and 50% wet, and with its EQ off. `manifest.json` beside it lists each test's
+place and the exact values written. Export the whole set from Live once (the Main output, the loop brace as the
+range, WAV, no normalizing, no dither) and run `python -m digitalcrate.livecal --analyze <bounce.wav>`: it reports
+each test's dry and wet gains, echo times in sixteenths, the gain per repeat, the filters' and EQ's responses at ten
+frequencies, and how Live's reverb compares with our impulse response (gain, delay, likeness, length). The device
+mapping is then to be corrected from those numbers.
 
 **Order within step 4:** returns and sends (delay, reverb, harmonics) first: they are the most audible and share
 one mechanism (a return with devices, a send per track). Then EQ Eight per track. Then the duck. Blend automation
@@ -112,12 +149,13 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | Even (bass) | carried over (baked) | the same bass render |
 | One-shot steps, cycle, every, gate, hold, reverse, trim, warp, fades, pitch | carried over (baked) | the pattern is rendered as one loop; step 3 makes the hits MIDI |
 | Snapshots | carried over | scenes (Session) or sections with locators (Arrangement) |
-| EQ | carried over (track device), not checked in Live | EQ Eight with the same three bands; off when the slot's EQ is off. The first snapshot's settings |
-| Delay | carried over (track device), not checked in Live | a Delay on the track: note value, feedback, filter, and Dry/Wet from the amount (the clips' gain makes up the dry). Close, not identical: Live's filter is a band-pass. The first snapshot's settings |
-| Reverb | carried over (track device), not checked in Live | a Hybrid Reverb on the track playing the mixer's impulse response, Dry/Wet from the amount (the clips' gain makes up the dry). In Live it also reverberates the delay's echoes, which the mixer doesn't. The level against the mixer's is unconfirmed. The first snapshot's settings |
+| EQ | carried over (track device, or baked) | EQ Eight with the same three bands; off when the slot's EQ is off. The first snapshot's settings |
+| Delay | carried over (track device, or baked) | a Delay on the track: note value, feedback, filter, and Dry/Wet from the amount (the clips' gain makes up the dry). Close, not identical: Live's filter is a band-pass. The first snapshot's settings |
+| Reverb | carried over (track device, or baked) | a Hybrid Reverb on the track playing the mixer's impulse response, Dry/Wet from the amount (the clips' gain makes up the dry). In Live it also reverberates the delay's echoes, which the mixer doesn't. The level against the mixer's is unconfirmed. The first snapshot's settings |
 | Harmonics, Octave | possible, not built | a return with Saturator and EQ Eight (step 4); Octave's clean octave would need its own chain |
 | Duck | possible, not built | Multiband Dynamics sidechained from Drums (step 4) |
 | FX switch | carried over | FX off: the set is written dry |
+| A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
 | Master, Glue | possible, not built | Glue Compressor and Limiter on the main track; Glue as a group or bus compressor on Drums and Tops |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
 | Pan | nothing to carry | the mixer has no pan |

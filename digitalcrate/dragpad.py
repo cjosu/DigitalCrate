@@ -58,7 +58,7 @@ def _send(line, start, arg):
         _PROC = None
         if not start:
             return False
-        _PROC = subprocess.Popen([str(build()), arg], stdin=subprocess.PIPE, text=True)
+        _PROC = subprocess.Popen([str(build()), arg], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         if arg == "-":
             _PROC.stdin.write(line + "\n")
             _PROC.stdin.flush()
@@ -92,6 +92,25 @@ def drag(path):
         return {"alive": _send("DRAG\t" + str(f), True, "-")}
     except RuntimeError as e:
         return {"error": str(e)}
+
+
+_ASK = threading.Lock()
+
+
+def save_panel(folder, name):
+    """The Mac's save dialog, opened by the helper (already running or quick to start: osascript took seconds to show
+    one). -> the chosen path, "" if cancelled. RuntimeError if the helper can't be built or went away."""
+    with _ASK:
+        if not _send(f"SAVE\t{folder}\t{name}", True, "-"):
+            raise RuntimeError("the helper isn't running")
+        proc = _PROC
+        while proc is not None:
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError("the helper went away")
+            if line.startswith("SAVED\t"):
+                return line[6:].rstrip("\n")
+    raise RuntimeError("the helper isn't running")
 
 
 def warm():
