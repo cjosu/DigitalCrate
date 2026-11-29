@@ -704,7 +704,10 @@ class Handler(SimpleHTTPRequestHandler):
                                                 req.get("sections") or [], req.get("bars") or 8, req.get("reveal", True),
                                                 req.get("layout") or "session",
                                                 areas=req.get("areas") or "baked", effects=req.get("effects", True) is not False,
-                                                reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None))
+                                                reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
+                                                to=req.get("to") or None))
+                if what == "exportas":  # the save dialog: where to write the Live set (None: cancelled, "": the default)
+                    return self._json(dict(to=SM.export_ask(req.get("name") or "Mashup")))
                 if what == "best":
                     rec = {} if deal else None
                     parts = SM.top_fits(req["role"], state, req.get("slot"), req.get("n"), req.get("top") or 12, rec=rec,

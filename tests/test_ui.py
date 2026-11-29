@@ -1368,6 +1368,37 @@ def test_snapshots_capture_recall_replace_delete(site, page):
     assert page.is_disabled("#snplay")
 
 
+def test_a_snapshot_comes_in_on_the_bar_line_while_playing(site, page):
+    """Going to a snapshot while the mashup plays leaves no gap: playing never stops, the snapshot's chip shows it is
+    coming, the loops that were playing carry on until a bar line (a whole number of bars from where the clock stood)
+    and the snapshot's start there, from their top. A click while stopped switches at once, as before."""
+    _mixer(site, page)
+    _roll(page, "drums", 901)
+    page.click("#sncap")
+    page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
+    _roll(page, "drums", 902)
+    page.click("#sncap")
+    page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    page.evaluate("CRATE.mxPlay(true)")
+    page.wait_for_function("CRATE.MX.on&&CRATE.MX.slots.drums._s")
+    page.evaluate("""(()=>{const MX=CRATE.MX,src=MX.slots.drums._s.src,stop=src.stop.bind(src);window.__t0=MX.t0;window.__offs=[];window.__src=src;window.__log=[];
+      const S=AudioBufferSourceNode.prototype,st0=S.stop,sa0=S.start;S.stop=function(t){window.__log.push(['stop',this===src,t]);if(this===src)window.__stopAt=t;return st0.call(this,t)};S.start=function(...a){window.__log.push(['start',a[0],a[1]]);return sa0.apply(this,a)};
+      window.__watch=setInterval(()=>{if(!MX.on)window.__offs.push(1)},20)})()""")
+    page.click('[data-sn="0"]')
+    page.wait_for_selector('[data-sn="0"].next')                                  # it is coming
+    page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.drums.track===901&&CRATE.MX.slots.drums.buf&&CRATE.MX.slots.drums._s&&CRATE.MX.slots.drums._s.src!==window.__src&&CRATE.MX.snapNext==null", timeout=120000)
+    got = page.evaluate("(()=>{clearInterval(window.__watch);const MX=CRATE.MX;return {t0:MX.t0,was:window.__t0,bar:240/MX.bpm,stop:window.__stopAt,offs:window.__offs.length,on:MX.on}})()")
+    assert got["on"] and got["offs"] == 0                                         # playing never stopped
+    bars = (got["t0"] - got["was"]) / got["bar"]
+    assert bars >= 1 - 1e-6 and abs(bars - round(bars)) < 1e-6                    # the clock restarts on a bar line
+    assert got["stop"] is not None and got["stop"] >= got["t0"] - 1e-6            # the old loop played up to it
+    assert page.locator('[data-sn].next').count() == 0
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click('[data-sn="1"]')                                                   # stopped: at once
+    page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.drums.track===902&&CRATE.MX.slots.drums.buf", timeout=120000)
+    assert not page.evaluate("CRATE.MX.on")
+
+
 def test_blend_model(page):
     """The pure half of the stem blends block: which layers differ between two snapshots, each transition's settings (kept from
     the transition before), where a layer is for a master position, and the mix of a layer that stays."""
@@ -2674,9 +2705,12 @@ def test_vocal_duck_releases_a_discarded_mixer_chain(site, page):
     page.wait_for_function("CRATE.MX.snaps.length===1")
     page.evaluate("window.previousOther = CRATE.MX.slots.other._c")
     assert page.evaluate("previousOther.vbanded")
+    page.evaluate("CRATE.mxPlay(false)")       # (stopped: the mixer is rebuilt; while playing its chains carry on to the bar line)
     page.click('[data-sn="0"]')
-    page.wait_for_function("CRATE.MX.slots.other._c?.vbanded && CRATE.MX.slots.other._c !== previousOther")
     page.wait_for_function("!previousOther.vbanded", timeout=1500)
+    page.wait_for_function("CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=60000)
+    page.evaluate("CRATE.mxPlay(true)")
+    page.wait_for_function("CRATE.MX.slots.other._c?.vbanded && CRATE.MX.slots.other._c !== previousOther")
 
 
 def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):

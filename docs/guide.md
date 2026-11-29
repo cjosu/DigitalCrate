@@ -220,7 +220,7 @@ Hover over the song for the full name and why that part was picked.
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
-  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. Parts and set go to `Mashups/<name>/` in your
+  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. **as…** opens the Mac's save dialog to choose another place or name (the parts then go in `<name> Parts` beside the set). Parts and set otherwise go to `Mashups/<name>/` in your
   Ableton samples folder. With **effects: Live devices** your EQ, delay and reverb come along as
   Live's own devices: an EQ Eight and a Delay on the track, and a Reverb return (Hybrid Reverb playing the mixer's
   own impulse response) with each track's amount as its send. They are set as each track first plays; a setting that
@@ -229,7 +229,7 @@ Hover over the song for the full name and why that part was picked.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
 - **💾 save** keeps a named combination (open it again from the menu next to it).
-- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it back;
+- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it back (while playing, what plays carries on and the snapshot comes in on the next bar line, from its top);
   **↻** replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too. The snapshot
   you are on keeps your work: what you change is written into it when you move on (to another snapshot, the play
   strip, a save or an export), or at once with **↻**. **📸** makes the changes a new snapshot instead and leaves the

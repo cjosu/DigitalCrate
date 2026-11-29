@@ -1,4 +1,6 @@
 """Fast checks of the pure parts: genre mapping, key parsing, the stretch and tuning engines."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -960,6 +962,23 @@ def test_the_reverb_impulse_response_is_the_pages():
     assert b[0, pre] == 0 and raw[1] and abs(b[0, pre + 2] / b[0, pre + 1] - raw[2] / raw[1]) < 1e-4
     assert stems.reverb_ir("hall", 3.2, 44100).shape[1] > a.shape[1]
     assert abs(float(np.abs(stems.reverb_ir("room")).max()) - float(np.abs(stems.reverb_ir("room", 0.7)).max())) < 1e-9
+
+
+def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
+    """export(to=...): the set is written at that path under that name, its parts in "<name> Parts" beside it, the
+    clips pointing there; nothing goes to the default Mashups folder. Without it, the default place (export_default)."""
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    to = tmp_path / "elsewhere" / "My set.als"
+    r = stems.export("Unit mash", 100, "C", [A], reveal=False, to=str(to))
+    assert to.exists() and r["als"] == "My set.als" and r["dest"] == str(to.parent)
+    parts = to.parent / "My set Parts"
+    assert len(list(parts.glob("*.wav"))) >= 4 and not (tmp_path / "ableton" / "Mashups").exists()
+    ls = _live_set(to)
+    for c in ls.iter("AudioClip"):
+        assert c.find("SampleRef/FileRef/RelativePath").get("Value").startswith("My set Parts/")
+        assert Path(c.find("SampleRef/FileRef/Path").get("Value")).exists()
+    r = stems.export("Unit mash", 100, "C", [A], reveal=False)
+    assert Path(r["dest"]) / r["als"] == stems.export_default("Unit mash")
 
 
 def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch):

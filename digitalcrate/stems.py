@@ -1617,6 +1617,23 @@ def outcomes(outs, mix=None, seen=None):
 _OS = {"n": -1}
 
 
+_BYPATH = dict(key=None, rows={})
+
+
+def _sample_row(con, path):
+    """A sample's row by its path (id, path, key, scale, key_from, category, chroma, track_id) or None, from a map of
+    the whole table kept in memory: the table has no index on path, so each lookup by path reads all of it (30 ms
+    with 30,000 samples; a mashup with a dozen one-shot tracks asked dozens of times a change). Reloaded when the
+    number of samples changes."""
+    db = con.execute("PRAGMA database_list").fetchone()[2]
+    key = (db, con.execute("SELECT COUNT(*) FROM samples").fetchone()[0])
+    if _BYPATH["key"] != key:
+        cur = con.execute("SELECT id, path, key, scale, key_from, category, chroma, track_id FROM samples")
+        cols = [d[0] for d in cur.description]
+        _BYPATH.update(key=key, rows={r[1]: dict(zip(cols, r)) for r in cur})
+    return _BYPATH["rows"].get(path)
+
+
 def _oneshots(con):
     n = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
     if _OS["n"] != n:
@@ -1726,7 +1743,7 @@ def _slot_shift(p, target, con):
     if "key" in p and "cat" in p:
         key, cat = p["key"], p["cat"]
     else:
-        r = con.execute("SELECT key, scale, key_from, category FROM samples WHERE path=?", (p["sample"],)).fetchone()
+        r = _sample_row(con, p["sample"])
         if r is None:
             return int(p.get("semis") or 0) + off
         key = (r["key"] + ("m" if r["scale"] == "minor" else "")) if r["key_from"] != "none" and r["key"] else None
@@ -2004,11 +2021,14 @@ def _with_song(con, O, sample, song):
     """The one-shot pool plus samples it leaves out: every sample cut from `sample`'s song (song: for "more from this
     song"), or just `sample` (one you chose yourself). -> (rows, their chromas)"""
     have = {r["path"] for r in O["rows"]}
-    where = "s.track_id = (SELECT track_id FROM samples WHERE path = ?) AND s.kind != 'loop'" if song else "s.path = ?"
+    me = _sample_row(con, sample)
+    if me is None:
+        return O["rows"], O["ch"]
+    where = "s.track_id = ? AND s.kind != 'loop'" if song else "s.id = ?"  # (by indexed columns, not by path)
     more = [dict(r) for r in con.execute(rf"""SELECT s.id, s.path, s.category, s.subtype, s.kind, s.dur, s.key, s.scale,
                 s.key_from, s.chroma, s.track_id, t.artist, t.title FROM samples s JOIN tracks t ON t.id = s.track_id
                 WHERE s.parent_id IS NULL AND s.path NOT LIKE '\_Reference%' ESCAPE '\' AND s.chroma IS NOT NULL
-                AND {where}""", (sample,)) if r["path"] not in have]
+                AND {where}""", (me["track_id"] if song else me["id"],)) if r["path"] not in have]
     if not more:
         return O["rows"], O["ch"]
     c = np.array([json.loads(r["chroma"]) for r in more], float).reshape(len(more), 12)
@@ -2224,7 +2244,7 @@ def sample_fits(state):
     after a key change, a mute or a new part elsewhere. Read only: nothing is dealt or logged. -> {slot id: dict}"""
     con, target, out = _db(), target_key(state), {}
     for sid, p in _sample_slots(state):
-        r = con.execute("SELECT path, chroma, category FROM samples WHERE path=?", (p["sample"],)).fetchone()
+        r = _sample_row(con, p["sample"])
         if r is None:
             continue
         ch = np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float).reshape(1, 12)
@@ -2480,7 +2500,7 @@ def _area_fits(con, state, slot, p, n, cand, bars, target):
         tones = (0, 3, 7) if got[1] else (0, 4, 7)
         return [float(np.mean([np.clip(sum(W[j, (got[0] + d + iv) % 12] for iv in tones) / 3, 0, 1) for j in bars]))
                 for d in cand]
-    r = con.execute("SELECT path, chroma, category FROM samples WHERE path=?", (sample,)).fetchone()
+    r = _sample_row(con, sample)
     if r is None:
         return [None] * len(cand)
     ch = np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float).reshape(1, 12)
@@ -2834,7 +2854,7 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects=True, reverb=None):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects=True, reverb=None, to=None):
     """The mashup as a Live set, dry: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -2851,6 +2871,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
     slot there with its stop button, so launching the scene silences it, as recalling the snapshot does.
     "arrangement" lays the sections end to end in the Arrangement, `bars` each, with a locator each. "both" does both.
+
+    to: where to write the set instead (a path ending in .als): the set goes there under that name, its parts in
+    "<name> Parts" beside it.
 
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     import shutil
@@ -2871,8 +2894,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         raise ValueError(f"unknown layout {layout!r}: session, arrangement or both")
     from .export import _safe
     lib = library()
-    dest = C.ABLETON_SAMPLES / "Mashups" / _safe(name)
-    (dest / "Parts").mkdir(parents=True, exist_ok=True)
+    if to:  # a place and name you chose: the set there, its parts in "<name> Parts" beside it
+        to = Path(to).expanduser()
+        dest, set_name = to.parent, _safe(to.stem)
+        parts = dest / f"{set_name} Parts"
+    else:
+        dest, set_name = C.ABLETON_SAMPLES / "Mashups" / _safe(name), _safe(name)
+        parts = dest / "Parts"
+    parts.mkdir(parents=True, exist_ok=True)
     bars = max(1, int(bars))
     tracks, order = {}, []
     locators, n_clips, n_areas = [], 0, 0
@@ -2891,7 +2920,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             if role in ("oneshot", "vox", "pad"):
                 if not p.get("sample") or not p.get("steps"):
                     continue
-                f = dest / "Parts" / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
+                f = parts / (_safe(f"{'Pad' if role == 'pad' else 'One-shot'} - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
                 beats = oneshot_loop(p, bpm, key, f, areas=not live)
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
                 ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
@@ -2911,7 +2940,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 variant = (" legacy" if legacy else "") + (f" even{cond}" if cond else "")
                 if role == "bass" or cut or (ar and not live):
                     variant += f" {src.stem}"
-                f = dest / "Parts" / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
+                f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
                                       + f" b{b0 + 1}-{b0 + src_bars(n, k)} {semis:+g}st{variant}.wav")
                 if not f.exists():
                     shutil.copy2(src, f)
@@ -2945,10 +2974,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
         ir = reverb_ir(kind, (reverb or {}).get("decay"))
-        f = dest / "Parts" / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
+        f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
         sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
         rev = dict(ir=f, level=REVERB_WET)
-    als = write_mashup(dest, _safe(name), out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
+    als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
                        arrangement=layout != "session", reverb=rev)
     fx = fx_note or dict(eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
                          reverb=sum(1 for t in out_tracks if t.get("send")))
@@ -2957,6 +2986,34 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         subprocess.run(["open", "-R", str(als)])
     return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
                 layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
+
+
+def export_default(name):
+    """Where export() writes a mashup's set when you don't choose: <Ableton samples>/Mashups/<name>/<name>.als"""
+    from .export import _safe
+    return C.ABLETON_SAMPLES / "Mashups" / _safe(name) / f"{_safe(name)}.als"
+
+
+def export_ask(name):
+    """The Mac's save dialog for the Live set, starting at the default place and name. -> the chosen path (ending in
+    .als), "" if it is the default, or None when cancelled."""
+    import subprocess
+    d = export_default(name)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    q = lambda t: '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    r = subprocess.run(["osascript", "-e", "tell current application to activate", "-e",
+                        f"POSIX path of (choose file name with prompt \"Save the Live set as\" default name {q(d.name)} "
+                        f"default location POSIX file {q(d.parent)})"], capture_output=True, text=True)
+    out = r.stdout.strip()
+    if r.returncode or not out:
+        try:
+            d.parent.rmdir()  # (cancelled: the folder made for the dialog goes again, if nothing is in it)
+        except OSError:
+            pass
+        return None
+    f = Path(out)
+    f = f if f.suffix.lower() == ".als" else f.with_name(f.name + ".als")
+    return "" if f == d else str(f)
 
 
 # ---------------------------------------------------------------- saved combinations
