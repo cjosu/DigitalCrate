@@ -2997,8 +2997,11 @@ def export_default(name):
 def export_ask(name):
     """The Mac's save dialog for the Live set, starting at the default place and name. -> the chosen path (ending in
     .als), "" if it is the default, or None when cancelled."""
+    import os
     import subprocess
     d = export_default(name)
+    if os.environ.get("DIGITALCRATE_NO_DIALOG"):  # (the tests: no window to answer)
+        return ""
     d.parent.mkdir(parents=True, exist_ok=True)
     q = lambda t: '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
     r = subprocess.run(["osascript", "-e", "tell current application to activate", "-e",

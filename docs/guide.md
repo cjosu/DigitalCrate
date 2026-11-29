@@ -220,7 +220,7 @@ Hover over the song for the full name and why that part was picked.
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
-  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. **as…** opens the Mac's save dialog to choose another place or name (the parts then go in `<name> Parts` beside the set). Parts and set otherwise go to `Mashups/<name>/` in your
+  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. By default parts and set go to `Mashups/<name>/` in your
   Ableton samples folder. With **effects: Live devices** your EQ, delay and reverb come along as
   Live's own devices: an EQ Eight and a Delay on the track, and a Reverb return (Hybrid Reverb playing the mixer's
   own impulse response) with each track's amount as its send. They are set as each track first plays; a setting that

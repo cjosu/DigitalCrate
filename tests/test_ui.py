@@ -128,7 +128,7 @@ def site(tmp_path_factory):
         d = music / artist / "Album"
         d.mkdir(parents=True)
         sf.write(d / f"01 {title}.wav", _song(chords, mel).T, SR)
-    env = dict(os.environ, DIGITALCRATE_MUSIC=str(music), DIGITALCRATE_LIBRARY=str(lib),
+    env = dict(os.environ, DIGITALCRATE_MUSIC=str(music), DIGITALCRATE_LIBRARY=str(lib), DIGITALCRATE_NO_DIALOG="1",
                DIGITALCRATE_FOUND=str(root / "found"), DIGITALCRATE_ABLETON_SAMPLES=str(root / "ableton"),
                DIGITALCRATE_CONFIG=str(root / "cfg.toml"), DIGITALCRATE_NO_SCOUT="1",
                DIGITALCRATE_NO_SLOT="1")  # the test library has its own jobs: no waiting on the real ones

@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS samples (
 );
 CREATE INDEX IF NOT EXISTS samples_track ON samples(track_id);
 CREATE INDEX IF NOT EXISTS samples_cat ON samples(category);
+CREATE INDEX IF NOT EXISTS samples_path ON samples(path);  -- (looked up by path all over: without it each lookup read the whole table)
 -- side tables, created up front: other modules open their own connections, and a CREATE there while
 -- the main connection holds a write transaction fails with "database is locked" on a fresh library
 CREATE TABLE IF NOT EXISTS overrides (sample_id TEXT PRIMARY KEY, category TEXT, subtype TEXT,
