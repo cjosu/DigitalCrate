@@ -438,11 +438,15 @@ def test_new_samples_appear_without_a_rebuild(site, page):
 def test_rows_drag_out_as_files(page):
     """A dragged row carries a file promise (Finder, the desktop) and the file's own path (apps that take a path)."""
     page.wait_for_function("document.querySelector('#list .row[data-i][draggable]')", timeout=10000)
+    asked = []
+    page.route("**/api/dragpad", lambda route: (asked.append(json.loads(route.request.post_data)), route.fulfill(json={"alive": True})))
     got = page.evaluate("""(()=>{const row=document.querySelector('#list .row[data-i]'),dt=new DataTransfer();
         row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));
         return {promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list')}})()""")
     assert got["promise"].startswith("audio/wav:") and "/" in got["promise"]
     assert got["uri"].startswith("file://") and got["uri"].endswith(".wav")
+    page.wait_for_timeout(500)   # Live takes neither: the drag opens the drag window with that sample
+    assert len(asked) == 1 and asked[0]["open"] is True and asked[0]["path"].endswith(".wav")
 
 
 def test_to_live_opens_the_drag_window_and_follows_the_selection(page):

@@ -1028,7 +1028,7 @@ def _bars_at(bar0, n, k, L):
     return bar0 + ((np.arange(L) % max(1, n)) * k).astype(int)
 
 
-def chord_fit(m, bar0, n, semis, k, A):
+def chord_fit(m, bar0, n, semis, k, A, sure=False):
     """How well a part's chords sit on the other tracks', bar by bar: 1 = every chord tone is one of theirs, 0.5 =
     none is but all are in the key, 0 = all outside the key. On 21 saved parts this ranked the saved part above a
     random candidate 74% of the time [67, 81]; the cosine of the bars' chromas it replaces, 54% [44, 65]. Alone (stemfit
@@ -1038,42 +1038,66 @@ def chord_fit(m, bar0, n, semis, k, A):
     idx = idx[idx < len(M)]
     if not len(idx):
         return 0.5
-    return float(0.5 + 0.5 * np.mean(np.sum(np.roll(M[idx], int(semis), axis=1) * A[:len(idx)], axis=1)))
+    v = np.sum(np.roll(M[idx], int(semis), axis=1) * A[:len(idx)], axis=1)
+    if sure:  # (a chord named on a bar with little standing out as notes: weak evidence, taken toward 0.5)
+        v = v * _sure(m, idx)
+    return float(0.5 + 0.5 * np.mean(v))
 
 
 def _shares(m):
     """(bars, 12): the share of each bar's harmony (the song's chroma, bass + vocals + other) on each note, its floor
     (the bar's median) taken off, as a one-shot's chroma is before it is measured. A silent bar: all 0. Made once."""
+    return _notes_on_file(m)[0]
+
+
+def _clarity(m):
+    """(bars,): how much of each bar stands out as notes: its chroma's energy above the bar's median over all of it
+    (in the library a clear part's bars about 0.4-0.7, a noisy or chaotic one's 0.2-0.3; silent: 0). Made once."""
+    return _notes_on_file(m)[1]
+
+
+def _notes_on_file(m):
     src = m["chroma"]
     got = _CHROMA.get((m.get("track"), "shares"))
     if got is None or got[0] is not src:
         C_ = _chroma_all(m)
         P = np.maximum(C_ - np.median(C_, axis=1, keepdims=True), 0) if len(C_) else C_.copy()
+        q = P.sum(1) / (np.abs(C_).sum(1) + 1e-9)
         P = P / (P.sum(1, keepdims=True) + 1e-9)
-        got = _CHROMA[m.get("track"), "shares"] = (src, P)
-    return got[1]
+        got = _CHROMA[m.get("track"), "shares"] = (src, P, q)
+    return got[1], got[2]
+
+
+def _sure(m, idx):
+    """How far each of these bars' notes can be believed: its clarity over CLEAR_T, at most 1."""
+    return np.minimum(1.0, _clarity(m)[idx] / CLEAR_T)
 
 
 def notes_fit(m, bar0, n, semis, k, W):
     """How well the notes a part's bars play sit on the other tracks', read as a one-shot's are: each bar's shares
     times what each note is worth there (W: 1 chord tone, 0.25 in the key, 0 a semitone above a chord tone, -1
-    outside the key), cut to 0..1, the mean over the bars that sound. None when none does."""
+    outside the key), cut to 0..1, and taken down toward CLEAR_LOW where little of the bar stands out as notes (a
+    noisy bar with a little on the right notes would otherwise score as a clear chord: _sure); the mean over the
+    bars that sound. None when none does."""
     P = _shares(m)
     idx = _bars_at(bar0, n, k, len(W))
     ok = idx < len(P)
-    S, W = np.roll(P[idx[ok]], int(semis), axis=1), W[ok]
+    idx = idx[ok]
+    S, W = np.roll(P[idx], int(semis), axis=1), W[ok]
     on = S.sum(1) > 0.5
     if not on.any():
         return None
-    return float(np.mean(np.clip(np.sum(S[on] * W[on], axis=1), 0.0, 1.0)))
+    v, c = np.clip(np.sum(S[on] * W[on], axis=1), 0.0, 1.0), _sure(m, idx[on])
+    return float(np.mean(c * v + (1 - c) * CLEAR_LOW))
 
 
 def part_fit(m, bar0, n, semis, k, tgt):
     """A stem part's harmony fit against stem_target()'s tgt: its chords (chord_fit), and with stemfit new also the
     notes its bars play (notes_fit), FIT_MIX of the way: two parts with the same chords no longer tie, and one whose
     chord names fit while its notes don't scores lower."""
-    f = chord_fit(m, bar0, n, semis, k, tgt[1])
-    g = notes_fit(m, bar0, n, semis, k, tgt[3]) if len(tgt) > 3 and tgt[3] is not None else None
+    new = len(tgt) > 3 and tgt[3] is not None
+    f = chord_fit(m, bar0, n, semis, k, tgt[1], sure=new and CLEAR_CHORDS)
+    g = notes_fit(m, bar0, n, semis, k, tgt[3]) if new else None
     return f if g is None else float((1 - FIT_MIX) * f + FIT_MIX * g)
 
 
@@ -1338,10 +1362,11 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 4  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 5  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
-            # policy.fit there says which: new / chords / old)
+            # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
+            # count less, CLEAR_T)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -1561,6 +1586,10 @@ def cycle_harmony(state, n, lib=None):
 
 _SCALE = dict(major=(0, 2, 4, 5, 7, 9, 11), minor=(0, 2, 3, 5, 7, 8, 10))
 CHORD, SCALE, AVOID, OUT, LOOSE = 1.0, 0.25, 0.0, -1.0, -0.3  # what a note is worth against a bar (cycle_target)
+# a stem part's notes on a bar with little standing out as notes (clarity under CLEAR_T) are taken toward CLEAR_LOW
+# (notes_fit, _sure); its chord name on such a bar is taken at its word unless CLEAR_CHORDS (that measured worse):
+# docs/plans/stems.md
+CLEAR_T, CLEAR_LOW, CLEAR_CHORDS = 0.4, 0.25, False
 FIT_MIX = 0.5  # a stem part's fit: how much of it is the notes its bars play (part_fit), the rest its chord names
 FIT_W = dict(old=4.0, new=2.5)  # the fit's weight in the dice's score (the new fit spreads wider than the old)
 

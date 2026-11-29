@@ -267,17 +267,18 @@ if(typeof loadTaste==='function'&&!String(loadTaste).includes('api/reco/served')
  let tries=0;const first=setInterval(()=>{if(TASTE.loaded||++tries>60){clearInterval(first);if(TASTE.loaded&&SERVED)servedNow()}},1000)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveCheck()});
 
+var DRAGPAD=false,DRAGPAD_AT=null;  // the drag window is open, and the sample it holds (var: the panel can render before this line runs)
 // ---------- drag samples out (into Live, Finder, anywhere that takes files) and ↗ show in Finder
 let LIBROOT=null;if(SERVED)api('api/libroot').then(r=>LIBROOT=r.root).catch(()=>{});
 document.addEventListener('dragstart',e=>{const row=e.target.closest&&e.target.closest('.row[data-i]');if(!row||!SERVED)return;const s=S[+row.dataset.i],p=s[F.path],name=p.split('/').pop();
  const dt=e.dataTransfer;dt.effectAllowed='copy';
  dt.setData('DownloadURL',`audio/wav:${name}:${location.origin}/${p.split('/').map(encodeURIComponent).join('/')}`);  // a file promise: Finder, the desktop, most apps
  if(LIBROOT){const abs=LIBROOT+'/'+p;dt.setData('text/uri-list','file://'+abs.split('/').map(encodeURIComponent).join('/'));dt.setData('text/plain',abs)}  // the real file, for apps that take a path
- toast('drop it in Finder or on the desktop · Live takes it from ⇱ to Live in the sample panel')});
+ {const was=DRAGPAD;DRAGPAD=true;DRAGPAD_AT=+row.dataset.i;  // (Live can't take this drag: put the sample in the drag window, opening it if need be)
+  api('api/dragpad',{path:p,open:true}).then(()=>toast(was?'for Live, drag it from the small DigitalCrate window (it holds this sample now)':'Live can’t take a drag from a web page: a small DigitalCrate window now holds this sample — drag it into Live from there')).catch(()=>{DRAGPAD=false})}});
 // rows are draggable (but not their buttons, sliders or text you select)
 new MutationObserver(()=>document.querySelectorAll('#list .row[data-i]:not([draggable])').forEach(r=>r.setAttribute('draggable','true'))).observe($('list'),{subtree:true,childList:true});
 // the drag window (dragpad.swift): a page can only offer Live a download promise, which it refuses
-var DRAGPAD=false,DRAGPAD_AT=null;  // (var: the panel can render before this line runs)
 function dragpadFollow(i){if(!DRAGPAD||i==null||DRAGPAD_AT===i)return;DRAGPAD_AT=i;api('api/dragpad',{path:S[i][F.path]}).then(r=>{if(!r.alive)DRAGPAD=false}).catch(()=>{DRAGPAD=false})}
 document.addEventListener('click',async e=>{const b=e.target.closest('#dragpad');if(!b)return;e.stopPropagation();const i=st.sel;if(i==null)return;
  toast('opening the drag window (the first time takes up to half a minute)');

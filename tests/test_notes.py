@@ -241,7 +241,8 @@ def _tuned(con, **cents):
 def test_a_stem_part_is_scored_on_the_notes_its_bars_play_too(mashup, monkeypatch):
     """Two parts whose bars are all named C, against a C track: by their names alone both fit fully (a tie). Scored
     on the notes they play as well, the one playing C E G stays near the top and the one playing F# A# C# (out of the
-    key) falls well below it, in features() too, where the dice and the best-fits list read it."""
+    key) falls well below it, in features() too, where the dice and the best-fits list read it. A noisy bar with a
+    little more on C E G scores below a clear one: its notes count less."""
     stems, con = mashup
     from digitalcrate.reco import live
     lib = stems.library()
@@ -264,6 +265,12 @@ def test_a_stem_part_is_scored_on_the_notes_its_bars_play_too(mashup, monkeypatc
     silent = dict(lib[4], track=99, chroma=[[0.0] * 12] * (len(lib[4]["bars"]) - 1))   # nothing sounding: chords alone
     assert stems.notes_fit(silent, 0, 4, 0, 1, tgt[3]) is None
     assert stems.part_fit(silent, 0, 4, 0, 1, tgt) == pytest.approx(1)
+    noisy = np.full(12, 0.5)                                            # mostly noise, a little more on C E G
+    noisy[[0, 4, 7]] = 0.6
+    hazy = dict(lib[3], track=98, chroma=[noisy.tolist()] * (len(lib[3]["bars"]) - 1))
+    assert stems._clarity(hazy)[0] < 0.1 < 0.6 < stems._clarity(lib[3])[0]
+    assert stems.notes_fit(hazy, 0, 4, 0, 1, tgt[3]) < 0.5 < 0.9 < stems.notes_fit(lib[3], 0, 4, 0, 1, tgt[3])
+    assert stems.part_fit(hazy, 0, 4, 0, 1, tgt) < good
     mode["stemfit"] = "chords"                                          # the chord names alone: the tie, as before
     tgt = stems.stem_target(state, 4, "zz", lib, con)
     assert tgt[3] is None and fit(3) == fit(4) == pytest.approx(1)

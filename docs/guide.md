@@ -33,7 +33,7 @@ Everything the [README](../README.md) skips. The small **?** buttons in the app 
 - **Sections:** with song sections found, a filter picks samples from the intro, verse, chorus, a break or the
   outro (*intro · break · outro* are where songs are most exposed), and the panel says where a sample comes from.
 - **Drag** any row into Finder or onto the desktop; **↗ Finder** shows the file. Live doesn't take a file dragged from a
-  web page, so **⇱ to Live** opens a small window that holds the selected sample as a real file: drag it from there into
+  web page, so **⇱ to Live** (or just starting to drag a row) opens a small window that holds the selected sample as a real file: drag it from there into
   Live. It follows the sample you select until you close it (built on first use; needs Xcode's command-line tools).
 
 ## Sketchpad

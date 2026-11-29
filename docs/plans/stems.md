@@ -125,6 +125,19 @@ against every other song's best, 27 parts), the saved song's rank by fit went fr
 (+6 [-1, +13]) and by whole score from the 78th to the 80th (+2.2 [+0.3, +4.0]). Fits run lower than before (the saved
 parts' mean 0.89 to 0.80), as the notes rarely all land on chord tones. A roll or best-fits list over the library's
 335 songs takes about 0.19 s, up from 0.12 s.
+A bar's shares are made after the floor is taken off, so a bar that is mostly noise, with a little more on the right
+notes, scored like a clear chord: by ear two of that list's top 12 were way off, both chaotic (a busy dance track,
+a live jazz jam). Each bar now also has a clarity, the share of its chroma's energy above its median (the library's
+clear parts about 0.4-0.7, chaotic ones 0.2-0.3), and its notes score is taken toward 0.25 (an in-key note's worth)
+below a clarity of 0.4: score x c + 0.25 x (1 - c), c = clarity / 0.4 at most 1. Chosen on the saved mixes (29 parts
+by then, the half-and-half fit at 83.8%) over thresholds 0.2-0.5, toward 0 or 0.25, with and without discounting the
+chord half too: this one ranked the saved part above a random candidate 85.5% of the time [77.7, 91.5], +1.7 points
+[+0.1, +3.3]; every threshold measured a little better, from +1.1 to +1.7. Discounting the chord half as well
+measured worse at every threshold from 0.3 up (84.6% here), so the chord name is taken at its word. In the dice (28
+parts, against the chords alone) the saved song's rank by fit went from the 73rd to the 83rd percentile (+10 [+3,
++17]), by whole score from the 79th to the 82nd (+3.4 [+1.4, +5.5]). On the night-ambient list the two parts heard
+as off fell from 2nd and 12th to 60th and 34th, and the two other chaotic ones in the top 12 dropped out of it; the
+new top 12's bars have clarity 0.37-0.69.
 
 ## Limits
 
