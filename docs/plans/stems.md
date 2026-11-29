@@ -32,6 +32,13 @@ contributes vocals only (the source policy).
 stretches them to exactly that many bars at the mixer's tempo (Signalsmith; Re-Pitch when nothing needs stretching),
 shifted by the slot's semitones. Drums are never pitch-shifted. Parts are cached, so a part renders once (well under
 a second for 4 bars).
+*Pitch areas* (`pr`: [[a, b, semis], ...] in 16th steps of the loop as it plays, a splice's pieces one after the
+other) move steps of a bass, vocals or other part further. With areas the render is segmented: output step s maps to
+source frame s / L * S, so each run of steps at one shift is stretched on its own (one Signalsmith pass, with about
+150 ms of the loop either side as context, read round the loop point), cut to its span and run 30 ms on into the next
+run, which fades in over it (equal power, as a splice's joins); a run across the loop point is one run. The output is
+exactly as long as without areas. The cache key gets "|p" + the areas as text only when there are any, so a part
+without areas renders and caches exactly as before. Render time grows by about 0.3 s of audio per run.
 
 **3. Playing.** The browser loops each rendered part sample-accurately on one shared bar clock (as the sketchpad
 does). A new part comes in at the right place in the bar, not from its start. Per slot, live in the browser: volume,

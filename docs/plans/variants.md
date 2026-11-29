@@ -2,7 +2,8 @@
 
 Status: step 1 built (a chord for every bar of a prepared song, and the key of each stretch; parts are shifted by
 the key of their own bars). Step 3 built, reshaped as pitch areas (one-shots and pads first: an area of a track moved
-to another chord of the key; docs/guide.md). Steps 2 and 4 not built.
+to another chord of the key; docs/guide.md), then for bass, vocals and other tracks (rendered by the server).
+Steps 2 and 4 not built.
 
 ## The idea
 

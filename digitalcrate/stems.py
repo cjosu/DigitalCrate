@@ -493,14 +493,16 @@ def cut_bars(cut):
     return sum(ln * st * reps for _, ln, _, st, reps in cut)
 
 
-def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0):
+def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None):
     """n mixer bars of a stem from the song's bar bar0 (n * k of its bars), as a WAV exactly n bars long at bpm,
     shifted by semis. Legacy saves retain the source span they played before track editing. -> path
 
     cut: a splice, [[first bar, bars], ...] of the song (half bars allowed): those pieces one after the other instead
     of the one stretch from bar0; as long as they add up to at the tempo (their bars / k mixer bars).
     xf: milliseconds of crossfade at every join of a splice (and where the loop comes round): each piece runs on for
-    that long into the song after its end, fading out under the next piece as it fades in. 0: a clean cut."""
+    that long into the song after its end, fading out under the next piece as it fades in. 0: a clean cut.
+    pr: pitch areas, [[a, b, semis], ...] in 16th steps of the loop as it plays (clean_pr): those steps shifted that
+    much more (fit_regions). Drums and tops have none. Without areas the render is exactly as before."""
     import soundfile as sf
     from .stretch import signalsmith
     track, requested = int(track), int(bar0)
@@ -522,6 +524,8 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     xf = max(0, min(1000, int(round(float(xf or 0))))) if cut else 0
     if cut:
         legacy = False
+    L = int(round(16 * (cut_bars(cut) / k if cut else n)))  # the loop's 16th steps, as it plays
+    pr = [] if stem in DRUM_ROLES else clean_pr(pr, L)
 
     def cached(start, pitch, version):
         key = f"{track}|{stem}|{start}|{n}|{k}|{float(bpm):.2f}|{pitch}|{version}"
@@ -531,6 +535,8 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             key += f"|c{cond}"
         if cut:
             key += "|x" + cut_key(cut) + (f"~{xf}" if xf else "")
+        if pr:
+            key += "|p" + pr_key(pr)
         return CACHE / f"{hashlib.sha1(key.encode()).hexdigest()[:16]}.wav"
 
     old_geometry = legacy and ns != min(src_bars(n, k), nb)
@@ -547,7 +553,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         old = cached(bar0, f"{semis:.2f}", ("v5" if split else "v4") + suffix)
         if old.is_file():
             return old
-    if not (split or cond or cut) and (legacy or (ns == old_ns and not source.exists())) and semis.is_integer() and (stem != "drums" or semis == 0):
+    if not (split or cond or cut or pr) and (legacy or (ns == old_ns and not source.exists())) and semis.is_integer() and (stem != "drums" or semis == 0):
         old = cached(bar0, int(semis), "v3")
         if old.is_file():
             return old
@@ -604,18 +610,55 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             o += L
         return out
 
-    def fit_length(y):
+    def fit_length(y, sm=semis):
         ratio = N / max(1, y.shape[1])
-        if semis or abs(ratio - 1) > 1e-3:
-            y = signalsmith(y, semis, ratio)
+        if sm or abs(ratio - 1) > 1e-3:
+            y = signalsmith(y, sm, ratio)
         return np.pad(y[:, :N], ((0, 0), (0, max(0, N - y.shape[1]))))
+
+    def fit_regions(y):
+        """fit_length with the pitch areas: each run of steps at one shift stretched on its own, from about 150 ms of
+        the loop before it to 150 ms after (read round the loop point, so its edges render as its middle does), cut to
+        its span and running 30 ms on into the next run, which fades in over it (equal power, as a splice's joins).
+        A run across the loop point is one run; the last run's tail lands on the start. Exactly N frames."""
+        runs = []  # [first step, end step, shift]
+        for s in range(L):
+            r = _pr_at(pr, s)
+            if runs and runs[-1][2] == r:
+                runs[-1][1] = s + 1
+            else:
+                runs.append([s, s + 1, r])
+        if len(runs) > 1 and runs[0][2] == runs[-1][2]:
+            runs[0][0] = runs.pop()[0] - L
+        if len(runs) == 1:  # (one shift all through: the loop as a whole)
+            return fit_length(y, semis + runs[0][2])
+        S = y.shape[1]
+        ratio, o = N / max(1, S), lambda s: int(round(s * N / L))
+        X = min(int(0.03 * C.SR), min(o(b) - o(a) for a, b, _ in runs) // 2)
+        ctx = int(0.15 * C.SR)
+        t = np.linspace(0, np.pi / 2, X, dtype=np.float32)
+        fin, fout = np.sin(t), np.cos(t)
+        out = np.zeros((y.shape[0], N), np.float32)
+        for a, b, r in runs:
+            oa, ob = o(a), o(b)
+            M, s0 = ob - oa + X, oa / ratio
+            sa = int(np.floor(s0)) - ctx
+            seg = np.take(y, np.arange(sa, int(np.ceil((ob + X) / ratio)) + ctx), axis=1, mode="wrap")
+            z = signalsmith(seg, semis + r, ratio)
+            at = int(round((s0 - sa) * ratio))
+            z = z[:, at:at + M]
+            z = np.pad(z, ((0, 0), (0, M - z.shape[1])))
+            z[:, :X] *= fin
+            z[:, M - X:] *= fout
+            out[:, (oa + np.arange(M)) % N] += z
+        return out
 
     if split:
         kit, tops = map(read, sources)
         ref = fit_length(kit)
         y = fit_length(kit - tops if stem == "drums" else tops)
     else:
-        y = ref = fit_length(read(source))
+        y = ref = (fit_regions if pr else fit_length)(read(source))
     if cond:
         y = basscond.condition(y, C.SR)
         # Use the largest PCM-16 sample inside the ceiling on either side of zero.
@@ -829,13 +872,24 @@ def _semis(state, stem, part, lib, target=None):
 
 
 def info(state):
-    """Per slot: the semitones it is shifted by (key shift + your offset). And the fit of the pitched parts playing."""
+    """Per slot: the semitones it is shifted by (key shift + your offset). And the fit of the pitched parts playing.
+    A bass, vocals or other part with pitch areas: pr, each area with the chord it plays there (the one its beats hold
+    most, moved as the area moves it)."""
     lib, tk = library(), target_key(state)
     out, parts = {}, []
     for sid, s, p in _parts(state, lib):
         m = lib[int(p["track"])]
         sm = _semis(state, s, p, lib, tk)
         out[sid] = dict(semis=sm, src_bpm=m["bpm"], key=songkeys.name(*_part_key(m, p)))
+        pr = clean_pr(p.get("pr"), round(16 * _line(m, p)[0])) if s in PITCHED and p.get("pr") else []
+        if pr:
+            con = _db()
+            sh = _stem_shift(con, state, sid, p, lib, tk, _cycle_long(state, int(p.get("n") or 4), sid, lib, con)[1])
+            out[sid]["pr"] = []
+            for a, b, x in pr:
+                seen = [c for c in _stem_chords(m, p, a, b) if c]
+                top = max(dict.fromkeys(seen), key=seen.count) if seen else None
+                out[sid]["pr"].append(dict(a=a, b=b, semis=x, **_area_label(top and ((top[0] + sh) % 12, top[1]), x, tk)))
         if s in PITCHED:
             parts.append((m, int(p["bar0"]), int(p["n"]), sm, float(p.get("k") or 1)))
     fits = [fit(parts[i], parts[j]) for i in range(len(parts)) for j in range(i + 1, len(parts))]
@@ -1038,7 +1092,12 @@ def chord_fit(m, bar0, n, semis, k, A, sure=False):
     idx = idx[idx < len(M)]
     if not len(idx):
         return 0.5
-    v = np.sum(np.roll(M[idx], int(semis), axis=1) * A[:len(idx)], axis=1)
+    return _chord_rows(m, idx, semis, A[:len(idx)], sure)
+
+
+def _chord_rows(m, idx, semis, A, sure=False):
+    """chord_fit of the song's bars idx against the rows A (one each)."""
+    v = np.sum(np.roll(_tone_masks(m)[idx], int(semis), axis=1) * A, axis=1)
     if sure:  # (a chord named on a bar with little standing out as notes: weak evidence, taken toward 0.5)
         v = v * _sure(m, idx)
     return float(0.5 + 0.5 * np.mean(v))
@@ -1079,11 +1138,14 @@ def notes_fit(m, bar0, n, semis, k, W):
     outside the key), cut to 0..1, and taken down toward CLEAR_LOW where little of the bar stands out as notes (a
     noisy bar with a little on the right notes would otherwise score as a clear chord: _sure); the mean over the
     bars that sound. None when none does."""
-    P = _shares(m)
     idx = _bars_at(bar0, n, k, len(W))
-    ok = idx < len(P)
-    idx = idx[ok]
-    S, W = np.roll(P[idx], int(semis), axis=1), W[ok]
+    ok = idx < len(_shares(m))
+    return _notes_rows(m, idx[ok], semis, W[ok])
+
+
+def _notes_rows(m, idx, semis, W):
+    """notes_fit of the song's bars idx against the rows W (one each)."""
+    S = np.roll(_shares(m)[idx], int(semis), axis=1)
     on = S.sum(1) > 0.5
     if not on.any():
         return None
@@ -1779,10 +1841,11 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         ln, at = _line(m, p)
         M, P = _tone_masks(m), max(1, int(round(Q * ln)))
         sh = semis + _named(tq, ct, cents)  # (a retune the short way past the others' grid lands a semitone off)
+        pr = clean_pr(p.get("pr"), round(16 * ln)) if p.get("pr") else ()
         tones = []
-        for q in range(P):
-            b = at((q + 0.5) / Q)
-            tones.append(set() if b is None or b >= len(M) else {(int(i) + sh) % 12 for i in np.where(M[b])[0]})
+        for q in range(P):  # (in a pitch area: moved as the render moves it, by the step in the middle of the beat)
+            b, r = at((q + 0.5) / Q), _pr_at(pr, q * 4 + 2)
+            tones.append(set() if b is None or b >= len(M) else {(int(i) + sh + r) % 12 for i in np.where(M[b])[0]})
         lines.append((P, tones))
     for m, part, c, tq, p in shots:
         ln, at = _line(m, part)
@@ -2271,11 +2334,20 @@ def pitch_options(state, slot, a, b, span=5):
     chords of the key of the same kind as the one it plays (a minor chord: the key's minor chords; a single note: the
     key's notes), within `span` semitones either way, each with how well it would fit the other tracks over the bars
     the area sounds in (every bar it covers when held, else the bars with hits inside it), best first; and the area
-    as it is. -> {chord, kind, key, now, options: [{semis, chord, deg, fit}], range}. Read only."""
+    as it is. -> {chord, kind, key, now, options: [{semis, chord, deg, fit}], range}. Read only.
+    A bass, vocals or other track: [a, b) are 16th steps of its loop as it plays (a splice's pieces one after the
+    other); the chord is the one its beats in the area hold most (chords: all of them, in order, when it changes: they
+    move together), and the fit is the stem fit the dice and the best-fits list use, over those beats."""
     con, target = _db(), target_key(state)
     p = (state.get("slots") or {}).get(slot) or {}
-    n = max(1, int(p.get("n") or 1))
-    L = 16 * n
+    lib = library() if p.get("track") is not None else {}
+    stem = p.get("track") is not None and int(p["track"]) in lib and _role(slot, p) in PITCHED
+    if stem:
+        m = lib[int(p["track"])]
+        L = max(1, int(round(16 * _line(m, p)[0])))
+    else:
+        n = max(1, int(p.get("n") or 1))
+        L = 16 * n
     a, b = max(0, min(int(a), L - 1)), max(1, min(int(b), L))
     if b <= a:
         a, b = b - 1, a + 1
@@ -2285,7 +2357,15 @@ def pitch_options(state, slot, a, b, span=5):
         x = _pr_at(pr, t)
         cover[x] = cover.get(x, 0) + 1
     now = max(cover.items(), key=lambda kv: kv[1])[0]
-    got = _sample_chord(con, p, target) if p.get("sample") else None
+    if stem:
+        tgt = stem_target(state, max(1, int(p.get("n") or 4)), slot, lib, con)
+        sh = _stem_shift(con, state, slot, p, lib, target, tgt[2] if tgt[0] == "new" else None)
+        seen = [c for c in _stem_chords(m, p, a, b) if c]
+        names = list(dict.fromkeys(seen))
+        top = max(names, key=seen.count) if names else None
+        got = ((top[0] + sh) % 12, top[1], "chord") if top else None  # (where it plays without the area)
+    else:
+        got = _sample_chord(con, p, target) if p.get("sample") else None
     if got is None:
         cand = list(range(-span, span + 1))
     elif not target:
@@ -2299,21 +2379,73 @@ def pitch_options(state, slot, a, b, span=5):
                      if ((want[(i + 2) % 7] - iv) % 12 == 3) == bool(got[1]) and (want[(i + 4) % 7] - iv) % 12 == 7]
         cand = sorted({((r - got[0] + 6) % 12) - 6 for r in roots} | {0})
         cand = [d for d in cand if abs(d) <= span or d == 0]
-    steps = [int(x) for x in (p.get("steps") if p.get("steps") is not None else [0]) if int(x) < L]
-    if p.get("hold"):
+    if stem:
         bars = sorted(range(a // 16, (b - 1) // 16 + 1))
+        fits = _stem_area_fits(m, p, a, b, sh, cand, tgt)
     else:
-        bars = sorted({x // 16 for x in steps if a <= x < b}) or sorted(range(a // 16, (b - 1) // 16 + 1))
-    fits = _area_fits(con, state, slot, p, n, cand, bars, target)
+        steps = [int(x) for x in (p.get("steps") if p.get("steps") is not None else [0]) if int(x) < L]
+        if p.get("hold"):
+            bars = sorted(range(a // 16, (b - 1) // 16 + 1))
+        else:
+            bars = sorted({x // 16 for x in steps if a <= x < b}) or sorted(range(a // 16, (b - 1) // 16 + 1))
+        fits = _area_fits(con, state, slot, p, n, cand, bars, target)
     opts = []
     for d, f in zip(cand, fits):
         lab = _area_label(got, d, target)
         opts.append(dict(semis=int(d), fit=None if f is None else round(float(f), 3), **lab))
     opts.sort(key=lambda o: (-(o["fit"] if o["fit"] is not None else 0.5), abs(o["semis"])))
     here = _area_label(got, now, target)
-    return dict(chord=here["chord"], deg=here["deg"], kind=got[2] if got else None,
-                key=(_spelled(target[0], target) + ("m" if target[1] == "minor" else "")) if target else None,
-                now=int(now), a=a, b=b, bars=[j + 1 for j in bars], options=opts, range=PR_MAX)
+    out = dict(chord=here["chord"], deg=here["deg"], kind=got[2] if got else None,
+               key=(_spelled(target[0], target) + ("m" if target[1] == "minor" else "")) if target else None,
+               now=int(now), a=a, b=b, bars=[j + 1 for j in bars], options=opts, range=PR_MAX)
+    if stem and len(names) > 1:
+        out["chords"] = [_chord_label((r + sh + now) % 12, mi, target)[0] for r, mi in names]
+    return out
+
+
+def _stem_chords(m, p, a, b):
+    """The chord of each beat of the steps [a, b) of a stem part's loop as it plays (_line), as the song names it (its
+    tone masks' triad where it names none), not shifted: [(root, minor) or None, ...]."""
+    from .songkeys import parse
+    _, at = _line(m, p)
+    names, M = m.get("chords") or [], _tone_masks(m)
+    out = []
+    for q in range(a // 4, (b + 3) // 4):
+        bar, c = at((q + 0.5) / Q), None
+        if bar is not None and bar < len(M):
+            c = parse(names[bar]) if bar < len(names) else None
+            if c is None and M[bar].sum() == 3:
+                c = next(((r, mi) for r, mi in _TRIADS if all(M[bar][(r + iv) % 12] for iv in ((0, 3, 7) if mi else (0, 4, 7)))), None)
+        out.append(c)
+    return out
+
+
+def _stem_shift(con, state, sid, p, lib, target, cents):
+    """The semitones a stem part's named notes sound at: the key, your semitones, and cents that cross the others'
+    grid (cents: the tuning the other parts share, as stem_target reads it)."""
+    from . import notes as NT
+    return _semis(state, _role(sid, p), p, lib, target) + _named(NT.song_tuning(con).get(int(p["track"])),
+                                                               float(p.get("ct") or 0), cents)
+
+
+def _stem_area_fits(m, p, a, b, sh, cand, tgt):
+    """The stem fit (part_fit: its chords, and with stemfit new the notes it plays, FIT_MIX of the way) of the beats of
+    [a, b) moved by each of cand semitones beyond sh. None each without a target (nothing pitched heard, stemfit old)."""
+    if tgt[0] != "new" or tgt[1] is None:
+        return [None] * len(cand)
+    _, at = _line(m, p)
+    A, W, nM = tgt[1], tgt[3], len(_tone_masks(m))
+    qs = [(at((q + 0.5) / Q), (q // Q) % len(A)) for q in range(a // 4, (b + 3) // 4)]
+    qs = [(i, j) for i, j in qs if i is not None and i < nM]
+    if not qs:
+        return [None] * len(cand)
+    idx, rows = np.array([i for i, _ in qs]), np.array([j for _, j in qs])
+    out = []
+    for d in cand:
+        f = _chord_rows(m, idx, sh + d, A[rows], sure=W is not None and CLEAR_CHORDS)
+        g = _notes_rows(m, idx, sh + d, W[rows]) if W is not None else None
+        out.append(f if g is None else float((1 - FIT_MIX) * f + FIT_MIX * g))
+    return out
 
 
 def _area_fits(con, state, slot, p, n, cand, bars, target):

@@ -190,7 +190,8 @@ Hover over the song for the full name and why that part was picked.
   0.25; type anything finer). **◀ reverse** plays the piece backwards. **⇧-click** a hit to have it play
   the first half of the piece, then a quarter, then all of it again. The **Harmonics** switch adds overtones to
   low one-shots.
-- **Pitch areas** move part of a one-shot, vocal one-shot or pad track to another chord of the key. **Shift-drag**
+- **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another chord of the key. **Pitch**
+  (beside Shape) opens the choices for the whole cycle. For a part only, **Shift-drag**
   across the track's steps (or drag along its bar numbers) to choose an area, snapped to 16ths; a Shift-click on a
   single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
   chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
@@ -201,8 +202,17 @@ Hover over the song for the full name and why that part was picked.
   changes pitch where an area begins or ends, going on from where the sample had got to, with a short crossfade.
   With **warp**, each shift gets its own render, which plays as soon as it has come. The fit tint under the bars and
   the other tracks' fit follow the areas. A new sample from the die drops them (another sample has another chord);
-  a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them. Not yet: stem tracks, drum tracks, and
-  the Ableton export (it plays the track without its areas).
+  a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
+  **Bass, vocals and other tracks** have pitch areas too. **Pitch** (at the end of the track's effects row) opens the
+  choices for the whole loop. For a part only, **Shift-drag** along the waveform inside the loop, snapped to beats
+  (Shift-click: one beat); a plain drag still moves the loop. The choices are the chords of the key like the one the
+  area's bars hold most (an area across a chord change names them all; they move together), scored with the same
+  fit as **Best fits**. The part is rendered again with the area at its pitch, the same length, with a 30 ms
+  crossfade at each edge; the old loop plays until the new one is ready. The area shows as a band along the bottom of
+  the loop (on a splice, wherever the pieces play those beats); click it to change it. Moving or resizing the loop or
+  the splice keeps the areas on the same beats of the loop (cut to its new length); a new part from the die or
+  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks, and the
+  Ableton export (it plays the track without its areas).
 - **⇩ Ableton** writes the mashup as a Live set, dry: a track per slot, each part a looping clip at the tempo. In
   Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its

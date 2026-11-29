@@ -1291,6 +1291,44 @@ def test_pitch_areas_are_kept_clean():
     assert [stems._pr_at(pr, s) for s in (0, 15, 16, 32, 47, 48)] == [3, 3, 0, -2, -2, 0]
 
 
+def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypatch):
+    """A 440 Hz tone with bar 2 of a 2-bar loop moved up 3: about 440 Hz in bar 1 and 523 Hz in bar 2, exactly as long
+    as without the area, its level steady across the joins (also where the loop comes round). Its own cache file;
+    without areas the file and its name are as before; a whole-loop area sounds as that many semitones would. Drums
+    have no areas; a splice with an area keeps its length."""
+    import hashlib
+
+    import soundfile as sf
+    from digitalcrate import config as C, stems
+    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
+    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
+    stems._LIB.update(n=-1, lib={})
+    _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
+    sr, nb = C.SR, len(stems.library()[1]["bars"]) - 1
+    t = np.arange(int(nb * 2.4 * sr)) / sr
+    y = (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    sf.write(str(stems.DIR / "t1" / "other.flac"), np.stack([y, y]).T, sr, format="FLAC", subtype="PCM_16")
+    plain = stems.render(1, "other", 0, 2, 100)
+    assert plain.name == hashlib.sha1(b"1|other|0|2|1.0|100.00|0.00|v4").hexdigest()[:16] + ".wav"   # (as before)
+    assert stems.render(1, "other", 0, 2, 100, pr=[]) == plain and stems.render(1, "other", 0, 2, 100, pr=[[0, 8, 0]]) == plain
+    moved = stems.render(1, "other", 0, 2, 100, pr=[[16, 32, 3]])
+    z, B = sf.read(str(moved))[0][:, 0], round(2.4 * sr)
+    assert moved != plain and len(z) == sf.info(str(plain)).frames == 2 * B
+    peak = lambda a: np.argmax(np.abs(np.fft.rfft(a * np.hanning(len(a))))) * sr / len(a)
+    assert abs(peak(z[2000:B - 2000]) - 440) < 5 and abs(peak(z[B + 2000:2 * B - 2000]) - 523.25) < 5
+    w = round(0.025 * sr)
+    rms = lambda c: np.sqrt(np.mean(np.take(z, np.arange(c - w // 2, c + w // 2), mode="wrap") ** 2))
+    ref = rms(B // 2)
+    for j in (B, 0):   # the join into the area, and where the loop comes round out of it
+        assert min(20 * np.log10(rms(c) / ref) for c in range(j - 3 * w, j + 3 * w, w // 4)) > -3, j
+    whole = stems.render(1, "other", 0, 2, 100, pr=[[0, 32, 3]])
+    assert np.array_equal(sf.read(str(whole))[0], sf.read(str(stems.render(1, "other", 0, 2, 100, semis=3)))[0])
+    assert stems.render(1, "drums", 0, 2, 100, pr=[[0, 16, 3]]) == stems.render(1, "drums", 0, 2, 100)
+    cut = [[2, 1], [8, 1, 1]]
+    sp = stems.render(1, "other", 0, 2, 100, cut=cut, pr=[[8, 24, 2]])
+    assert sp != stems.render(1, "other", 0, 2, 100, cut=cut) and sf.info(str(sp)).frames == 2 * B
+
+
 def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):
     """A part made of pieces of the song, one after the other (half bars allowed): as long as they add up to."""
     import sqlite3

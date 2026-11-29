@@ -516,6 +516,37 @@ def test_a_pitch_area_offers_the_chords_of_the_key_best_fit_first(mashup, monkey
     assert got["now"] == 5 and got["chord"] == "F"
 
 
+def test_a_pitch_area_on_a_stem_part(mashup, monkeypatch):
+    """An Other part on A minor in C, under a bass on D minor: its bar 2 moved up 2 makes the others hear B D F# there.
+    An area of it is offered the key's minor chords, D minor (ii, +5) first, in the order the stem fit scores them; an
+    area across a chord change names both. info names the chord each area plays."""
+    stems, con = mashup
+    from digitalcrate.reco import live
+    lib = stems.library()
+    monkeypatch.setattr(live, "policy", lambda s: "new")
+    _chords(monkeypatch, stems, lib, 1, ["Am"])
+    _chords(monkeypatch, stems, lib, 2, ["Dm"])
+    _plays(monkeypatch, lib, 1, (9, 0, 4))
+    _plays(monkeypatch, lib, 2, (2, 5, 9))
+    other = dict(stem="other", track=1, bar0=0, n=4, k=1, off=0)
+    bass = dict(stem="bass", track=2, bar0=0, n=4, k=1, off=0)
+    state = lambda **kw: dict(bpm=100, key="C", slots=dict(other=dict(other, **kw), bass=bass))
+    W, _ = stems.cycle_target(state(pr=[[16, 32, 2]]), 4, skip="bass", con=con)
+    assert all(W[0, i] == stems.CHORD for i in (9, 0, 4)) and all(W[1, i] == stems.CHORD for i in (11, 2, 6))
+    assert W[1, 9] != stems.CHORD and all(W[2, i] == stems.CHORD for i in (9, 0, 4))
+    got = stems.pitch_options(state(), "other", 0, 32)
+    assert got["chord"] == "Am" and got["deg"] == "vi" and got["key"] == "C" and got["bars"] == [1, 2]
+    order = [(o["semis"], o["chord"], o["deg"]) for o in got["options"]]
+    assert order[0] == (5, "Dm", "ii") and set(order) == {(5, "Dm", "ii"), (0, "Am", "vi"), (-5, "Em", "iii")}
+    fits = [o["fit"] for o in got["options"]]
+    assert fits == sorted(fits, reverse=True) and fits[0] > fits[-1]
+    i = stems.info(state(pr=[[0, 16, 5]]))["slots"]
+    assert i["other"]["pr"] == [dict(a=0, b=16, semis=5, chord="Dm", deg="ii")] and "pr" not in i["bass"]
+    _chords(monkeypatch, stems, lib, 1, ["Am", "F"])
+    got = stems.pitch_options(state(), "other", 8, 24)
+    assert got["chords"] == ["Am", "F"] and got["chord"] == "Am"
+
+
 def test_a_tracks_fit_follows_its_pitch_areas(mashup, monkeypatch):
     """sample_fits: a G one-shot on a C chord fits bar 1; bar 2, moved a semitone up (G#), fits badly. The areas come
     back with their chords' names."""

@@ -234,3 +234,5 @@ body.mash .projbar{display:none}
 
 /* the tab row wraps: on a narrow list column the last tabs (Scout, Mashup, stop mashup) were cut off */
 .tabs{flex-wrap:wrap}
+
+.mxprm .mxprhint{flex-basis:100%;margin-top:2px}

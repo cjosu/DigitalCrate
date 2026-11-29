@@ -4270,6 +4270,76 @@ def _keys_shot(page):
     return sid
 
 
+def test_a_pitch_area_on_a_stem_track(site, page):
+    """A bass, vocals or other track: Pitch (in its effects row) opens the choices for the whole loop; Shift-drag along
+    the waveform inside the loop chooses part of it, snapped to beats; a choice renders the part again with the area,
+    as long as before, and a band shows it. ⌘Z takes it off and ⌘⇧Z puts it back; a click on the band opens it again.
+    A plain drag still moves the loop (the area stays on its steps), Shift+arrow still grows it, ⌥-click with Splice
+    open adds a piece."""
+    _mixer(site, page)
+    page.wait_for_function("CRATE.TR.has('other')", timeout=20000)
+    page.evaluate("CRATE.TR.setLoop('other',2,2)")
+    page.wait_for_function("(p=>p.bar0===2&&p.n===2&&p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    page.click('#trview [data-trview="song"]'); page.wait_for_timeout(300)
+    _calls(page, block_prefetch=True)
+    assert page.locator('[data-mxpropen="drums"]').count() == 0 and page.locator('[data-mxpropen="other"]').count() == 1
+    page.click('[data-mxpropen="other"]')                                           # the whole loop
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [0, 32] and "Shift-drag along the waveform" in page.inner_text(".mxprm")
+    page.click('[data-mxpropen="other"]')
+    page.wait_for_function("!CRATE.MX.pr")
+    e = _edge(page, "other")
+    beat = (e["xb"] - e["xa"]) / 8
+    page.keyboard.down("Shift")
+    page.mouse.move(e["xa"] + 4.5 * beat, e["y"]); page.mouse.down()
+    page.mouse.move(e["xa"] + 7.5 * beat, e["y"], steps=6)
+    assert "bar 2.1 to 2.4" in page.inner_text('[data-mxwave="other"] .trtip')
+    page.mouse.up(); page.keyboard.up("Shift")
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b,CRATE.MX.slots.other.bar0,CRATE.MX.slots.other.n]") == [16, 32, 2, 2]
+    opts = page.evaluate("CRATE.MX.pr.data.options")
+    assert any(o["semis"] == 0 for o in opts) and len(opts) >= 2
+    s = next(o["semis"] for o in opts if o["semis"])
+    page.click(f'.mxprm [data-mxprpick="{s}"]')
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots.other.pr)==='[[16,32,{s}]]'")
+    page.wait_for_function(f"(p=>p.buf&&!p._loading&&p._key.endsWith('|p16-32{s:+d}'))(CRATE.MX.slots.other)", timeout=60000)
+    sent = page.evaluate("__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='other').pop()[1]")
+    assert sent["pr"] == [[16, 32, s]] and sent["bar0"] == 2 and sent["n"] == 2
+    assert abs(page.evaluate("CRATE.MX.slots.other.buf.duration") - 2 * 2.4) < 0.01       # as long as without it
+    assert page.evaluate("CRATE.MX.slots.other._prx.length") == 1
+    page.wait_for_function(f"CRATE.MX.info.slots.other.pr&&CRATE.MX.info.slots.other.pr[0].semis==={s}")
+    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    page.keyboard.press("Escape"); page.wait_for_timeout(700)
+    page.keyboard.press("Meta+z")                                                   # ⌘Z takes the area off, ⌘⇧Z puts it back
+    page.wait_for_function("(p=>!p.pr&&p.buf&&!p._loading&&!p._key.includes('|p'))(CRATE.MX.slots.other)", timeout=60000)
+    page.wait_for_timeout(700)
+    page.keyboard.press("Meta+Shift+z")
+    page.wait_for_function(f"(p=>JSON.stringify(p.pr)==='[[16,32,{s}]]'&&p.buf&&!p._loading&&p._key.includes('|p'))(CRATE.MX.slots.other)", timeout=60000)
+    page.keyboard.press("Escape")
+    page.wait_for_function("!CRATE.MX.pr")
+    r = page.locator('[data-mxwave="other"]').bounding_box()
+    page.mouse.click(e["xa"] + 6 * beat, r["y"] + r["height"] - 4)                  # the band: its menu again
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.a===16&&CRATE.MX.pr.b===32", timeout=30000)
+    assert page.evaluate("[CRATE.MX.slots.other.bar0,CRATE.MX.slots.other.n]") == [2, 2]
+    page.keyboard.press("Escape")
+    # a plain drag moves the loop a bar on; the area keeps its steps
+    _drag(page, e["xa"] + 0.5 * e["bar"], e["xa"] + 1.5 * e["bar"], e["y"])
+    page.wait_for_function(f"(p=>p.bar0===3&&p.n===2&&JSON.stringify(p.pr)==='[[16,32,{s}]]')(CRATE.MX.slots.other)", timeout=30000)
+    page.focus('[data-mxwave="other"]'); page.keyboard.press("Shift+ArrowRight")
+    page.wait_for_function(f"(p=>p.bar0===3&&p.n===3&&JSON.stringify(p.pr)==='[[16,32,{s}]]'&&p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    page.wait_for_timeout(700)
+    page.keyboard.press("Meta+z")                                                   # ⌘Z: two bars again, the area kept
+    page.wait_for_function(f"(p=>p.n===2&&JSON.stringify(p.pr)==='[[16,32,{s}]]')(CRATE.MX.slots.other)", timeout=30000)
+    page.wait_for_function("(p=>p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    # ⌥-click with Splice open still adds a piece
+    page.click('[data-mxrow="other"] [data-trmore]'); page.click('[data-mxrow="other"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="other"]')
+    box = page.locator('[data-mxwave="other"]').bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.5, box["y"] + box["height"] / 2)
+    page.keyboard.down("Alt"); page.mouse.down(); page.mouse.up(); page.keyboard.up("Alt")
+    page.wait_for_function("(p=>p.cut&&p.cut.length===2)(CRATE.MX.slots.other)", timeout=30000)
+
+
 def test_a_pitch_area_on_a_one_shot(site, page):
     """Shift-drag across a one-shot's steps picks an area; its menu offers chords of the key (best fit first), a free
     number of semitones and clear. The area plays at its shift, shows as a band, and is kept by undo, snapshots and a
@@ -4285,6 +4355,16 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()
     page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6)
     assert "bar 1.3 to 1.4" in page.inner_text(f'[data-mxwave="{os}"] .trtip')   # where the area runs, while dragging
+    page.click(f'[data-mxpropen="{os}"]')                                          # the Pitch button: the whole cycle
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate(f"[CRATE.MX.pr.a,CRATE.MX.pr.b,16*CRATE.MX.slots['{os}'].n]")[1] == page.evaluate(f"16*CRATE.MX.slots['{os}'].n")
+    assert "Shift-drag" in page.inner_text(".mxprm")
+    page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
+    page.wait_for_function("!CRATE.MX.pr")
+    a, b = step(8), step(15)
+    page.keyboard.down("Shift")
+    page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6)
     page.mouse.up(); page.keyboard.up("Shift")
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16] and page.locator(".mxprm").count() == 1

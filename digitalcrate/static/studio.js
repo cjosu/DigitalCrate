@@ -2249,7 +2249,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.sameAudio = (a, b) => BL.audible(a) && BL.audible(b) && a.stem === b.stem && a.track === b.track &&
     a.bar0 === b.bar0 && a.n === b.n && (a.k || 1) === (b.k || 1) && !!a.legacyLoop === !!b.legacyLoop &&
     (a.cond || 0) === (b.cond || 0) && TRACKS.semis(a.off || 0, a) === TRACKS.semis(b.off || 0, b) &&
-    JSON.stringify(a.cut || null) === JSON.stringify(b.cut || null) && (a.xf || 0) === (b.xf || 0);
+    JSON.stringify(a.cut || null) === JSON.stringify(b.cut || null) && (a.xf || 0) === (b.xf || 0) &&
+    TRACKS.prKey(a.pr) === TRACKS.prKey(b.pr);
 
   // one row per slot of two snapshots: [{id, stem, a, b, kind}], kind one of same, change, enter, exit, empty
   BL.diffSnaps = (A, B) => {
@@ -2444,12 +2445,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     catch (e) { return null; }   // no answer at all: not the same as "this song is no longer prepared"
   };
   const semisOf = (info, id) => (((info || {}).slots || {})[id] || {}).semis || 0;
-  const keyOf = (p, semis) => [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0].join('|');
+  const keyOf = (p, semis) => [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0,
+    JSON.stringify(p.cut && p.cut.length ? p.cut : null), p.cut && p.cut.length && p.xf || 0, TRACKS.prKey(p.pr)].join('|');
   // a part's audio at the mixer's tempo, rendered by the server once and shared
   const bufferOf = (key, p, semis) => {
     if (!PB.cache.has(key)) {
       const pr = (async () => {
-        const r = await window.CRATE.api('api/stems/render', { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined });
+        const r = await window.CRATE.api('api/stems/render', { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined, pr: p.pr && p.pr.length ? p.pr : undefined });
         const ab = await (await fetch(url(r.url))).arrayBuffer();
         return await AC.decodeAudioData(ab);
       })();
@@ -3005,8 +3007,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     return `${bars} · ${p.n} bar${p.n === 1 ? '' : 's'}`;
   };
   TR.semis = (keySemis, p) => keySemis + (p.ct || 0) / 100;
-  // pitch areas of a one-shot or pad track: [[a, b, semis], ...] in 16th steps of one pass of its cycle (L steps),
-  // sorted, not overlapping (a later area wins), equal neighbours merged, 0 dropped (stems.clean_pr). prSet is pure.
+  // pitch areas of a one-shot, pad or pitched stem track: [[a, b, semis], ...] in 16th steps of one pass of its cycle
+  // or of its loop as it plays (L steps: TR.prLen; a splice's pieces one after the other), sorted, not overlapping (a
+  // later area wins), equal neighbours merged, 0 dropped (stems.clean_pr). prSet is pure.
   TR.prClean = (pr, L) => {
     const at = new Array(Math.max(0, L | 0)).fill(0), out = [];
     (pr || []).forEach(([a, b, s]) => { s = Math.max(-12, Math.min(12, Math.round(+s || 0))); for (let i = Math.max(0, a); i < Math.min(L, b); i++) at[i] = s; });
@@ -3016,6 +3019,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.prSet = (pr, a, b, semis, L) => TR.prClean([...(pr || []), [a, b, semis]], L);
   TR.prAt = (pr, step) => { for (const [a, b, s] of pr || []) if (step >= a && step < b) return s; return 0; };
   TR.prKey = pr => (pr || []).map(([a, b, s]) => `${a}-${b}${s > 0 ? '+' : ''}${s}`).join(',');
+  TR.prLen = (p, os) => os || !(p.cut && p.cut.length) ? 16 * (p.n || 1) : Math.round(16 * p.cut.reduce((t, c) => t + TR.pieceBars(c), 0) / (p.k || 1));
 
   let H;
   const field = (name, min, max, step, def, unit, after = 'apply') => ({
@@ -3240,10 +3244,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const expanded = H.MX.trimOpen === id;
       tail = device('harm', toggle('harm', 'Harmonics', harmOn) + octave, fx && harmOn);
       tail += device('trim', `<span>Trim</span><canvas class="mxtrim" data-mxtrim="${id}" title="drag to choose the piece that plays · drag an edge to adjust · double-click for the whole sample"></canvas>
-        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button>`);
+        <output data-mxtrimlen="${id}"></output><button type="button" class="tbtn trfine" data-mxtrimopen="${id}" aria-expanded="${expanded}" title="trim, fade and warp the sample">Shape</button><button type="button" class="tbtn trfine" data-mxpropen="${id}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole cycle · for a part only, Shift-drag across its steps or drag along the bar numbers">Pitch</button>`);
     } else {
       tail = device('harm', '<span class="trfxlabel">Harmonics</span>' + num('harm', 'amount') + octave, fx && BLEND.harmAmt(p) > 0);
       const role = H.role(id);
+      if (H.prOK(id, p)) tail += `<button type="button" class="tbtn trfine" data-mxpropen="${id}" title="shift the track, or a part of it, to another chord of the key: opens the choices for the whole loop · for a part only, Shift-drag along the waveform inside the loop">Pitch</button>`;
       if (role === 'bass') {
         const even = !!p.cond;
         tail += device('even', toggle('even', 'Even', even,
@@ -3427,6 +3432,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       g.fillStyle = '#111'; g.font = 'bold 10px ui-monospace, Menlo, monospace'; g.fillText(String(i + 1), q[0] + 3.5, 10);
       if (o.cut[i][2] && wd >= 30) { g.fillStyle = c; g.fillText('◀', q[0] + 17, 11); }   // played backwards
     });
+    (o.bands || []).forEach(({ spans, label, sel }) => {   // pitch areas along the bottom (the one being chosen: all of it)
+      spans.forEach(([f0, f1], i) => {
+        const x0 = f0 * w, wd = Math.max(2, (f1 - f0) * w), top = sel ? 0 : h - 13;
+        g.globalAlpha = sel ? 0.16 : 0.4; g.fillStyle = sel ? '#fff' : col; g.fillRect(x0, top, wd, h - top);
+        g.globalAlpha = 1; g.fillStyle = sel ? '#fff' : col; g.fillRect(x0, top, wd, 1);
+        if (!sel && !i && label && g.measureText(label).width + 6 <= wd) {
+          g.fillStyle = '#e8ecf2'; g.font = '10px ui-monospace, Menlo, monospace'; g.fillText(label, x0 + 3, h - 3);
+        }
+      });
+    });
     g.fillStyle = col;
     g.fillRect(xa, 0, xb - xa, 3);
     g.fillRect(xa, 0, 2, h);
@@ -3468,8 +3483,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (song) {
       ensureView(id, song);
       const [v0, v1] = p._v;
+      p._prx = p._d || !H.prOK(id, p) ? [] : (p.pr || []).map(([a, b, s], k) => {
+        const x = (H.prLabels(id) || []).find(y => y.a === a && y.b === b && y.semis === s) || {}, st = `${s > 0 ? '+' : ''}${s}`;
+        return { k, spans: prSpans(song, p, p._v, a, b), label: x.chord ? `${x.chord}${x.deg ? ' ' + x.deg : ''} ${st}` : `${st} st` };
+      });
+      const sel = p._prsel ? [{ spans: prSpans(song, p, p._v, ...p._prsel), sel: true }] : [];
       TR.drawWave(canvas, { ...song, bar0: p._d?.bar0 ?? p.bar0, n: p._d?.n ?? p.n, k: p.k, v0, v1, col, busy: p._busy,
-        cut: p._d ? null : p.cut });
+        cut: p._d ? null : p.cut, bands: [...p._prx, ...sel] });
     } else if (p.buf) {
       fallbackWave(canvas, p.buf, col);
     }
@@ -3477,8 +3497,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.playhead = (id, phase) => {
     const song = slotSong(id), p = H.part(id);
     if (!song || !p._v) return phase;
-    const playing = p._playingLoop?.track === p.track ? p._playingLoop : p;
-    const [v0, v1] = p._v, cut = playing.cut || [], pieces = cutTimes(song.bars, cut);
+    return phaseAt(song, p._playingLoop?.track === p.track ? p._playingLoop : p, p._v, phase);
+  };
+  // where a moment of the loop as it plays (phase 0..1) is in the view (0..1 across it); -1 in a rest of a splice
+  const phaseAt = (song, playing, [v0, v1], phase) => {
+    const cut = playing.cut || [], pieces = cutTimes(song.bars, cut);
     if (pieces.length) {   // a splice: through each piece in turn (again for a repeat, slower for a stretch, backwards)
       const bar = song.bars[1] - song.bars[0];
       const dur = cut.map((c, i) => (pieces[i] ? pieces[i][1] - pieces[i][0] : c[1] * bar) * (c[3] || 1) * (c[4] || 1));
@@ -3498,6 +3521,19 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     return (a + phase * (b - a) - v0) / (v1 - v0);
   };
 
+  // the steps [a, b) of a part's loop as it plays, in the view: [[from, to], ...] (a splice: wherever its pieces play them)
+  const prSpans = (song, p, v, a, b) => {
+    const L = TR.prLen(p), at = f => phaseAt(song, p, v, f / L);
+    if (!(p.cut && p.cut.length)) return [[at(a), at(b)]];
+    const out = [];
+    for (let s = a; s < b; s++) {
+      const u = at(s + 0.01), z = at(s + 0.99);
+      if (u === -1 || z === -1) continue;
+      const pad = (z - u) / 98, x0 = Math.min(u, z) - Math.abs(pad), x1 = Math.max(u, z) + Math.abs(pad), l = out[out.length - 1];
+      if (l && Math.abs(l[1] - x0) < 1e-4) l[1] = x1; else if (l && Math.abs(l[0] - x1) < 1e-4) l[0] = x0; else out.push([x0, x1]);
+    }
+    return out;
+  };
   TR.setLoop = async (id, bar0, n) => {
     const p = H.part(id), song = slotSong(id);
     const nb = song ? song.bars.length - 1 : p?.bars;
@@ -3541,6 +3577,26 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     return i + clamp((t - bars[i]) / (bars[i + 1] - bars[i]), 0, 1);
   };
   const cursors = { start: 'ew-resize', end: 'ew-resize', move: 'grab', out: 'pointer' };
+  // pitch areas on a bass, vocals or other track: the beat (4 steps of the loop as it plays) under the pointer, or null
+  // off the loop (inside: snapped to it, when `inside`); the area whose band (along the bottom) is under it
+  const beatAt = (g, clientX, inside) => {
+    const r = waveBox(g.id)?.getBoundingClientRect(), L = TR.prLen(g.p);
+    if (!r || !r.width) return null;
+    const f = (clientX - r.left) / r.width;
+    if (!(g.p.cut && g.p.cut.length)) {
+      const [a, b] = loopTimes(g.song.bars, g.p), ph = (g.tAt(clientX) - a) / (b - a);
+      if (!inside && (ph < 0 || ph >= 1)) return null;
+      return Math.min(L - 1, Math.max(0, Math.floor(ph * L / 4) * 4));
+    }
+    for (let s = 0; s < L; s += 4) if (prSpans(g.song, g.p, g.p._v, s, Math.min(L, s + 4)).some(([x0, x1]) => f >= x0 && f < x1)) return s;
+    return null;
+  };
+  const bandAt = (g, clientX, clientY) => {
+    const r = waveBox(g.id)?.getBoundingClientRect();
+    if (!r || clientY < r.bottom - 14) return null;
+    const f = (clientX - r.left) / r.width, b = (g.p._prx || []).find(x => x.spans.some(([x0, x1]) => f >= x0 && f < x1));
+    return b ? b.k : null;
+  };
   const loopControls = list => {
     let drag;
     list.addEventListener('pointerdown', e => {
@@ -3548,12 +3604,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (!box || e.button !== 0 || e.target.closest('button')) return;
       const g = geometry(box);
       if (!g) return;
-      const { p, song, tAt } = g, x = e.clientX, mode = g.hit(x);
+      const { p, song, tAt } = g, x = e.clientX, s0 = e.shiftKey && !e.altKey && H.prOK(g.id, p) ? beatAt(g, x) : null;
+      const mode = s0 != null ? 'area' : g.hit(x);   // Shift inside the loop: choosing a pitch area
       e.preventDefault();
       box.focus({ preventScroll: true });
       list.setPointerCapture(e.pointerId);
       drag = {
-        ...g, x, mode, pointer: e.pointerId, moved: false,
+        ...g, x, mode, pointer: e.pointerId, moved: false, s0, s1: s0, band: H.prOK(g.id, p) ? bandAt(g, x, e.clientY) : null,
         loop: { bar0: p.bar0, n: p.n, k: p.k }, view: p._v.slice(),
         offset: TR.floorBar(song.bars, tAt(x)) - p.bar0,
       };
@@ -3568,6 +3625,18 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       }
       const d = drag;
       if (e.pointerId !== d.pointer || H.part(d.id) !== d.p) return;
+      if (d.mode === 'area') {   // a drag once it reaches another beat
+        const s = beatAt(d, x, true);
+        if (s == null || (s === d.s0 && !d.moved)) return;
+        d.s1 = s; d.moved = true;
+        const a = Math.min(d.s0, s), b = Math.max(d.s0, s) + 4, box = waveBox(d.id), tip = box?.querySelector('.trtip');
+        d.p._prsel = [a, Math.min(TR.prLen(d.p), b)];
+        TR.paintWave(d.id);
+        if (!tip) return;
+        tip.textContent = H.barTxt(a, b); tip.hidden = false;
+        tip.style.left = clamp(x - box.getBoundingClientRect().left, 0, Math.max(0, box.clientWidth - tip.offsetWidth)) + 'px';
+        return;
+      }
       d.moved ||= Math.abs(x - d.x) > 3;
       if (!d.moved) return;
       if (d.mode === 'out') {
@@ -3593,6 +3662,17 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (!drag || e.pointerId !== drag.pointer) return;
       const d = drag, p = d.p, bars = d.song.bars;
       drag = null;
+      const band = e.type === 'pointerup' && !d.moved && d.band != null ? (p.pr || [])[d.band] : null;
+      if (d.mode === 'area' || band) {   // an area chosen (Shift-click: one beat), or a click on an area's band: its menu
+        delete p._prsel;
+        const tip = waveBox(d.id)?.querySelector('.trtip');
+        if (tip) tip.hidden = true;
+        TR.paintWave(d.id);
+        if (e.type !== 'pointerup' || H.part(d.id) !== p) return;
+        if (band) H.area(d.id, band[0], band[1]);
+        else H.area(d.id, Math.min(d.s0, d.s1), Math.min(TR.prLen(p), Math.max(d.s0, d.s1) + 4));
+        return;
+      }
       let next = p._d;
       delete p._d;
       if (H.part(d.id) !== p) return;
@@ -3854,7 +3934,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   b.title=saving?'saving this combination':d?'unsaved changes: save to keep this combination (it also counts as a strong 👍)':'saved';
   BLEND.markSnap();
  }
- const state=()=>({bpm:MX.bpm,key:MX.key||null,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>[s,{stem:role(s),track:MX.slots[s].track,bar0:MX.slots[s].bar0,n:MX.slots[s].n,k:MX.slots[s].k||1,off:MX.slots[s].off||0,ct:MX.slots[s].ct||undefined,sample:MX.slots[s].sample||undefined,semis:MX.slots[s].sample?MX.slots[s].semis||0:undefined,steps:MX.slots[s].sample?MX.slots[s].steps:undefined,every:MX.slots[s].sample?MX.slots[s].every||1:undefined,hold:MX.slots[s].sample&&MX.slots[s].hold||undefined,trim:MX.slots[s].sample&&MX.slots[s].trim||undefined,pr:MX.slots[s].sample&&MX.slots[s].pr&&MX.slots[s].pr.length?MX.slots[s].pr:undefined,cut:MX.slots[s].cut&&MX.slots[s].cut.length?MX.slots[s].cut:undefined,xf:MX.slots[s].cut&&MX.slots[s].cut.length&&MX.slots[s].xf||undefined,mute:MX.slots[s].mute||undefined,solo:MX.slots[s].solo||undefined}]))});  // (a one-shot or pad track's sample and hits: its notes count as harmony for the others; only what you hear counts: mute, solo; a splice is scored on its pieces)
+ const state=()=>({bpm:MX.bpm,key:MX.key||null,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>[s,{stem:role(s),track:MX.slots[s].track,bar0:MX.slots[s].bar0,n:MX.slots[s].n,k:MX.slots[s].k||1,off:MX.slots[s].off||0,ct:MX.slots[s].ct||undefined,sample:MX.slots[s].sample||undefined,semis:MX.slots[s].sample?MX.slots[s].semis||0:undefined,steps:MX.slots[s].sample?MX.slots[s].steps:undefined,every:MX.slots[s].sample?MX.slots[s].every||1:undefined,hold:MX.slots[s].sample&&MX.slots[s].hold||undefined,trim:MX.slots[s].sample&&MX.slots[s].trim||undefined,pr:MX.slots[s].pr&&MX.slots[s].pr.length?MX.slots[s].pr:undefined,cut:MX.slots[s].cut&&MX.slots[s].cut.length?MX.slots[s].cut:undefined,xf:MX.slots[s].cut&&MX.slots[s].cut.length&&MX.slots[s].xf||undefined,mute:MX.slots[s].mute||undefined,solo:MX.slots[s].solo||undefined}]))});  // (a one-shot or pad track's sample and hits: its notes count as harmony for the others; only what you hear counts: mute, solo; a splice is scored on its pieces)
  const barLenM=()=>240/MX.bpm,DT={'1/4':1/4,'1/8':1/8,'3/16':3/16,'1/16':1/16};
  // audio: source -> low shelf -> mid -> high shelf -> volume -> out, and volume -> send -> delay (with feedback) -> out
  function chain(stem){const p=MX.slots[stem];if(p._c)return p._c;BLEND.out(MX,AC);return p._c=BLEND.mkChain(AC,MX.master,MX.bus)}
@@ -3949,7 +4029,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(on){AC.resume();MX.t0=AC.currentTime+0.05;MX.order.forEach(id=>{if(MX.slots[id])MX.slots[id]._next=null});MX.order.forEach(startSrc);osT=setInterval(osTick,50);osTick()}else MX.order.forEach(s=>stopSrc(s));draw()}  // (draw starts the play lines)
  // Ask for the current parts in parallel. Only the latest sync may swap audio into a slot.
  const cutKey=p=>p&&p.cut&&p.cut.length?p.cut.map(c=>(c[0]==null?'_':c[0])+'+'+c[1]+(c[2]?'r':'')+(c[3]&&c[3]!==1?'s'+c[3]:'')+(c[4]>1?'x'+c[4]:'')).join(',')+(p.xf?'~'+p.xf:''):'';
- const renderKey=(p,bpm,semis)=>[p.track,p.bar0,p.n,p.k||1,bpm,semis,!!p.legacyLoop,p.cond||0,cutKey(p)].join('|');
+ const renderKey=(p,bpm,semis)=>[p.track,p.bar0,p.n,p.k||1,bpm,semis,!!p.legacyLoop,p.cond||0,cutKey(p)].join('|')+(p.pr&&p.pr.length?'|p'+TR.prKey(p.pr):'');
  let syncing=null,syncId=0;
  async function decode(path){
   const response=await fetch(path);
@@ -4055,7 +4135,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const semis=TR.semis(p.semis,p);
    want=renderKey(p,bpm,semis);
    load=async()=>{
-    const r=await api('api/stems/render',{track,stem:kind,bar0,n,k,bpm,semis,legacy,cond,cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined});
+    const r=await api('api/stems/render',{track,stem:kind,bar0,n,k,bpm,semis,legacy,cond,cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined});
     const buf=await decode(url(r.url));
     return {buf,sub:r.sub||0,whole:r.whole};
    };
@@ -4132,7 +4212,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  async function setLoop(id,bar0,n){
   const p=MX.slots[id];
   if(!(MX.hist[id]||[]).length)hpush(id);
-  Object.assign(p,{bar0,n,cut:null,xf:0,alt:null,legacyLoop:false,_loading:true});
+  Object.assign(p,{bar0,n,cut:null,xf:0,alt:null,legacyLoop:false,_loading:true});prFit(id);
   hpush(id);
   save();
   markSave();
@@ -4171,7 +4251,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // the background. A click then swaps it in at once, if nothing it was chosen against has changed since (the other
  // slots' parts, the tempo, the key); otherwise the click asks the server as before.
  MX.pre={};
- const ctxSig=id=>JSON.stringify([role(id),MX.bpm,MX.key,(MX.slots[id]||{}).n,MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].track!=null).map(x=>{const p=MX.slots[x];return [x,p.track,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,cutKey(p),!!p.mute]}),MX.order.filter(x=>MX.slots[x]&&MX.slots[x].solo)]);  // (only what you hear is fitted to)
+ const ctxSig=id=>JSON.stringify([role(id),MX.bpm,MX.key,(MX.slots[id]||{}).n,MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].track!=null).map(x=>{const p=MX.slots[x];return [x,p.track,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,cutKey(p),!!p.mute,TR.prKey(p.pr)]}),MX.order.filter(x=>MX.slots[x]&&MX.slots[x].solo)]);  // (only what you hear is fitted to)
  async function prefetch(id){const p=MX.slots[id];if(isOS(id)||!p||p.track==null||p.lock)return;
   const stem=role(id),bpm=MX.bpm,sig=ctxSig(id),cur=MX.pre[id];if(cur&&cur.sig===sig)return;
   const tok=MX.pre[id]={sig,ready:false};
@@ -4201,31 +4281,36 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // every prepared song, with a button per stem to put it in a slot
  function songsHTML(){const L=(MX.songs||[]).slice().sort((a,b)=>(a.artist+a.title).localeCompare(b.artist+b.title));
   return `<div class="mxsl2">${L.map(x=>`<div class="mxsong"><span class="mxsn" title="${esc(x.artist)} — ${esc(x.title)}"><b>${esc(x.artist)}</b> — ${esc(x.title)}</span><span class="sub">${Math.round(x.bpm)} bpm · ${x.key} · ${x.bars} bars</span><span>${STEMS.map(k=>x.stems.includes(k)?`<button class="tbtn" data-mxput="${k}:${x.track}" title="put its ${k} in a ${k} slot (its best-fitting bars)">${ICON[k]}</button>`:`<button class="tbtn" disabled title="no ${k} to speak of in this song">${ICON[k]}</button>`).join('')}</span></div>`).join('')||'<span class="sub">none yet: run “digitalcrate stems”</span>'}</div>`}
- // pitch areas: an area of a one-shot or pad track's cycle (Shift-drag across its steps, or drag along its bar numbers)
- // moved to another chord of the key. Bands show them on the track (ASCII names: the row's text has no signs); the
- // menu lists what the area can go to, best fit first, below the track (where the flat sign can show).
- const prOK=(id,p)=>isOS(id)&&!!p&&!!p.sample&&p.cat!=='Percussion'&&!(String(p.sample).startsWith('stem:')&&['drums','tops'].includes(String(p.sample).split(':')[2]));
+ // pitch areas: an area of a one-shot or pad track's cycle (Shift-drag across its steps, or drag along its bar numbers),
+ // or of a bass, vocals or other track's loop (Shift-drag along its waveform inside the loop), moved to another chord of
+ // the key. Bands show them on the track (ASCII names: the row's text has no signs); the menu lists what the area can go
+ // to, best fit first, below the track (where the flat sign can show). A stem track's areas are rendered by the server.
+ const prOK=(id,p)=>!!p&&(isOS(id)?!!p.sample&&p.cat!=='Percussion'&&!(String(p.sample).startsWith('stem:')&&['drums','tops'].includes(String(p.sample).split(':')[2])):p.track!=null&&PITCHED.has(role(id)));
+ const prLen=(id,p)=>TR.prLen(p,isOS(id));
  const prName=x=>x.chord?`${x.chord}${x.deg?' '+x.deg:''}`:`${x.semis>0?'+':''}${x.semis} st`;
  const signs=t=>String(t||'').replace(/^([A-G])b/,'$1♭').replace(/^([A-G])#/,'$1♯').replace(/^b(?=[1-7IViv])/,'♭').replace(/^#(?=[1-7IViv])/,'♯');
  const barTxt=(a,b)=>{const at=s=>`${Math.floor(s/16)+1}.${Math.floor(s%16/4)+1}`;return `bar ${at(a)} to ${at(b-1)}`};
  function prBands(id,p,live){if(!prOK(id,p)||!(p.pr||[]).length)return'';const L=16*(p.n||1),named=(live&&live.pr)||[];
   return p.pr.map(([a,b,s],k)=>{const x=named.find(y=>y.a===a&&y.b===b&&y.semis===s)||{semis:s};
    return `<span class="mxprb" data-mxprband="${id}:${k}" style="left:${(a/L*100).toFixed(3)}%;width:${((b-a)/L*100).toFixed(3)}%" title="${barTxt(a,b)}: ${s>0?'+':''}${s} st${x.chord?' · plays '+x.chord:''} · click to change it">${esc(prName(x))}${x.chord?` ${s>0?'+':''}${s}`:''}</span>`}).join('')}
- function prHTML(id){const M=MX.pr;if(!M||M.id!==id)return'';const D=M.data,pc=v=>v==null?'':` · ${Math.round(v*100)}%`,st_=v=>`${v>0?'+':''}${v} st`;
+ function prHTML(id){const M=MX.pr;if(!M||M.id!==id)return'';const D=M.data,pc=v=>v==null?'':` · ${Math.round(v*100)}%`,st_=v=>`${v>0?'+':''}${v} st`,os=isOS(id);
   const b0=Math.floor(M.a/16)+1,b1=Math.floor((M.b-1)/16)+1,head=`${b1>b0?`Bars ${b0} to ${b1}`:`Bar ${b0}`} <span class="sub">(${barTxt(M.a,M.b)})</span>`;
   const over=(MX.slots[id]?.pr||[]).some(([a,b])=>a<M.b&&b>M.a);
-  return `<div class="mxfind mxprm"><button class="tbtn mxfindx" data-mxprx="1" title="close (Esc)">×</button><b>${head}${D&&D.chord?` · plays ${esc(signs(D.chord))}`:''}</b>
-   <span class="sub">${M.loading?'looking…':M.err?esc(M.err):D?(D.key?`in ${esc(signs(D.key))} · `:'')+(D.kind==='note'?'a single note: the notes of the key':'chords of the key like the one it plays')+', best fit with the other tracks first':''}</span>
+  return `<div class="mxfind mxprm"><button class="tbtn mxfindx" data-mxprx="1" title="close (Esc)">×</button><b>${head}${D&&D.chord?` · plays ${D.chords?D.chords.map(c=>esc(signs(c))).join(' then '):esc(signs(D.chord))}`:''}</b>
+   <span class="sub">${M.loading?'looking…':M.err?esc(M.err):D?(D.key?`in ${esc(signs(D.key))} · `:'')+(D.kind==='note'?'a single note: the notes of the key':D.chords?`chords of the key like ${esc(signs(D.chord))}, the one it plays most (the others move with it)`:'chords of the key like the one it plays')+', best fit with the other tracks first':''}</span>
    ${D?D.options.map(o=>`<button class="tbtn${o.semis===D.now?' on':''}" data-mxprpick="${o.semis}" title="${st_(o.semis)} from where it plays without the area${o.fit!=null?` · fits the other tracks ${Math.round(o.fit*100)}% over bar${D.bars.length===1?'':'s'} ${D.bars.join(', ')}`:''}">${o.chord?esc(signs(o.chord))+(o.deg?' · '+esc(signs(o.deg)):''):st_(o.semis)}${o.semis?'':' (as it is)'} <span class="sub">${o.chord?st_(o.semis):''}${pc(o.fit)}</span></button>`).join(''):''}
    <span class="mxlab">free</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${D?D.now:0}" title="any shift, in semitones (-12 to 12)"><span class="mxlab">st</span><button class="tbtn" data-mxprfree="1">apply</button>
-   ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}</div>`}
+   ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}
+   <span class="sub mxprhint">${os?'For a part of the track only: Shift-drag across its steps, or drag along the bar numbers under them.':'For a part of the loop only: Shift-drag along the waveform inside the loop (Shift-click: one beat). Click a band to change it.'}</span></div>`}
  async function prOpen(id,a,b){const p=MX.slots[id];if(!prOK(id,p))return;MX.best=null;MX.find=null;const M=MX.pr={id,a,b,loading:true};draw();
   try{M.data=await api('api/stems/shifts',{state:state(),slot:id,a,b})}catch(e){M.err='no options: '+e.message}
   if(MX.pr===M){M.loading=false;draw()}}
+ // a loop moved, resized or spliced: its areas stay on the same steps, cut to its new length (their menu closes)
+ function prFit(id){const p=MX.slots[id];if(MX.pr&&MX.pr.id===id)MX.pr=null;if(!p||!p.pr)return;p.pr=TR.prClean(p.pr,prLen(id,p));if(!p.pr.length)delete p.pr}
  function prApply(semis){const M=MX.pr,p=M&&MX.slots[M.id];if(!p)return;const id=M.id;
-  p.pr=TR.prSet(p.pr,M.a,M.b,Math.max(-12,Math.min(12,Math.round(semis)||0)),16*(p.n||1));if(!p.pr.length)delete p.pr;
+  p.pr=TR.prSet(p.pr,M.a,M.b,Math.max(-12,Math.min(12,Math.round(semis)||0)),prLen(id,p));if(!p.pr.length)delete p.pr;
   const entry=MX.hist[id]?.[MX.hpos[id]];if(sameHistoryPart(entry,snap(id,p)))entry.pr=snap(id,p).pr;  // (↶ ↷ keep it with the part)
-  if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();refits();if(p.warp)sync()}
+  if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();refits();if(p.warp||!isOS(id))sync()}  // (a stem track: rendered again)
  // the best fits for a track, in order (the dice draws; this lists): click one to put it in
  function bestHTML(id){const B=MX.best;if(!B||B.id!==id)return'';const pc=v=>v==null?'':` <span class="sub">${Math.round(v*100)}%</span>`;
   return `<div class="mxfind mxbest"><button class="tbtn mxfindx" data-mxbestx="1" title="close (Esc)">✕</button><b>${B.loading?'looking…':B.parts.length?(B.song?`${B.parts.length} more from this song, best fit first`:`The ${B.parts.length} that fit best`):B.song?'nothing else was cut from this song':'nothing fits here'}</b>
@@ -4267,7 +4352,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    b=Math.max(0,Math.min(nb-0.5,Math.round(b*2)/2));l=Math.min(nb-b,l);
    return reps>1?[b,l,r?1:0,st,reps]:st!==1?[b,l,r?1:0,st]:r?[b,l,1]:[b,l]});
   if(!cut.some(c=>c[0]!=null))return;if(!(MX.hist[id]||[]).length)hpush(id);
-  Object.assign(p,{cut,bar0:Math.floor(cut.find(c=>c[0]!=null)[0]),n:Math.max(1,Math.round(cutTotal(cut)/(p.k||1))),alt:null,legacyLoop:false,_loading:true});
+  Object.assign(p,{cut,bar0:Math.floor(cut.find(c=>c[0]!=null)[0]),n:Math.max(1,Math.round(cutTotal(cut)/(p.k||1))),alt:null,legacyLoop:false,_loading:true});prFit(id);
   if(p._viewMode!=='song'&&p._viewMode!=='custom')p._preset='loop';  // the Loops view frames all the pieces
   hpush(id);save();markSave();draw();await sync()}
  function spliceHTML(id){const p=MX.slots[id];if(MX.splice!==id||!p||p.track==null||isOS(id))return'';
@@ -4479,7 +4564,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(!p._alts||p._altk!==key){try{p._alts=(await api('api/stems/alts',{state:state(),slot:id})).alts;p._altk=key}catch(err){toast('mashup: '+err.message);return}}
    const A=p._alts||[];if(A.length<2){toast('no other good stretch of this in the song');return}
    const k=(Math.max(0,A.findIndex(a=>a.bar0===p.bar0))+1)%A.length,nx=A[k];out('replaced',id,{by:'alt'});p.bar0=nx.bar0;p.k=nx.k||1;if(nx.why)p.why=nx.why;
-   delete p._hkRequest;p.cond=nx.cond;p.alt=[k+1,A.length];delete p.legacyLoop;delete p._viewKey;p.cut=null;p.xf=0;p.since=performance.now();p.harm=null;delete p.hup;hpush(id);await sync();return}  // (a take is a loop of the song: a splice goes, as when you move the loop; the cents stay: the same song, the same tuning)
+   delete p._hkRequest;p.cond=nx.cond;p.alt=[k+1,A.length];delete p.legacyLoop;delete p._viewKey;p.cut=null;p.xf=0;delete p.pr;if(MX.pr&&MX.pr.id===id)MX.pr=null;p.since=performance.now();p.harm=null;delete p.hup;hpush(id);await sync();return}  // (a take is a loop of the song: a splice goes, as when you move the loop; the cents stay: the same song, the same tuning)
   if(ds.mxdel){const s=ds.mxdel;if(MX.slots[s]&&MX.slots[s].since&&(performance.now()-MX.slots[s].since)/1000<20)ev('remove',s);out('removed',s);retire(s);delete MX.slots[s];await sync();return}
   if(ds.mxprx){MX.pr=null;draw();return}
   if(ds.mxprpick!=null){prApply(+ds.mxprpick);return}
@@ -4514,7 +4599,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     sub:`${TR.name(R).toLowerCase()} · bars ${p.bar0+1}–${p.bar0+TR.srcBars(n,p.k||1)}`,dur:+(n*barLenM()).toFixed(2),n:cyc,steps:[0],every:1,off:0,ct:0,
     db:p.db,mute:p.mute,solo:p.solo,eq:p.eq,dly:p.dly,dt:p.dt,fb:p.fb,eqOn:p.eqOn,dlyOn:p.dlyOn,rev:p.rev,revOn:p.revOn,_c:p._c,since:performance.now()};
    apply(id);hpush(id);await sync();markSave();
-   toast(`${TR.name(R)} is a one-shot now: it plays once every ${cyc} bars · click steps to place it, Shape to trim it · ↶ brings the loop back`);return}
+   toast(`${TR.name(R)} is a one-shot now: it plays once every ${cyc} bars · click steps to place it, Shape to trim it · ↶ brings the loop back${p.pr&&p.pr.length?' · its pitch areas are not carried over yet':''}`);return}
   if(ds.mxfind){if(MX.find&&MX.find.stem===ds.mxfind){MX.find=null;draw();return}MX.find={stem:ds.mxfind,q:''};await refreshSongs();draw();return}  // (songs still being prepared show up as they finish)
   if(ds.mxdup){const id=ds.mxdup,p=MX.slots[id];if(!has(p))return;if(MX.order.length>=MAXT){toast(`the mashup is full (${MAXT} tracks)`);return}
    const nid='s'+Date.now().toString(36),q={};Object.keys(p).forEach(k=>{if(k[0]!=='_')q[k]=Array.isArray(p[k])?p[k].slice():p[k]});  // everything but its audio chain; the decoded audio is shared
@@ -4526,6 +4611,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    else if(isOS(nid))await refreshShot(nid);
    return}
   if(ds.mxtrimopen){MX.trimOpen=MX.trimOpen===ds.mxtrimopen?null:ds.mxtrimopen;draw();return}
+  if(ds.mxpropen){const id=ds.mxpropen,p=MX.slots[id];if(MX.pr&&MX.pr.id===id){MX.pr=null;draw();return}if(!prOK(id,p)){toast('drums and percussion have no pitch to shift');return}prOpen(id,0,prLen(id,p));return}
   if(ds.mxtrimall){const p=MX.slots[ds.mxtrimall];p.trim=null;save();draw();refreshShot(ds.mxtrimall);return}
   if(ds.mxhk){
    const id=ds.mxhk,p=MX.slots[id];if(!p?.buf)return;
@@ -4640,7 +4726,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // names, else the one the mixer is identical to. Work is kept in that snapshot when you move on.
  function resolveSel(){const w=MX._selWant;MX._selWant=null;try{MX.snapSel=w!=null&&MX.snaps[w]?w:BLEND.findSel()}catch(e){}}
  resolveSel();
- TR.init({MX,AC,role,isOS,refreshShot,part:id=>MX.slots[id],apply,sync,save,mark:markSave,draw,loop:setLoop,pitch:id=>{
+ TR.init({MX,AC,role,isOS,refreshShot,part:id=>MX.slots[id],apply,sync,save,mark:markSave,draw,loop:setLoop,prOK,barTxt,area:prOpen,prLabels:id=>MX.info?.slots?.[id]?.pr,pitch:id=>{
   const p=MX.slots[id];
   hpush(id);
   const entry=MX.hist[id]?.[MX.hpos[id]];
@@ -4715,7 +4801,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   order.splice(order.indexOf(to.id)+(after?1:0),0,d.id);MX.order=order;save();markSave();draw()});
  // an open search closes with Esc from anywhere, or a click outside it
  window.addEventListener('keydown',e=>{if(st.tab==='M'&&e.key==='Escape'&&(MX.find||MX.best||MX.pr)){MX.find=null;MX.best=null;MX.pr=null;draw()}});
- document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest('.mxprm,[data-mxprband],.mxsax,.mxsg'))return;MX.pr=null;setTimeout(draw,0)},true);
+ document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest(`.mxprm,[data-mxprband],[data-mxpropen],.mxsax,.mxsg,.trwave[data-mxwave="${CSS.escape(MX.pr.id)}"]`))return;MX.pr=null;setTimeout(draw,0)},true);
  // choosing a pitch area: Shift-drag across a one-shot or pad track's steps, or a plain drag along its bar numbers, snapped
  // to 16ths. It is a drag once the pointer reaches another step (a Shift-click on one step still cycles how much it
  // plays). A click on an area's band opens its menu again.
