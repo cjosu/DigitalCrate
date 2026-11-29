@@ -1,7 +1,7 @@
 # Plan: Mashup to Ableton Live
 
 Status: steps 1 and 2 (the Arrangement and Session View exports) built. Of step 4, the EQ, the delay and the reverb
-are written as Live's devices (not checked in Live yet); harmonics, the duck, the master and the blends are planned
+are written as Live's devices on each track (the set opens in Live; levels not checked yet); harmonics, the duck, the master and the blends are planned
 here, not built. Step 3 is open.
 
 ## How a mashup maps onto a Live set
@@ -62,17 +62,23 @@ it matches your Live version.
   the note value on both sides, the feedback, the filter set wide (17 Hz to 4.5 kHz) for the mixer's low-pass, and
   Dry/Wet at amount / (1 + amount) with the plain crossfade, so the echoes are `amount` of the dry. That crossfade
   turns the dry down by 1 / (1 + amount); the track's clips are turned up by the same in their gain.
-- **Reverb:** the template's first return becomes "Reverb": an EQ Eight (180 Hz low cut, 9 kHz high cut, 12 dB) into
-  a Hybrid Reverb in convolution-only routing playing the mixer's own impulse response, written as a WAV in `Parts/`
-  (`stems.reverb_ir`, the page's `makeIR` in Python); its fader at 0.9 as the mixer's wet level. Each track's reverb
-  amount is its send A, as a plain gain. The template's second return (a Delay) is left as it is, with no sends.
+- **Reverb:** a Hybrid Reverb on each track with reverb on, after the EQ and the delay, in convolution-only routing
+  playing the mixer's own impulse response, written as a WAV with the parts (`stems.reverb_ir`, the page's `makeIR`
+  in Python). The mixer's filters round the convolver are the device's own EQ, which shapes the reverb and leaves the
+  dry sound alone: a 180 Hz low cut and a 9 kHz high cut. Dry/Wet is set so the reverb is 0.9 x amount of the dry,
+  and the clips' gain makes up the dry as for the delay (with both devices the two make-ups multiply). No return is
+  used: the template's returns and every send stay as they are. One difference from the mixer: there the delay and
+  the reverb are fed side by side, so the echoes are not reverberated; in Live the reverb comes after the delay and
+  takes the echoes too.
 - A track's settings are the ones it has in the first snapshot it plays in; changes from snapshot to snapshot are
   not carried. With FX off in the mixer, or a Live whose default device presets can't be found, the set is dry.
 
-**To check in Live (nothing here can run it):** that the set opens; the Delay's Dry/Wet law (assumed: with
-`DryWetMode` 0 the dry is 1 - w and the wet w) and so the level of a track with a delay; the level of the Hybrid
-Reverb's convolution against the mixer's (Live may scale an impulse response its own way); that Hybrid Reverb finds
-the impulse response file; the width of the Delay's filter.
+**Checked in Live:** the set opens, and the Delay shows the values written.
+
+**Still to check in Live:** the Dry/Wet law of the Delay (assumed: with `DryWetMode` 0 the dry is 1 - w and the wet
+w) and of Hybrid Reverb (assumed the same), and so the level of a track with either; the level of the convolution
+against the mixer's (Live may scale an impulse response its own way); that Hybrid Reverb finds the impulse response
+file; its EQ's slope setting (1 is taken to be 12 dB per octave); the width of the Delay's filter.
 
 **Order within step 4:** returns and sends (delay, reverb, harmonics) first: they are the most audible and share
 one mechanism (a return with devices, a send per track). Then EQ Eight per track. Then the duck. Blend automation
@@ -108,7 +114,7 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | Snapshots | carried over | scenes (Session) or sections with locators (Arrangement) |
 | EQ | carried over (track device), not checked in Live | EQ Eight with the same three bands; off when the slot's EQ is off. The first snapshot's settings |
 | Delay | carried over (track device), not checked in Live | a Delay on the track: note value, feedback, filter, and Dry/Wet from the amount (the clips' gain makes up the dry). Close, not identical: Live's filter is a band-pass. The first snapshot's settings |
-| Reverb | carried over (return, sends), not checked in Live | a return with Hybrid Reverb playing the mixer's impulse response; each track's amount as its send. The level against the mixer's is unconfirmed |
+| Reverb | carried over (track device), not checked in Live | a Hybrid Reverb on the track playing the mixer's impulse response, Dry/Wet from the amount (the clips' gain makes up the dry). In Live it also reverberates the delay's echoes, which the mixer doesn't. The level against the mixer's is unconfirmed. The first snapshot's settings |
 | Harmonics, Octave | possible, not built | a return with Saturator and EQ Eight (step 4); Octave's clean octave would need its own chain |
 | Duck | possible, not built | Multiband Dynamics sidechained from Drums (step 4) |
 | FX switch | carried over | FX off: the set is written dry |

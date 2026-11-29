@@ -83,7 +83,7 @@ models.
 ### Mashup
 
 **🎛 Mashup** (a prototype) builds a track out of stems from different songs. Each track plays one part (drums, tops,
-bass, vocals or other) from a song of yours, all on one tempo and key, up to 24 tracks. The **🎲** deals a part that
+bass, vocals or other) from a song of yours, all on one tempo and key, up to 36 tracks. The **🎲** deals a part that
 fits what's playing, and learns from what you keep and throw out. Mine songs for it with `digitalcrate stems`, or tick
 **also prepare them for Mashup** when mining.
 

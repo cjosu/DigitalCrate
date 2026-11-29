@@ -124,7 +124,7 @@ Hover over the song for the full name and why that part was picked.
   on steps of a cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp;
   ↶ brings the loop back. **Keep on “all”** locks the part. **Duplicate** copies the track and its settings right
   below. **Empty this track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-  **＋ add slot** adds another track, up to 24. A **vocal one-shot** track is a one-shot track that is dealt voices
+  **＋ add slot** adds another track, up to 36. A **vocal one-shot** track is a one-shot track that is dealt voices
   only (Vocals and Vocal Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
@@ -222,8 +222,8 @@ Hover over the song for the full name and why that part was picked.
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
   the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. By default parts and set go to `Mashups/<name>/` in your
   Ableton samples folder. With **effects: Live devices** your EQ, delay and reverb come along as
-  Live's own devices: an EQ Eight and a Delay on the track, and a Reverb return (Hybrid Reverb playing the mixer's
-  own impulse response) with each track's amount as its send. They are set as each track first plays; a setting that
+  Live's own devices: an EQ Eight, a Delay and a Hybrid Reverb (playing the mixer's own impulse response)
+  on each track that uses them. They are set as each track first plays; a setting that
   changes from snapshot to snapshot is not carried, nor are harmonics, the duck and the blends. **effects: dry**, or
   FX switched off, leaves them out. [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo

@@ -2490,7 +2490,7 @@ def test_old_drums_parts_in_a_full_mixer(site, page):
       Storage.prototype.setItem=()=>{}})()""")   # (the page being left mustn't autosave over it: a render may still be finishing)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.order.length===13", timeout=60000)   # 8 tracks, 5 of them old Drums
-    assert page.locator("#mxadd").count() == 1                                       # (24 tracks at most now: room for more)
+    assert page.locator("#mxadd").count() == 1                                       # (36 tracks at most now: room for more)
 
 
 VDUCK_AUDIO = """async () => {

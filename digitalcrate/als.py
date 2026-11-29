@@ -203,9 +203,8 @@ def _transpose(clip, target, areas):
 # Device XML is the installed Live's own default preset (Core Library/Defaults/Audio Effects/<name>.adv), with the
 # values set; nothing from Ableton is stored here. Numbers below that come from Live's files: EQ Eight's filter types
 # (1 low cut 12 dB, 2 low shelf, 3 bell, 5 high shelf, 6 high cut 12 dB: as its factory presets use them), Delay's
-# synced times (the index into 1, 2, 3, 4, 5, 6, 8, 16 sixteenths), a send's value (a plain gain: 1 = 0 dB, the
-# template's lowest 0.000316 = -70 dB), Hybrid Reverb's routing (3: convolution only, as its convolution presets).
-SEND_MIN = 0.0003162277571
+# synced times (the index into 1, 2, 3, 4, 5, 6, 8, 16 sixteenths), Hybrid Reverb's routing (3: convolution only, as
+# its convolution presets) and its EQ's band types (0: a cut, 1: a shelf).
 SIXTEENTHS = {"1/16": 0, "1/8": 1, "3/16": 2, "1/4": 3}
 DEVICES = ("EQ Eight", "Delay", "Hybrid Reverb")
 
@@ -278,9 +277,13 @@ def mixer_delay(note, feedback, amount):
     return d
 
 
-def convolver(ir, dest):
-    """Hybrid Reverb playing only an impulse response file of ours (a WAV under dest), nothing added: no algorithm,
-    no pre-delay, no shaping of the response, its own EQ off, all wet."""
+def convolver(ir, dest, wet=1.0):
+    """Hybrid Reverb on a track, playing only an impulse response file of ours (a WAV under dest): no algorithm, no
+    pre-delay, no shaping of the response. Its own EQ, which filters the reverb and not the dry sound, stands in for
+    the mixer's filters round the convolver: a 180 Hz low cut and a 9 kHz high cut (band type 0 is the cut, as the
+    factory presets use it; slope 1 is taken to be 12 dB per octave).
+    wet: the reverb's level beside the dry sound; Dry/Wet is set as for the delay (delay_wet: a plain crossfade is
+    assumed), and the exporter makes up the dry in the clips' gain."""
     ir = Path(ir)
     info = sf.info(str(ir))
     d = device("Hybrid Reverb")
@@ -303,8 +306,12 @@ def convolver(ir, dest):
     _set(d, "Convolution_IrPostProcessingOn", "false")
     _par(d, "Routing", 3)
     _par(d, "PreDelay_Sync", False); _par(d, "PreDelay_Time", 0.0); _par(d, "PreDelay_FeedbackTime", 0.0)
-    _par(d, "Eq_On", False); _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
-    _par(d, "Send", 1.0); _par(d, "DryWet", 1.0)
+    _par(d, "Eq_On", True); _par(d, "Eq_PreAlgo", False)
+    _par(d, "Eq_LowBandType", 0); _par(d, "Eq_LowBandFrequency", 180.0); _par(d, "Eq_LowBandGain", 1.0); _par(d, "Eq_LowBandSlope", 1)
+    _par(d, "Eq_HighBandType", 0); _par(d, "Eq_HighBandFrequency", 9000.0); _par(d, "Eq_HighBandGain", 1.0); _par(d, "Eq_HighBandSlope", 1)
+    _par(d, "Eq_Peak1Gain", 1.0); _par(d, "Eq_Peak2Gain", 1.0)
+    _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
+    _par(d, "Send", 1.0); _par(d, "DryWet", delay_wet(wet))
     return d
 
 
@@ -345,14 +352,14 @@ def _slots(csl, n):
         csl.append(s)
 
 
-def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True, reverb=None):
+def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True):
     """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
     tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
     A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
     The effects (all optional): a track's eq: [low, mid, high] dB with eq_on (an EQ Eight, switched off when eq_on is
-    false), delay: {note, feedback, amount} (a Delay), send: the gain into the reverb. reverb: {ir: a WAV under dest,
-    level} makes the template's first return track "Reverb": an EQ Eight (180 Hz low cut, 9 kHz high cut) into a
-    Hybrid Reverb playing that impulse response, the return's fader at level.
+    false), delay: {note, feedback, amount} (a Delay), reverb: {ir: a WAV under dest, wet: its level beside the dry
+    sound} (a Hybrid Reverb playing that impulse response: convolver). In that order on the track. The returns and
+    every send stay as Live's template has them.
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -388,9 +395,9 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
         if tr.get("delay"):
             devs.append(mixer_delay(tr["delay"].get("note"), tr["delay"].get("feedback", 0.35), tr["delay"]["amount"]))
+        if tr.get("reverb"):
+            devs.append(convolver(tr["reverb"]["ir"], dest, tr["reverb"]["wet"]))
         nxt = _insert(t, devs, nxt)
-        if reverb and tr.get("send"):
-            _set(dc, "Mixer/Sends/TrackSendHolder/Send/Manual", f"{max(SEND_MIN, min(1.0, float(tr['send']))):.10g}")
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
 
         def ref(clip, c):
@@ -419,17 +426,6 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 v.append(ref(_clip(cid, c, color, tr.get("drums"), 0, c["beats"]), c))
                 cid += 1
         tr_el.insert(len(tr_el) - len(returns), t)
-    if reverb:
-        rt = tr_el.find("ReturnTrack")
-        if rt is None:
-            raise FileNotFoundError("Live's empty set has no return track for the reverb")
-        _set(rt, "Name/EffectiveName", "A-Reverb")
-        _set(rt, "Name/UserName", "Reverb")
-        chain = rt.find("DeviceChain/DeviceChain/Devices")
-        for d in list(chain):
-            chain.remove(d)
-        nxt = _insert(rt, [eq8([(1, 180, 0, 1.122), (6, 9000, 0, 1.122)]), convolver(reverb["ir"], dest)], nxt)
-        _set(rt, "DeviceChain/Mixer/Volume/Manual", f"{float(reverb.get('level', 1)):.6f}")
     if scenes is not None:
         sc = ls.find("Scenes")
         sproto = copy.deepcopy(sc[0])

@@ -2859,7 +2859,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
     Mute and solo carry over as _export_mutes says.
-    effects: the mixer's EQ, delay and reverb as Live's devices (als.write_mashup says how), set as each track has
+    effects: the mixer's EQ, delay and reverb as Live's devices on each track (als.write_mashup says how), set as each track has
     them in the first section it plays in; False, or a Live whose device presets can't be found, gives a dry set
     (the result's effects then says "none: why"). reverb: the mixer's {type, decay}. Harmonics, the duck and the
     blends are not written.
@@ -2955,7 +2955,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                                    mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
-            makeup = 1 + tr["delay"]["amount"] if tr.get("delay") else 1  # (Delay's Dry/Wet turns the dry down: als.delay_wet)
+            # (a device's Dry/Wet turns the dry down, als.delay_wet; one after the other, the two make-ups multiply)
+            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 + REVERB_WET * tr["send"] if tr.get("send") else 1)
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
             n_areas += len(ar)
@@ -2969,16 +2970,17 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             tr["label"] = f"{tr['label']} · {next(iter(tr['names']))}"[:80]
         out_tracks.append(tr)
     scenes = [nm for _, nm in locators] if layout != "arrangement" else None
-    rev = None
     if effects and any(t.get("send") for t in out_tracks):
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
         ir = reverb_ir(kind, (reverb or {}).get("decay"))
         f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
         sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
-        rev = dict(ir=f, level=REVERB_WET)
+        for t in out_tracks:
+            if t.get("send"):
+                t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
     als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
-                       arrangement=layout != "session", reverb=rev)
+                       arrangement=layout != "session")
     fx = fx_note or dict(eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
                          reverb=sum(1 for t in out_tracks if t.get("send")))
     if reveal:

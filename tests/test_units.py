@@ -860,8 +860,9 @@ def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatc
 def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch):
     """The mixer's EQ, delay and reverb in the Live set, from Live's own default presets: an EQ Eight with the three
     bands, a Delay at the note value and feedback with its Dry/Wet from the amount (and the dry made up in the clip's
-    gain), the reverb amount as the send to the first return, which holds a filter and a Hybrid Reverb playing our
-    impulse response. A track without an effect gets no device; effects=False is the dry set."""
+    gain), and a Hybrid Reverb on the track playing our impulse response, its own EQ as the mixer's filters round the
+    reverb and its Dry/Wet from the amount (the dry made up too; with a delay the two make-ups multiply). The returns
+    and sends stay as Live's template has them. A track without an effect gets no device; effects=False is dry."""
     import xml.etree.ElementTree as ET
     import soundfile as sf
     from digitalcrate import als
@@ -881,9 +882,9 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
     man = lambda d, k: d.find(k + "/Manual").get("Value")
-    assert [[d.tag for d in devs(tr[k])] for k in ("Drums", "Other", "Tops", "Bass")] == [[], ["Eq8", "Delay"], [], ["Eq8"]]
-    assert [d.get("Id") for d in devs(tr["Other"])] == ["0", "1"]
-    eq, dl = devs(tr["Other"])
+    assert [[d.tag for d in devs(tr[k])] for k in ("Drums", "Other", "Tops", "Bass")] == [["Hybrid"], ["Eq8", "Delay", "Hybrid"], [], ["Eq8"]]
+    assert [d.get("Id") for d in devs(tr["Other"])] == ["0", "1", "2"]
+    eq, dl, hy = devs(tr["Other"])
     band = lambda d, i: (man(d, f"Bands.{i}/ParameterA/IsOn"), man(d, f"Bands.{i}/ParameterA/Mode"),
                          float(man(d, f"Bands.{i}/ParameterA/Freq")), float(man(d, f"Bands.{i}/ParameterA/Gain")))
     assert [band(eq, i) for i in range(3)] == [("true", "2", 200, 3), ("true", "3", 1000, 0), ("true", "5", 5000, -4.5)]
@@ -895,25 +896,23 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 0.2) < 1e-6
     assert dl.find("DryWetMode").get("Value") == "0"
     clip = lambda t: next(t.iter("AudioClip"))
-    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25) < 1e-4   # the dry at its level again
+    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 * 1.36) < 1e-4   # the dry at its level again
     assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
-    send = lambda t, k=0: float(t.find("DeviceChain/Mixer/Sends")[k].find("Send/Manual").get("Value"))
-    assert [round(send(tr[k]), 4) for k in ("Drums", "Other", "Tops", "Bass")] == [0.1, 0.4, 0.0003, 0.0003]
-    assert all(round(send(t, 1), 4) == 0.0003 for t in tr.values())
+    assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 1.09) < 1e-4
+    assert abs(float(man(hy, "DryWet")) - 0.36 / 1.36) < 1e-6 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - 0.09 / 1.09) < 1e-6
+    tracks = lambda l: ET.tostring(l.find("Tracks"))
     rets = [t for t in ls.find("Tracks") if t.tag == "ReturnTrack"]
     for t in ls.find("Tracks"):
-        assert len(t.find("DeviceChain/Mixer/Sends")) == len(rets) == len(ls.find("SendsPre"))
-    assert rets[0].find("Name/UserName").get("Value") == "Reverb"
-    assert abs(float(rets[0].find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 0.9) < 1e-6
-    f, hy = devs(rets[0])
-    assert (f.tag, hy.tag) == ("Eq8", "Hybrid")
-    assert [band(f, i) for i in range(2)] == [("true", "1", 180, 0), ("true", "6", 9000, 0)]
-    assert (man(hy, "Routing"), float(man(hy, "DryWet")), man(hy, "Eq_On"), float(man(hy, "PreDelay_Time"))) == ("3", 1, "false", 0)
+        sends = t.find("DeviceChain/Mixer/Sends")
+        assert len(sends) == len(rets) == len(ls.find("SendsPre"))
+        assert all(round(float(h.find("Send/Manual").get("Value")), 6) == 0.000316 for h in sends)
+    assert (man(hy, "Routing"), man(hy, "Eq_On"), man(hy, "Eq_PreAlgo"), float(man(hy, "PreDelay_Time"))) == ("3", "true", "false", 0)
+    assert (man(hy, "Eq_LowBandType"), float(man(hy, "Eq_LowBandFrequency")), man(hy, "Eq_HighBandType"), float(man(hy, "Eq_HighBandFrequency"))) == ("0", 180, "0", 9000)
     assert hy.find("Convolution_IrPostProcessingOn").get("Value") == "false"
     ref = hy.find("ImpulseResponseHandler/SampleSlot/Value/SampleRef")
     from pathlib import Path as Path_
     ir = Path_(ref.find("FileRef/Path").get("Value"))
-    assert ir.exists() and ir.parent == dest / "Parts" and ref.find("FileRef/RelativePath").get("Value") == f"Parts/{ir.name}"
+    assert ir.exists() and ir.parent == dest / "Parts" and (dest / ref.find("FileRef/RelativePath").get("Value")) == ir
     assert ref.find("FileRef/RelativePathType").get("Value") == "1" and not len(hy.find("ImpulseResponseHandler/SampleSlotTrueStereo/Value"))
     y, sr = sf.read(str(ir), dtype="float32")
     assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
@@ -931,6 +930,13 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     B["slots"]["drums"].pop("rev"); B["slots"]["drums"].pop("eq")
     plain = _live_set(dest / stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, effects=False)["als"])
     assert ET.tostring(ld) == ET.tostring(plain)                             # nothing of the effects in a dry set
+    rt = lambda l: [ET.tostring(t) for t in l.find("Tracks") if t.tag == "ReturnTrack"]
+    assert rt(ls) == rt(plain)                                               # the returns as Live's template has them
+    there = tmp_path / "elsewhere" / "My set.als"                            # a place you chose: the response beside it
+    r2 = stems.export("Unit fx", 100, "C", [dict(A, slots=dict(A["slots"], drums=dict(A["slots"]["drums"], rev=0.5)))], reveal=False, to=str(there))
+    h2 = next(_live_set(there).iter("Hybrid")).find("ImpulseResponseHandler/SampleSlot/Value/SampleRef/FileRef")
+    assert r2["effects"]["reverb"] == 1 and (there.parent / h2.find("RelativePath").get("Value")).exists()
+    assert Path_(h2.find("Path").get("Value")).parent == there.parent / "My set Parts"
     assert not [d for t in ld.find("Tracks") if t.tag == "AudioTrack" for d in t.find("DeviceChain/DeviceChain/Devices")]
     none = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False)          # nothing in use: no devices, the return left alone
     ln = _live_set(dest / none["als"])
