@@ -692,11 +692,9 @@ def test_legacy_whole_song_loops_keep_their_original_source_span(tmp_path, monke
     assert np.max(np.abs(sf.read(full)[0])) > 0.1
 
 
-def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
-    """The mashup as a Live set, dry: a track per slot, the sections end to end with a locator each, every part a
-    looping clip of exactly its bars; a snapshot's own level is the clip's gain, and a muted slot has no clip."""
-    import gzip, sqlite3, xml.etree.ElementTree as ET
-    import soundfile as sf
+def _mash_env(tmp_path, monkeypatch):
+    """Two fake songs in a scratch library for the Mashup export tests -> (stems, part(stem, track, **kw), sections)"""
+    import sqlite3
     from digitalcrate import als, stems
     try:
         als.template()
@@ -719,7 +717,22 @@ def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
     B = dict(label="B", order=["drums", "other", "bass"], roles={},
              slots=dict(drums=part("drums", 1, db=-8), other=part("other", 2, mute=True), bass=part("bass", 1)))
     C = dict(label="C", order=["bass"], roles={}, slots=dict(bass=part("bass", 1, n=2, k=2, cond=1)))
-    r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False)
+    return stems, part, [A, B, C]
+
+
+def _live_set(path):
+    import gzip, xml.etree.ElementTree as ET
+    return ET.parse(gzip.open(path)).getroot().find("LiveSet")
+
+
+def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
+    """The mashup as a Live set, dry: a track per slot, the sections end to end with a locator each, every part a
+    looping clip of exactly its bars; a snapshot's own level is the clip's gain, and a muted slot has no clip."""
+    import gzip, xml.etree.ElementTree as ET
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False, layout="arrangement")
+    assert (r["layout"], r["scenes"]) == ("arrangement", 0)
     assert (r["tracks"], r["clips"], r["sections"]) == (4, 7, 3)
     dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
     ls = ET.parse(gzip.open(dest / r["als"])).getroot().find("LiveSet")
@@ -741,6 +754,113 @@ def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
     assert bass_files == {stems.render(1, "bass", 4, n, 100, k=k, cond=cond).read_bytes()
                           for n, k, cond in [(4, 1, 0), (4, 1, 1), (2, 2, 1)]}
     assert len(bass_files) == 3
+
+
+def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
+    """Session layout: a scene per snapshot named after it, as many clip slots on every track; a clip where the
+    track plays, looping over the part's own length; an empty slot with its stop button where it is muted or absent;
+    nothing in the Arrangement. "both" adds the arrangement as the "arrangement" layout writes it."""
+    import xml.etree.ElementTree as ET
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
+    r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False)
+    assert (r["layout"], r["scenes"], r["tracks"], r["clips"]) == ("session", 3, 4, 7)
+    ls = _live_set(dest / r["als"])
+    assert [s.find("Name").get("Value") for s in ls.find("Scenes")] == ["A", "B", "C"]
+    assert len({s.get("Id") for s in ls.find("Scenes")}) == 3
+    assert not list(ls.iter("Locator"))
+    tr = [t for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+    assert not [c for t in tr for c in t.iter("ArrangerAutomation") if list(c.iter("AudioClip"))]
+    for t in tr:
+        for seq in ("MainSequencer", "FreezeSequencer"):
+            csl = t.find(f"DeviceChain/{seq}/ClipSlotList")
+            assert [s.get("Id") for s in csl] == ["0", "1", "2"]
+            assert all(s.find("HasStop").get("Value") == "true" for s in csl)
+        assert not list(t.find("DeviceChain/FreezeSequencer").iter("AudioClip"))
+        assert t.find("DeviceChain/Mixer/Speaker/Manual").get("Value") == "true"
+    for t in ls.find("Tracks"):
+        if t.tag == "ReturnTrack":
+            assert not len(t.find("DeviceChain/FreezeSequencer/ClipSlotList"))
+    slot = lambda t, k: t.find(f"DeviceChain/MainSequencer/ClipSlotList")[k].find("ClipSlot/Value/AudioClip")
+    names = [t.find("Name/EffectiveName").get("Value").split(" ")[0] for t in tr]
+    assert names == ["Drums", "Other", "Tops", "Bass"]
+    played = [[slot(t, k) is not None for k in range(3)] for t in tr]
+    assert played == [[True, True, False], [True, False, False], [True, False, False], [True, True, True]]
+    d1 = slot(tr[0], 1)
+    v = lambda c, p: c.find(p).get("Value")
+    assert (d1.get("Time"), v(d1, "CurrentStart"), v(d1, "CurrentEnd"), v(d1, "Loop/LoopStart"), v(d1, "Loop/LoopEnd"),
+            v(d1, "Loop/LoopOn"), v(d1, "Loop/OutMarker"), v(d1, "IsWarped")) == ("0", "0", "16", "0", "16", "true", "16", "true")
+    assert abs(float(v(d1, "SampleVolume")) - 10 ** (-6 / 20)) < 1e-3       # the snapshot's own level: the clip's gain
+    assert v(slot(tr[3], 2), "Loop/LoopEnd") == "8"                          # C's bass is 2 bars: the clip loops 2 bars
+    clips = list(ls.iter("AudioClip"))
+    assert len(clips) == 7 and len({c.get("Id") for c in clips}) == 7
+    targets = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    assert len(targets) == len(set(targets)) and max(map(int, targets)) < int(ls.find("NextPointeeId").get("Value"))
+    ET.tostring(ls)
+
+    arr = _live_set(dest / stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False, layout="arrangement")["als"])
+    both = _live_set(dest / stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False, layout="both")["als"])
+    ev = lambda l: [[(c.get("Time"), ET.tostring(c.find("Loop"))) for c in t.iter("ArrangerAutomation") for c in c.iter("AudioClip")]
+                    for t in l.find("Tracks") if t.tag == "AudioTrack"]
+    assert ev(both) == ev(arr) and sum(map(len, ev(arr))) == 7
+    assert len(arr.find("Scenes")) == 8                                       # the arrangement layout leaves the template's scenes
+    assert [s.find("Name").get("Value") for s in both.find("Scenes")] == ["A", "B", "C"]
+    assert len(list(both.iter("AudioClip"))) == 14
+    with pytest.raises(ValueError):
+        stems.export("Unit mash", 100, "C", [A], reveal=False, layout="clips")
+
+
+def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch):
+    """Muted in every snapshot: the track keeps its clips and its mute button is off. Muted in some: an empty slot
+    with its stop button there. Soloed the same everywhere: the track's solo button; otherwise soloed away = muted."""
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    A["slots"]["tops"]["mute"] = True                                        # tops is only in A: muted throughout
+    dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
+    for layout in ("session", "arrangement"):
+        r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False, layout=layout)
+        tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in _live_set(dest / r["als"]).find("Tracks") if t.tag == "AudioTrack"}
+        spk = {k: t.find("DeviceChain/Mixer/Speaker/Manual").get("Value") for k, t in tr.items()}
+        assert spk == dict(Drums="true", Other="true", Tops="false", Bass="true")
+        assert len(list(tr["Tops"].iter("AudioClip"))) == 1                  # its clip is there, in a muted track
+        assert len(list(tr["Other"].iter("AudioClip"))) == 1                 # muted in B only: no clip in B
+        if layout == "session":
+            b = tr["Other"].find("DeviceChain/MainSequencer/ClipSlotList")[1]
+            assert not len(b.find("ClipSlot/Value")) and b.find("HasStop").get("Value") == "true"
+    # no snapshots, muted: the one section's slot keeps its clip, the track is muted
+    r = stems.export("Solo mash", 100, "C", [dict(A, label="Solo mash")], reveal=False)
+    tr = [t for t in _live_set(tmp_path / "ableton" / "Mashups" / "Solo mash" / r["als"]).find("Tracks") if t.tag == "AudioTrack"]
+    assert len(tr) == 4 and tr[2].find("DeviceChain/Mixer/Speaker/Manual").get("Value") == "false"
+
+    S = lambda **kw: dict(slots={k: dict(v, track=1) for k, v in kw.items()})
+    keep, solo, off = stems._export_mutes([S(a={"solo": True}, b={}), S(a={"solo": True}, b={"mute": True})])
+    assert (solo, off, keep) == ({"a"}, set(), {(0, "a"), (0, "b"), (1, "a")})   # same solo throughout: Live's solo
+    keep, solo, off = stems._export_mutes([S(a={"solo": True}, b={}), S(a={}, b={})])
+    assert (solo, off, keep) == (set(), set(), {(0, "a"), (1, "a"), (1, "b")})   # soloed away in one: muted there
+    keep, solo, off = stems._export_mutes([S(a={"mute": True}), S(a={"mute": True}, b={})])
+    assert (off, keep) == ({"a"}, {(0, "a"), (1, "a"), (1, "b")})
+
+
+def test_session_scenes_beyond_the_template(tmp_path):
+    """More scenes than the template's 8 (and clip slots to match on every track)."""
+    import soundfile as sf
+    from digitalcrate import als
+    try:
+        als.template()
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live installed (its empty set is the starting point)")
+    f = tmp_path / "Parts" / "a.wav"
+    f.parent.mkdir()
+    sf.write(str(f), np.zeros((int(2.4 * SR), 2), np.float32), SR)
+    clips = [dict(file=f, start=k * 4, end=k * 4 + 4, beats=4, scene=k, label="x") for k in range(0, 11, 2)]
+    out = als.write_mashup(tmp_path, "Many", [dict(label="T", clips=clips, solo=True)], 100, 44, scenes=[f"S{k}" for k in range(11)],
+                           arrangement=False)
+    ls = _live_set(out)
+    assert [s.find("Name").get("Value") for s in ls.find("Scenes")] == [f"S{k}" for k in range(11)]
+    t = next(t for t in ls.find("Tracks") if t.tag == "AudioTrack")
+    csl = t.find("DeviceChain/MainSequencer/ClipSlotList")
+    assert len(csl) == 11 and [k for k in range(11) if len(csl[k].find("ClipSlot/Value"))] == [0, 2, 4, 6, 8, 10]
+    assert len(t.find("DeviceChain/FreezeSequencer/ClipSlotList")) == 11
+    assert t.find("DeviceChain/Mixer/SoloSink").get("Value") == "true"           # the track's solo button
 
 
 def test_one_shot_export_uses_warp_length_and_fractional_pitch(tmp_path, monkeypatch):
@@ -1156,6 +1276,19 @@ def test_one_shot_export_plays_backwards_and_in_part(tmp_path, monkeypatch):
     q = n // 4
     assert a[q] < a[3 * q] and b[q] > b[3 * q]                         # the other way round
     assert abs(c[q] - a[q]) < 1e-3 and abs(c[3 * q]) < 1e-4 and abs(a[3 * q]) > 0.5   # the first half only
+
+
+def test_pitch_areas_are_kept_clean():
+    """A track's pitch areas: inside its loop, sorted, a later one winning where they overlap, equal neighbours merged,
+    0 dropped, at most an octave; as text and back."""
+    from digitalcrate import stems
+    assert stems.clean_pr([[40, 70, 3], [0, 16, 2], [8, 24, 5], [16, 20, 5], [30, 34, 0], [24, 28, -20]], 64) == [
+        [0, 8, 2], [8, 24, 5], [24, 28, -12], [40, 64, 3]]
+    assert stems.clean_pr([[0, 8, 2], [8, 16, 2]], 32) == [[0, 16, 2]] and stems.clean_pr(None, 16) == []
+    assert stems.clean_pr([[4, 2, 1], ["x", 3, 1]], 16) == []                     # (empty or unreadable: nothing)
+    pr = [[0, 16, 3], [32, 48, -2]]
+    assert stems.pr_key(pr) == "0-16+3,32-48-2" and stems.parse_pr(stems.pr_key(pr)) == pr
+    assert [stems._pr_at(pr, s) for s in (0, 15, 16, 32, 47, 48)] == [3, 3, 0, -2, -2, 0]
 
 
 def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):

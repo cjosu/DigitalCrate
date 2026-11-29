@@ -653,8 +653,8 @@ class Handler(SimpleHTTPRequestHandler):
                 subprocess.Popen(["open", "-R", str(f)])
                 return self._json({"ok": True})
             elif self.path == "/api/dragpad":  # the selected sample in the drag window (a real file, for Live)
-                from .dragpad import show
-                r = show(path, start=bool(req.get("open")))
+                from .dragpad import drag, show
+                r = drag(path) if req.get("drag") else show(path, start=bool(req.get("open")))
                 return self._json(r, 400 if "error" in r else 200)
             elif self.path.startswith("/api/stems/"):
                 from . import stems as SM
@@ -700,7 +700,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "export":
                     return self._json(SM.export(req.get("name") or "Mashup", float(req.get("bpm") or 100), req.get("key"),
-                                                req.get("sections") or [], req.get("bars") or 8, req.get("reveal", True)))
+                                                req.get("sections") or [], req.get("bars") or 8, req.get("reveal", True),
+                                                req.get("layout") or "session"))
                 if what == "best":
                     rec = {} if deal else None
                     parts = SM.top_fits(req["role"], state, req.get("slot"), req.get("n"), req.get("top") or 12, rec=rec,
@@ -725,6 +726,9 @@ class Handler(SimpleHTTPRequestHandler):
                     fits = SM.sample_fits(state)
                     self._notes()
                     return self._json(dict(fits=fits))
+                if what == "shifts":  # what an area of a one-shot or pad track can be moved to (no deal)
+                    return self._json(SM.pitch_options(state, req["slot"], int(req["a"]), int(req["b"]),
+                                                       int(req.get("span") or 5)))
                 if what == "alts":
                     return self._json(dict(alts=SM.alts(state, req["slot"])))
                 if what == "save":
@@ -959,6 +963,8 @@ def serve(port=8765, open_browser=True):
     if open_browser:
         webbrowser.open(url)
     try:
+        from .dragpad import warm
+        warm()  # (the drag helper, built ahead of the first drag)
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass

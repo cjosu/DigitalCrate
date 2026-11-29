@@ -24,6 +24,9 @@ pre{background:#0b0d10;border:1px solid var(--line);border-radius:6px;padding:8p
 .mode{text-align:left;padding:10px}.mode.on{border-color:var(--acc);background:#e0a45814}.mode small{display:block;color:var(--mute);margin-top:3px;line-height:1.35}
 .chips{display:flex;flex-wrap:wrap;gap:5px}.chip{font-size:12px;padding:2px 8px;border-radius:12px}.chip.off{text-decoration:line-through;color:var(--mute);border-style:dashed}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.hq{width:20px;height:20px;padding:0;border-radius:50%;font-size:12px;line-height:1;color:var(--mute);margin-left:-4px}.hq[aria-expanded=true]{border-color:var(--acc);color:var(--acc)}
+.help{border:1px solid var(--line);border-radius:8px;background:#0f1216;padding:12px 14px;margin:0 0 10px;font-size:13px}.help p{margin:6px 0}.help ul{margin:6px 0;padding-left:18px}.help li{margin:3px 0}
+.warnline{margin-top:6px;font-size:12px;color:var(--acc)}
 table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 6px 4px 0;vertical-align:middle}td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--mute)}
 .gb{height:8px;background:var(--line);border-radius:2px;min-width:60px;position:relative;overflow:hidden}.gb i{position:absolute;inset:0 auto 0 0;background:var(--acc2)}.gb i.p{background:var(--acc);opacity:.85}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}.stat b{display:block;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -45,8 +48,22 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 6px 4px 
     <div class="row"><label>Songs <input id="n" type="number" min="5" max="1000" value="200" style="width:80px"></label>
       <label class="sub"><input type="checkbox" id="words" checked> transcribe the words</label>
       <label class="sub"><input type="checkbox" id="build" checked> rebuild the library page when done</label>
-      <label class="sub" title="Mining cuts samples from a song. Mashup needs the whole song's stems (drums, bass, vocals, the rest), which this keeps as well: about 80 MB and a minute more a song. A song mining would leave whole (no drums to take out) is separated for Mashup too, about 2 minutes more. Songs without a steady 4/4 are left out."><input type="checkbox" id="mashup"> also prepare them for Mashup</label>
+      <label class="sub"><input type="checkbox" id="mashup"> also prepare them for Mashup</label><button class="hq" id="mashq" title="what does preparing for Mashup do?" aria-expanded="false">?</button>
       <button id="preview">Preview</button><button class="go" id="start" disabled>Start</button></div>
+    <div id="mashhelp" class="help" hidden>
+      <b>Preparing a song for Mashup</b>
+      <p>Mining cuts short samples out of a song. Mashup plays whole stretches of it, so it needs more: the song's four stems (drums, bass, vocals and the rest) kept at full length, and what the mixer has to know about them.</p>
+      <ul>
+        <li><b>Stems.</b> The song is separated once and the four stems are kept as FLAC. Mining separates most songs anyway, so those stems are reused; a song mining would leave whole (nothing to take out) is separated just for this.</li>
+        <li><b>Bars, tempo and key.</b> Its bar lines, so parts start on the one and loop in time; its tempo and key, so parts can be brought to the mashup's.</li>
+        <li><b>What plays where.</b> How active each stem is in every bar (loops start where something plays), the notes of every bar and a chord for each bar (the harmony fit), and the key of each stretch of a long piece.</li>
+        <li><b>How it sounds.</b> A sound fingerprint of each stem's busiest bars, which the recommendations learn your taste from.</li>
+        <li><b>Extras.</b> The drums' hats and cymbals as a Tops part, and the level of each stem. The song's tuning is measured afterwards, in the background.</li>
+      </ul>
+      <p><b>What it costs:</b> about a minute more a song, two for a song separated just for this, and about 80 MB of disk a song. A 200-song run takes roughly 3 to 7 hours longer and 16 GB more.</p>
+      <p><b>Left out:</b> songs without a steady 4/4 (nothing to line up), and reference-only artists. Hip-hop contributes its vocals only.</p>
+      <p>Songs mined without this can be prepared later: <b>stems for Mashup</b> under Library analysis.</p>
+    </div>
     <div id="plan" class="plan" hidden></div>
   </section>
   <section class="card"><h2>Library analysis</h2><div class="sub" style="margin-bottom:8px">Whole-library passes; each only does what isn't done yet, and runs in the background like a mining run.</div><div id="tasks"></div></section>
@@ -126,7 +143,10 @@ function planHTML(p){
   return `<div><b>${p.n} songs</b>${short} from <b>${p.artists} artists</b>${p.mode==='breadth'||p.new_artists?`, ${p.new_artists} never mined before`:''}.</div>
    <div class="sub" style="margin:4px 0">${p.genres.map(([g,n])=>`${esc(g)} ${n}`).join(' · ')}</div>
    <div class="sub">e.g. ${p.examples.slice(0,8).map(esc).join('; ')}</div>
-   <div class="sub" style="margin-top:6px">Roughly ${Math.max(1,Math.round(p.n*1.3/60))} h at about a minute and a half per song.</div>`}
+   <div class="sub" style="margin-top:6px">Roughly ${Math.max(1,Math.round(p.n*1.3/60))} h at about a minute and a half per song.</div>${mashNote(p.n)}`}
+// what "also prepare them for Mashup" adds to a run of n songs: a minute a song (two for a song mining would leave whole), 80 MB a song
+function mashNote(n){if(!$('mashup').checked||!n)return '';const lo=n/60,hi=2*n/60,h=x=>x<1?`${Math.max(1,Math.round(x*60))} min`:`${x<10?x.toFixed(1):Math.round(x)} h`,gb=n*0.08;
+  return `<div class="warnline" id="mashnote">Preparing them for Mashup adds about ${h(lo)} to ${h(hi)} and about ${gb<1?Math.round(gb*1000)+' MB':gb.toFixed(1)+' GB'} of disk.</div>`}
 
 async function preview(){
   $('plan').hidden=false;$('plan').innerHTML='<span class="sub">picking…</span>';PLAN=null;render();
@@ -141,6 +161,8 @@ document.addEventListener('click',async e=>{
     if(armed!==id){armed=id;render();setTimeout(()=>{if(armed===id){armed=null;render()}},4000);return}
     armed=null;s.disabled=true;s.textContent='stopping…';await fetch('api/activity/stop',{method:'POST',body:JSON.stringify({id})});setTimeout(load,800)}});
 $('preview').onclick=preview;$('n').onchange=preview;
+$('mashq').onclick=()=>{const h=$('mashhelp');h.hidden=!h.hidden;$('mashq').setAttribute('aria-expanded',String(!h.hidden))};
+$('mashup').addEventListener('change',()=>{if(PLAN)$('plan').innerHTML=planHTML(PLAN)});
 $('start').onclick=async()=>{$('start').disabled=true;
   const r=await (await fetch('api/activity/start',{method:'POST',body:JSON.stringify({mode,n:+$('n').value,skip:[...skip],build:$('build').checked,words:$('words').checked,mashup:$('mashup').checked})})).json();
   if(r.error){$('plan').innerHTML+=`<div class="err" style="margin-top:6px">${esc(r.error)}</div>`}else{PLAN=null;$('plan').hidden=true}

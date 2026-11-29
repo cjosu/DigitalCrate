@@ -1362,11 +1362,12 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 5  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 6  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
             # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
-            # count less, CLEAR_T)
+            # count less, CLEAR_T; 6: a one-shot's or pad's fit likewise by how much of the sample stands out as
+            # notes, SAMPLE_CLEAR_T)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -1590,6 +1591,9 @@ CHORD, SCALE, AVOID, OUT, LOOSE = 1.0, 0.25, 0.0, -1.0, -0.3  # what a note is w
 # (notes_fit, _sure); its chord name on such a bar is taken at its word unless CLEAR_CHORDS (that measured worse):
 # docs/plans/stems.md
 CLEAR_T, CLEAR_LOW, CLEAR_CHORDS = 0.4, 0.25, False
+# a one-shot's or pad's fit likewise, by how much of the sample stands out as notes (notes.clear): its profile sums to 1
+# whatever the floor, so a mostly noisy sample with a little on the right notes scored as a clear chord
+SAMPLE_CLEAR_T, SAMPLE_CLEAR_LOW = 0.4, 0.25
 FIT_MIX = 0.5  # a stem part's fit: how much of it is the notes its bars play (part_fit), the rest its chord names
 FIT_W = dict(old=4.0, new=2.5)  # the fit's weight in the dice's score (the new fit spreads wider than the old)
 
@@ -1598,6 +1602,58 @@ def _sample_slots(state, skip=None):
     """[(slot id, part)] of the one-shot and pad tracks that hold a sample."""
     return [(sid, p) for sid, p in (state.get("slots") or {}).items()
             if p and p.get("sample") and not str(p["sample"]).startswith("stem:") and sid != skip]
+
+
+# ---------------------------------------------------------------- pitch areas
+# A one-shot, vocal one-shot or pad track can have areas of its cycle played at another pitch: "pr", a list of
+# [a, b, semis] with a, b in 16th steps of one pass of the track's loop (16 * n) and semis added on top of the shift it
+# plays at anyway (the key, your semitones and cents). pitch_options lists the chords of the key an area can go to.
+
+PR_MAX = 12  # semitones an area can move, either way
+
+
+def clean_pr(pr, L):
+    """Areas as they play: [[a, b, semis], ...] inside 0..L, sorted, not overlapping (a later area wins where it
+    overlaps an earlier one), equal neighbours merged, 0 dropped; [] for none."""
+    L = max(0, int(L))
+    at = [0] * L
+    for x in pr or ():
+        try:
+            a, b, sm = int(x[0]), int(x[1]), int(round(float(x[2])))
+        except (TypeError, ValueError, IndexError):
+            continue
+        sm = max(-PR_MAX, min(PR_MAX, sm))
+        for i in range(max(0, a), min(L, b)):
+            at[i] = sm
+    out = []
+    for i, sm in enumerate(at):
+        if out and out[-1][1] == i and out[-1][2] == sm:
+            out[-1][1] = i + 1
+        elif sm:
+            out.append([i, i + 1, sm])
+    return out
+
+
+def pr_key(pr):
+    """'0-16+3,32-48-2': the areas as text (parse_pr reads it back)."""
+    return ",".join(f"{a}-{b}{sm:+d}" for a, b, sm in pr or ())
+
+
+def parse_pr(text):
+    out = []
+    for t in str(text or "").split(","):
+        m = re.fullmatch(r"(\d+)-(\d+)([+-]\d+)", t.strip())
+        if m:
+            out.append([int(m[1]), int(m[2]), int(m[3])])
+    return out
+
+
+def _pr_at(pr, step):
+    """The semitones the area holding this 16th step adds (0 outside every area)."""
+    for a, b, sm in pr or ():
+        if a <= step < b:
+            return int(sm)
+    return 0
 
 
 def _slot_shift(p, target, con):
@@ -1734,20 +1790,21 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         pn, ev = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
         P = Q * pn * ev
         tones = [set() for _ in range(P)]
-        rate = 2 ** ((int(p.get("off") or 0) + float(p.get("ct") or 0) / 100) / 12)  # (played faster when raised)
         tr = p.get("trim") or [0, 1]
         a, b = (float(tr[0]), float(tr[1])) if tr[1] - tr[0] > 0.005 else (0.0, 1.0)  # (the piece you trimmed it to)
-        dur = max(1, int(round(Q * (b - a) * ln / rate)))
         steps = sorted(int(s) for s in (p.get("steps") or []) if int(s) < 16 * pn)
+        pr = clean_pr(p.get("pr"), 16 * pn)
         for s in steps:
-            end = dur
+            r = _pr_at(pr, s)  # (a hit plays at the pitch of the area it starts in, tape-style)
+            rate = 2 ** ((int(p.get("off") or 0) + float(p.get("ct") or 0) / 100 + r) / 12)  # (played faster when raised)
+            end = dur = max(1, int(round(Q * (b - a) * ln / rate)))
             if p.get("hold"):  # held: cut at the next hit
                 nxt = [x for x in steps if x > s]
                 end = min(dur, (((nxt[0] if nxt else steps[0] + 16 * pn * ev) - s) * Q) // 16 or 1)
             for d in range(end):
                 bar = at(a * ln + (d + 0.5) / Q * rate)
                 if bar is not None and bar < len(M):
-                    tones[(s * Q // 16 + d) % P] |= {(int(i) + sh) % 12 for i in np.where(M[bar])[0]}
+                    tones[(s * Q // 16 + d) % P] |= {(int(i) + sh + r) % 12 for i in np.where(M[bar])[0]}
         lines.append((P, tones))
     got = NT.notes(con)
     for sid, p in _sample_slots(state, skip):
@@ -1761,7 +1818,19 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         if not steps:  # (no hits: it plays nothing)
             continue
         hit = set(range(pn * ev)) if p.get("hold") else {st // 16 for st in steps}
-        lines.append((Q * pn * ev, [loud if q // Q in hit else set() for q in range(Q * pn * ev)]))
+        pr = clean_pr(p.get("pr"), 16 * pn)
+        if not pr:
+            lines.append((Q * pn * ev, [loud if q // Q in hit else set() for q in range(Q * pn * ev)]))
+            continue
+        moved = lambda r: {(i + r) % 12 for i in loud}
+        if p.get("hold"):  # (held through: each quarter at the area it sounds in, as playback re-pitches it there)
+            T = [moved(_pr_at(pr, (q * 4 + 2) % (16 * pn))) for q in range(Q * pn * ev)]
+        else:  # (a bar with hits: each hit at the area it starts in)
+            per = {}
+            for st in steps:
+                per.setdefault(st // 16, set()).update(moved(_pr_at(pr, st)))
+            T = [per.get(q // Q, set()) for q in range(Q * pn * ev)]
+        lines.append((Q * pn * ev, T))
     n, every = max(1, int(n)), max(1, int(every or 1))
     Lq = Q * n * every
     for P, _ in lines:
@@ -1841,12 +1910,14 @@ def _fit_samples(con, state, n, rows, ch, semis, slot=None, ct=None):
     W, ctx = cycle_target(state, n, skip=slot, con=con)
     P = np.maximum(ch - np.median(ch, axis=1, keepdims=True), 0)  # not measured yet: the chroma with its floor off
     P = P / (P.sum(1, keepdims=True) + 1e-9)
+    clear = np.maximum(ch - np.median(ch, axis=1, keepdims=True), 0).sum(1) / (np.abs(ch).sum(1) + 1e-9)  # (as clear_chroma)
     unknown = 0
     for i, r in enumerate(rows):
         g = got.get(r["path"])
         if g is None:
             unknown += 1
             continue
+        clear[i] = g[3]
         if ct is not None:
             cts[i] = int(round(float(ct[i] or 0)))
         elif g[2] >= NT.STEADY:
@@ -1861,7 +1932,9 @@ def _fit_samples(con, state, n, rows, ch, semis, slot=None, ct=None):
     for sft in np.unique(semis):
         m = semis == sft
         F[m] = np.roll(P[m], int(sft), axis=1) @ W.T
-    return np.clip(F, 0.0, 1.0), cts, mode
+    c = np.minimum(1.0, clear / SAMPLE_CLEAR_T)[:, None]  # (little standing out as notes: taken toward SAMPLE_CLEAR_LOW)
+    c[[r.get("category") == "Percussion" for r in rows]] = 1.0  # (drum hits as they were: the dice leaves them out)
+    return c * np.clip(F, 0.0, 1.0) + (1 - c) * SAMPLE_CLEAR_LOW, cts, mode
 
 
 def _with_song(con, O, sample, song):
@@ -2067,17 +2140,202 @@ def sample_fits(state):
     after a key change, a mute or a new part elsewhere. Read only: nothing is dealt or logged. -> {slot id: dict}"""
     con, target, out = _db(), target_key(state), {}
     for sid, p in _sample_slots(state):
-        r = con.execute("SELECT path, chroma FROM samples WHERE path=?", (p["sample"],)).fetchone()
+        r = con.execute("SELECT path, chroma, category FROM samples WHERE path=?", (p["sample"],)).fetchone()
         if r is None:
             continue
         ch = np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float).reshape(1, 12)
         ch /= np.linalg.norm(ch) + 1e-9
         off = int(p.get("off") or 0)
         sh = _slot_shift(p, target, con)  # (with its offset: the notes where they sound)
-        F, _, _ = _fit_samples(con, state, max(1, int(p.get("n") or 1)), [dict(r)], ch, np.array([sh]), sid,
-                               ct=[p.get("ct") or 0])
-        out[sid] = dict(n=max(1, int(p.get("n") or 1)), fit=[round(float(v), 3) for v in F[0]], semis=sh - off)
+        n = max(1, int(p.get("n") or 1))
+        pr = clean_pr(p.get("pr"), 16 * n)
+        rs = sorted({0} | {x[2] for x in pr})  # (an area at another pitch: fitted there)
+        F, _, _ = _fit_samples(con, state, n, [dict(r)] * len(rs), np.repeat(ch, len(rs), 0),
+                               np.array([sh + x for x in rs]), sid, ct=[p.get("ct") or 0] * len(rs))
+        fit = []
+        for j in range(n):  # (a bar: at the pitch most of it plays at)
+            cover = [sum(_pr_at(pr, j * 16 + t) == x for t in range(16)) for x in rs]
+            fit.append(round(float(F[int(np.argmax(cover)), j]), 3))
+        out[sid] = dict(n=n, fit=fit, semis=sh - off)
+        if pr:
+            got = _sample_chord(con, p, target)
+            out[sid]["pr"] = [dict(a=a, b=b, semis=x, **_area_label(got, x, target)) for a, b, x in pr]
     return out
+
+
+# ---------------------------------------------------------------- pitch areas: what an area can be moved to
+
+_TRIADS = [(r, mi) for r in range(12) for mi in (False, True)]
+
+
+def _sample_chord(con, p, target):
+    """What a one-shot or pad track's sample sounds as, where it plays now (the key, your semitones and cents, before
+    any area): (root, minor, "chord") or (root, None, "note") when fewer than three notes stand out, or None.
+    The chords filed with the sample (pads: the longest inside the piece you trimmed it to), else the best of the 24
+    triads against its measured notes (its 12-note chroma until it is measured). A stem part turned into a one-shot:
+    the chord its bars hold most, at the shift it was turned at."""
+    from . import notes as NT
+    from .songkeys import parse
+    sample = str(p.get("sample") or "")
+    if sample.startswith("stem:"):
+        got = _shot_part(sample)
+        lib = library()
+        if not got or got[0] not in lib or got[1]["stem"] not in PITCHED:
+            return None
+        m, part, semis = lib[got[0]], got[1], got[2]
+        names = (m.get("chords") or [])[part["bar0"]:part["bar0"] + max(1, src_bars(part["n"], part["k"]))]
+        counts = {}
+        for c in map(parse, names):
+            if c:
+                counts[c] = counts.get(c, 0) + 1
+        if not counts:
+            return None
+        (root, minor), _ = max(counts.items(), key=lambda kv: kv[1])
+        sh = int(round(semis)) + int(p.get("off") or 0) + int(round(float(p.get("ct") or 0) / 100))
+        return (root + sh) % 12, minor, "chord"
+    cols = {c[1] for c in con.execute("PRAGMA table_info(samples)")}  # (chords: added by the pads pass)
+    r = con.execute(f"SELECT chroma, {'chords' if 'chords' in cols else 'NULL'} chords, dur FROM samples WHERE path=?",
+                    (sample,)).fetchone()
+    if r is None:
+        return None
+    got = NT.notes(con).get(sample)
+    sh = _slot_shift(p, target, con) + (NT.crossed(got[1], got[2], p.get("ct")) if got else 0)
+    try:
+        chords = json.loads(r["chords"]) if r["chords"] else []
+    except (TypeError, ValueError):
+        chords = []
+    if chords:
+        dur, tr = float(r["dur"] or 0), p.get("trim") or [0, 1]
+        lo, hi = (float(tr[0]) * dur, float(tr[1]) * dur) if dur and tr[1] - tr[0] > 0.005 else (0.0, 1e9)
+        best, top = None, 0.0
+        for a, b, name in chords:
+            c, ov = parse(name), min(float(b), hi) - max(float(a), lo)
+            if c and ov > top:
+                best, top = c, ov
+        if best:
+            return (best[0] + sh) % 12, best[1], "chord"
+    if got:
+        prof = got[0]
+    else:
+        ch = np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float)
+        prof = np.maximum(ch - np.median(ch), 0)
+        prof = prof / prof.sum() if prof.sum() > 0 else prof
+    if not np.any(prof):
+        return None
+    if np.sum(prof >= max(0.12, 0.35 * prof.max())) < 3:
+        return (int(np.argmax(prof)) + sh) % 12, None, "note"
+    score = lambda t: sum(prof[(t[0] + iv) % 12] for iv in ((0, 3, 7) if t[1] else (0, 4, 7)))
+    root, minor = max(_TRIADS, key=score)
+    return (root + sh) % 12, minor, "chord"
+
+
+def _spelled(pc, target):
+    from .harmony import NAMES, _spell
+    return _spell(pc % 12, target[0], target[1]) if target else NAMES[pc % 12]
+
+
+def _degree(pc, minor, target):
+    """The chord's place in the key: III for A flat major in F minor, ii for D minor in C; a note outside the key's
+    scale gets a sharp or flat sign (#iv, bII). None without a key. minor None: a note (a number: 3, b2)."""
+    if not target:
+        return None
+    sc, iv = _SCALE[target[1]], (pc - target[0]) % 12
+    roman = ["I", "II", "III", "IV", "V", "VI", "VII"]
+    flat = "b" in _spelled(pc, target)[1:]  # (the sign follows the note's name: Db is b2 in C, E is #III in C minor)
+    if iv in sc:
+        d, pre = sc.index(iv), ""
+    elif (iv - 1) % 12 in sc and (not flat or (iv + 1) % 12 not in sc):
+        d, pre = sc.index((iv - 1) % 12), "#"
+    else:
+        d, pre = sc.index((iv + 1) % 12), "b"
+    if minor is None:
+        return pre + str(d + 1)
+    return pre + (roman[d].lower() if minor else roman[d])
+
+
+def _chord_label(root, minor, target):
+    """-> (name, degree): "Ab", "III" (ASCII: the page shows the flat sign where it can)."""
+    name = _spelled(root, target) + ("m" if minor else "")
+    return name, _degree(root, minor, target)
+
+
+def _area_label(got, semis, target):
+    if not got:
+        return dict(chord=None, deg=None)
+    name, deg = _chord_label(got[0] + semis, got[1], target)
+    return dict(chord=name, deg=deg)
+
+
+def pitch_options(state, slot, a, b, span=5):
+    """What the area [a, b) (16th steps of one pass) of a one-shot, vocal one-shot or pad track can be moved to: the
+    chords of the key of the same kind as the one it plays (a minor chord: the key's minor chords; a single note: the
+    key's notes), within `span` semitones either way, each with how well it would fit the other tracks over the bars
+    the area sounds in (every bar it covers when held, else the bars with hits inside it), best first; and the area
+    as it is. -> {chord, kind, key, now, options: [{semis, chord, deg, fit}], range}. Read only."""
+    con, target = _db(), target_key(state)
+    p = (state.get("slots") or {}).get(slot) or {}
+    n = max(1, int(p.get("n") or 1))
+    L = 16 * n
+    a, b = max(0, min(int(a), L - 1)), max(1, min(int(b), L))
+    if b <= a:
+        a, b = b - 1, a + 1
+    pr = clean_pr(p.get("pr"), L)
+    cover = {}
+    for t in range(a, b):
+        x = _pr_at(pr, t)
+        cover[x] = cover.get(x, 0) + 1
+    now = max(cover.items(), key=lambda kv: kv[1])[0]
+    got = _sample_chord(con, p, target) if p.get("sample") else None
+    if got is None:
+        cand = list(range(-span, span + 1))
+    elif not target:
+        cand = list(range(-span, span + 1))
+    else:
+        if got[2] == "note":
+            roots = [(target[0] + iv) % 12 for iv in _SCALE[target[1]]]
+        else:
+            want = _SCALE[target[1]]
+            roots = [(target[0] + iv) % 12 for i, iv in enumerate(want)
+                     if ((want[(i + 2) % 7] - iv) % 12 == 3) == bool(got[1]) and (want[(i + 4) % 7] - iv) % 12 == 7]
+        cand = sorted({((r - got[0] + 6) % 12) - 6 for r in roots} | {0})
+        cand = [d for d in cand if abs(d) <= span or d == 0]
+    steps = [int(x) for x in (p.get("steps") if p.get("steps") is not None else [0]) if int(x) < L]
+    if p.get("hold"):
+        bars = sorted(range(a // 16, (b - 1) // 16 + 1))
+    else:
+        bars = sorted({x // 16 for x in steps if a <= x < b}) or sorted(range(a // 16, (b - 1) // 16 + 1))
+    fits = _area_fits(con, state, slot, p, n, cand, bars, target)
+    opts = []
+    for d, f in zip(cand, fits):
+        lab = _area_label(got, d, target)
+        opts.append(dict(semis=int(d), fit=None if f is None else round(float(f), 3), **lab))
+    opts.sort(key=lambda o: (-(o["fit"] if o["fit"] is not None else 0.5), abs(o["semis"])))
+    here = _area_label(got, now, target)
+    return dict(chord=here["chord"], deg=here["deg"], kind=got[2] if got else None,
+                key=(_spelled(target[0], target) + ("m" if target[1] == "minor" else "")) if target else None,
+                now=int(now), a=a, b=b, bars=[j + 1 for j in bars], options=opts, range=PR_MAX)
+
+
+def _area_fits(con, state, slot, p, n, cand, bars, target):
+    """The fit over these bars of the track's sample moved by each of cand semitones (as sample_fits fits it)."""
+    sample = str(p.get("sample") or "")
+    if sample.startswith("stem:"):
+        got = _sample_chord(con, p, target)
+        W, _ = cycle_target(state, n, skip=slot, con=con)
+        if got is None or W is None:
+            return [None if got is None else 0.5] * len(cand)
+        tones = (0, 3, 7) if got[1] else (0, 4, 7)
+        return [float(np.mean([np.clip(sum(W[j, (got[0] + d + iv) % 12] for iv in tones) / 3, 0, 1) for j in bars]))
+                for d in cand]
+    r = con.execute("SELECT path, chroma, category FROM samples WHERE path=?", (sample,)).fetchone()
+    if r is None:
+        return [None] * len(cand)
+    ch = np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float).reshape(1, 12)
+    ch /= np.linalg.norm(ch) + 1e-9
+    sh = _slot_shift(p, target, con)
+    F, _, _ = _fit_samples(con, state, n, [dict(r)] * len(cand), np.repeat(ch, len(cand), 0),
+                           np.array([sh + d for d in cand]), slot, ct=[p.get("ct") or 0] * len(cand))
+    return [float(F[i, bars].mean()) for i in range(len(cand))]
 
 
 def _pad_part(rows, k, n, semis, F, z, holds, cts=None):
@@ -2290,14 +2548,43 @@ def oneshot_loop(p, bpm, key, out):
     return beats
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True):
-    """The mashup as a Live set, dry: a track per slot; the sections (the snapshots in order, or just the mixer as it
-    is) laid end to end with a locator each; every part a looping clip of exactly its bars at the tempo. Parts and
-    the set go to <Ableton samples>/Mashups/<name>/.
+def _export_mutes(sections):
+    """What the export does with mute and solo. A slot muted (or soloed away) in every section it is in: its clips
+    are all written and the track's mute button (activator) is off. Muted in only some: no clip in those sections
+    (in Session, an empty slot with its stop button). Solo: when the same slots are soloed in every section it
+    becomes the tracks' solo button; otherwise a slot soloed away in a section counts as muted there.
+    -> ({(section index, slot id) to write}, {slot ids soloed in Live}, {slot ids muted throughout})"""
+    sets = [{sid for sid, p in (sec.get("slots") or {}).items() if p and p.get("solo")} for sec in sections]
+    solo = sets[0] if sets and sets[0] and all(x == sets[0] for x in sets) else set()
+    off, present = {}, {}
+    for si, sec in enumerate(sections):
+        for sid, p in (sec.get("slots") or {}).items():
+            if not p:
+                continue
+            o = bool(p.get("mute")) or (not solo and bool(sets[si]) and sid not in sets[si])
+            off[si, sid] = o
+            present.setdefault(sid, []).append(o)
+    off_all = {sid for sid, v in present.items() if all(v)}
+    keep = {(si, sid) for (si, sid), o in off.items() if not o or sid in off_all}
+    return keep, solo, off_all
+
+
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session"):
+    """The mashup as a Live set, dry: a track per slot; every part a looping clip of exactly its bars at the tempo.
+    Parts and the set go to <Ableton samples>/Mashups/<name>/.
+
+    Mute and solo carry over as _export_mutes says.
+
+    layout: "session" puts each section (a snapshot, or just the mixer as it is) in a scene of its own, its parts in
+    their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
+    slot there with its stop button, so launching the scene silences it, as recalling the snapshot does.
+    "arrangement" lays the sections end to end in the Arrangement, `bars` each, with a locator each. "both" does both.
 
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     import shutil
-    from .als import write_arrangement
+    from .als import write_mashup
+    if layout not in ("session", "arrangement", "both"):
+        raise ValueError(f"unknown layout {layout!r}: session, arrangement or both")
     from .export import _safe
     lib = library()
     dest = C.ABLETON_SAMPLES / "Mashups" / _safe(name)
@@ -2305,6 +2592,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
     bars = max(1, int(bars))
     tracks, order = {}, []
     locators, n_clips = [], 0
+    keep, solo, off_all = _export_mutes(sections)
     for si, sec in enumerate(sections):
         start = si * bars * 4
         locators.append((start, sec.get("label") or "ABCDEFGH"[si % 8]))
@@ -2313,7 +2601,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
         inf = info(state)["slots"]
         for sid in sec.get("order") or list(slots):
             p = slots.get(sid)
-            if not p or p.get("mute"):
+            if not p or (si, sid) not in keep:
                 continue
             role = (sec.get("roles") or {}).get(sid) or p.get("stem") or sid
             if role in ("oneshot", "vox", "pad"):
@@ -2347,11 +2635,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
             if sid not in tracks:
                 order.append(sid)
                 tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
-                                   volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set())
+                                   volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
+                                   mute=sid in off_all, solo=sid in solo)
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=10 ** ((db - tr["db"]) / 20),
-                                    label=label))
+                                    label=label, scene=si))
             n_clips += 1
     if not n_clips:
         raise ValueError("nothing to export: the mashup has no parts playing")
@@ -2361,11 +2650,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True):
         if len(tr["names"]) == 1:  # one song throughout: name the track after it
             tr["label"] = f"{tr['label']} · {next(iter(tr['names']))}"[:80]
         out_tracks.append(tr)
-    als = write_arrangement(dest, _safe(name), out_tracks, float(bpm), len(sections) * bars * 4, locators)
+    scenes = [nm for _, nm in locators] if layout != "arrangement" else None
+    als = write_mashup(dest, _safe(name), out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
+                       arrangement=layout != "session")
     if reveal:
         import subprocess
         subprocess.run(["open", "-R", str(als)])
-    return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars)
+    return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
+                layout=layout, scenes=len(scenes or ()))
 
 
 # ---------------------------------------------------------------- saved combinations

@@ -93,6 +93,20 @@ earlier fit (the cosine of two 12-note chromas) matched vague samples to any har
 stays selectable (`fit: old` in `_data/reco/settings.json`). The logged deals can't tell the two apart yet (14 kept
 one-shots of 144 dealt): this one is judged by ear. On 40 steady samples the tuning agreed with a pitch tracker within
 15 cents for 85%.
+A sample's shares are made after its floor is taken off, so a sample that is mostly noise, with a little more on the
+right notes, scored like a clear chord, as a stem part's bars did. Each sample now also has a clarity, the share of
+its energy above its median (from its 36-position measure; the 12-note chroma until it is measured), and its fit is
+taken toward 0.25 below a clarity of 0.4: fit x c + 0.25 x (1 - c), c = clarity / 0.4 at most 1 (percussion as it
+was). The library's measured samples run 0.19 / 0.44 / 0.82 (10th / 50th / 90th percentile), the same range as a bar's.
+Saved one-shot and pad samples against every other sample of their pool, fitted to the rest of their saved mix (33
+distinct, 27 one-shots, 5 pads, 1 vocal): the saved sample ranked above a random candidate 72.5% of the time [61, 82]
+before, 74.0% [64, 83] after (+1.6 points [-1.9, +4.5]); thresholds 0.2-0.5 all measured +0.6 to +1.6, 0.6 +0.3;
+taken toward 0 instead of 0.25 measured a little worse (-0.2), toward 0.5 a little better (+2.9 [-0.6, +7.0]), all
+within the noise of 33 samples, so 0.25 is kept to match the stem parts. Unlike the logged deals, the saved mixes do
+separate the fits. In a saved mix (4 stem parts, 10 one-shots, a pad) the best fits for an empty 1-bar one-shot
+track had seven samples of clarity under 0.4 in its top 12, all at 0.96-1.00 (the first two at 0.07 and 0.13); after,
+the five under 0.3 rank 516th to 3347th, the two at 0.37 43rd and 49th, and the new top 12 run 0.95-0.98 at clarity 0.40-0.97. For an empty 4-bar pad track two left the top 12 (clarity 0.34
+and 0.37, to 144th and 486th); the new top 12 run 0.98-0.995 at clarity 0.40-0.82.
 
 **How a stem part's fit is scored** (`stems.part_fit`, `stemfit: new | chords | old`). Half from its chords, half
 from the notes its bars play. The chords: each bar's chord (its three strongest notes where no chord is known) against
@@ -135,7 +149,7 @@ chord half too: this one ranked the saved part above a random candidate 85.5% of
 [+0.1, +3.3]; every threshold measured a little better, from +1.1 to +1.7. Discounting the chord half as well
 measured worse at every threshold from 0.3 up (84.6% here), so the chord name is taken at its word. In the dice (28
 parts, against the chords alone) the saved song's rank by fit went from the 73rd to the 83rd percentile (+10 [+3,
-+17]), by whole score from the 79th to the 82nd (+3.4 [+1.4, +5.5]). On the night-ambient list the two parts heard
++17]), by whole score from the 79th to the 82nd (+3.4 [+1.4, +5.5]). On one saved mix's list the two parts heard
 as off fell from 2nd and 12th to 60th and 34th, and the two other chaotic ones in the top 12 dropped out of it; the
 new top 12's bars have clarity 0.37-0.69.
 

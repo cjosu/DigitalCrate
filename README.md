@@ -59,7 +59,7 @@ models.
 - **Goes well with** lists samples that fit by key, tempo and sound; **⧉** plays a pair together.
 - **🎛 Mashup** (prototype) builds a track from stems of different songs; see [Mashup](#mashup).
 - **💡 why this?** explains any recommendation; **🕘 recent actions** undoes anything.
-- Arrow keys preview as you move; drag any row to Finder; **⇱ to Live** opens a small window to drag it into Live from.
+- Arrow keys preview as you move; drag any row into Live or Finder.
 
 ### Sketchpad
 
@@ -83,7 +83,7 @@ models.
 ### Mashup
 
 **🎛 Mashup** (a prototype) builds a track out of stems from different songs. Each track plays one part (drums, tops,
-bass, vocals or other) from a song of yours, all on one tempo and key, up to 20 tracks. The **🎲** deals a part that
+bass, vocals or other) from a song of yours, all on one tempo and key, up to 24 tracks. The **🎲** deals a part that
 fits what's playing, and learns from what you keep and throw out. Mine songs for it with `digitalcrate stems`, or tick
 **also prepare them for Mashup** when mining.
 

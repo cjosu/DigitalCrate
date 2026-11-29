@@ -2,7 +2,8 @@
 // a download promise, which Live refuses). Started by the server (dragpad.py), which writes the path of the selected
 // sample to stdin, one a line. Closing the window, or the server going away, ends it.
 //
-//   dragpad <file>            show the window with this file
+//   dragpad <file>            show the window with this file ("-" : no window yet, wait for stdin)
+//   stdin: "<path>" puts a file in the window; "DRAG\t<path>" starts a drag of it at the pointer (button held)
 //   dragpad --check <file>    print the pasteboard types a drag of this file would carry, and exit (for the tests)
 import AppKit
 
@@ -44,6 +45,43 @@ final class Pad: NSView, NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
+// A drag started for the page: the page can't hand Live a file, so when a row is pulled it asks for the drag to start
+// here instead ("DRAG <path>" on stdin), under the pointer, while the button is still down. A tiny clear window at the
+// pointer is the drag's source; it goes away when the drag ends.
+final class Carrier: NSView, NSDraggingSource {
+    static var win: NSWindow?
+    static var view: Carrier?
+
+    static func start(_ url: URL) {
+        guard NSEvent.pressedMouseButtons & 1 == 1, FileManager.default.fileExists(atPath: url.path) else { return }
+        let at = NSEvent.mouseLocation
+        if win == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 48), styleMask: [.borderless], backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.hasShadow = false
+            w.level = .popUpMenu
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            let v = Carrier(frame: NSRect(x: 0, y: 0, width: 48, height: 48))
+            w.contentView = v
+            win = w
+            view = v
+        }
+        guard let w = win, let v = view else { return }
+        w.setFrameOrigin(NSPoint(x: at.x - 24, y: at.y - 24))
+        w.orderFrontRegardless()
+        guard let ev = NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: 24, y: 24), modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { w.orderOut(nil); return }
+        let d = NSDraggingItem(pasteboardWriter: item(url))
+        d.setDraggingFrame(NSRect(x: 4, y: 4, width: 40, height: 40), contents: NSWorkspace.shared.icon(forFile: url.path))
+        v.beginDraggingSession(with: [d], event: ev, source: v)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { Carrier.win?.orderOut(nil) }
+}
+
 final class Closer: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
 }
@@ -70,7 +108,8 @@ win.hidesOnDeactivate = false
 win.isFloatingPanel = true
 win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 let pad = Pad(frame: win.contentLayoutRect)
-pad.url = args.count >= 2 ? URL(fileURLWithPath: args[1]) : nil
+let waiting = args.count < 2 || args[1] == "-"  // started for a drag: the window stays away until a file is put in it
+pad.url = waiting ? nil : URL(fileURLWithPath: args[1])
 win.contentView = pad
 let closer = Closer()
 win.delegate = closer
@@ -79,12 +118,17 @@ if !win.setFrameUsingName("dragpad") {
     win.setFrameOrigin(NSPoint(x: s.maxX - 320, y: s.minY + 40))
 }
 win.setFrameAutosaveName("dragpad")
-win.orderFrontRegardless()
+if !waiting { win.orderFrontRegardless() }
 
 Thread.detachNewThread {
     while let line = readLine() {
         let p = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if p.isEmpty { continue }
+        if p.hasPrefix("DRAG\t") {
+            let f = String(p.dropFirst(5))
+            DispatchQueue.main.async { pad.url = URL(fileURLWithPath: f); Carrier.start(URL(fileURLWithPath: f)) }
+            continue
+        }
         DispatchQueue.main.async { pad.url = URL(fileURLWithPath: p); win.orderFrontRegardless() }
     }
     DispatchQueue.main.async { NSApp.terminate(nil) }  // (the server went away)

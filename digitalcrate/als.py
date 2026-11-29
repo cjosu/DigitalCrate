@@ -145,12 +145,49 @@ def write_set(dest, name, lanes, bpm, bars):
 
 
 def write_arrangement(dest, name, tracks, bpm, total_beats, locators=()):
-    """An arrangement of looping clips, for the Mashup export (stems.export).
+    """An arrangement of looping clips (write_mashup without Session clips).
 
     tracks: [{label, category, volume (linear, 1 = 0 dB), mute, drums,
               clips: [{file (a WAV exactly `beats` long at bpm), start, end (beats in the arrangement), beats, gain,
                        label}]}]
     locators: [(beat, name)]. Each clip loops its file from its start to its end, warped 1:1 at the set's tempo.
+    -> dest/<name>.als"""
+    return write_mashup(dest, name, tracks, bpm, total_beats, locators)
+
+
+def _clip(cid, c, color, drums, a, b):
+    """An AudioClip looping c's file (exactly c["beats"] long) from a to b, warped 1:1 at the set's tempo."""
+    info = sf.info(str(c["file"]))
+    secs = info.frames / info.samplerate
+    return ET.fromstring(CLIP.format(id=cid, a=f"{a:g}", b=f"{b:g}", ls="0", le=f"{c['beats']:g}",
+                                     loop="true", gain=f"{float(c.get('gain', 1)):.6f}", color=color,
+                                     frames=info.frames, sr=info.samplerate, warp=WARP["beats" if drums else "complex"],
+                                     sec1=f"{secs:.6f}", beat1=f"{c['beats']:g}"))
+
+
+def _slots(csl, n):
+    """A track's clip slot list resized to n empty slots (Ids 0..n-1), each with its stop button, as Live writes them."""
+    proto = copy.deepcopy(csl[0])
+    for s in list(csl):
+        csl.remove(s)
+    for k in range(n):
+        s = copy.deepcopy(proto)
+        s.set("Id", str(k))
+        v = s.find("ClipSlot/Value")
+        for c in list(v):
+            v.remove(c)
+        _set(s, "HasStop", "true")
+        csl.append(s)
+
+
+def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True):
+    """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
+    tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
+
+    scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
+    track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
+    slot with no clip is empty with its stop button, so launching the scene stops that track.
+    arrangement: whether the clips are also laid out in the Arrangement (with the locators and the loop brace).
     -> dest/<name>.als"""
     root = ET.parse(gzip.open(template())).getroot()
     ls = root.find("LiveSet")
@@ -175,23 +212,46 @@ def write_arrangement(dest, name, tracks, bpm, total_beats, locators=()):
         dc = t.find("DeviceChain")
         _set(dc, "Mixer/Speaker/Manual", "false" if tr.get("mute") else "true")
         _set(dc, "Mixer/Volume/Manual", f"{min(1.99, max(0.0004, float(tr.get('volume', 1)))):.6f}")
-        events = dc.find("MainSequencer/Sample/ArrangerAutomation/Events")
-        for c in sorted(tr["clips"], key=lambda c: c["start"]):
-            info = sf.info(str(c["file"]))
-            secs = info.frames / info.samplerate
-            clip = ET.fromstring(CLIP.format(id=cid, a=f"{c['start']:g}", b=f"{c['end']:g}", ls="0", le=f"{c['beats']:g}",
-                                             loop="true", gain=f"{float(c.get('gain', 1)):.6f}", color=color,
-                                             frames=info.frames, sr=info.samplerate,
-                                             warp=WARP["beats" if tr.get("drums") else "complex"],
-                                             sec1=f"{secs:.6f}", beat1=f"{c['beats']:g}"))
-            cid += 1
+        if tr.get("solo"):
+            _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
+
+        def ref(clip, c):
             _set(clip, "Name", c.get("label") or tr["label"])
             _set(clip, "SampleRef/FileRef/RelativePath", str(Path(c["file"]).relative_to(dest)))
             _set(clip, "SampleRef/FileRef/Path", str(c["file"]))
             _set(clip, "SampleRef/FileRef/OriginalFileSize", Path(c["file"]).stat().st_size)
             _set(clip, "SampleRef/LastModDate", int(Path(c["file"]).stat().st_mtime))
-            events.append(clip)
+            return clip
+
+        if arrangement:
+            events = dc.find("MainSequencer/Sample/ArrangerAutomation/Events")
+            for c in sorted(tr["clips"], key=lambda c: c["start"]):
+                events.append(ref(_clip(cid, c, color, tr.get("drums"), c["start"], c["end"]), c))
+                cid += 1
+        if scenes is not None:
+            for seq in ("MainSequencer", "FreezeSequencer"):  # Live keeps both lists as long as the scene list
+                _slots(dc.find(f"{seq}/ClipSlotList"), len(scenes))
+            slots = dc.find("MainSequencer/ClipSlotList")
+            for c in tr["clips"]:
+                v = slots[int(c["scene"])].find("ClipSlot/Value")
+                if len(v):
+                    raise ValueError(f"two clips for scene {c['scene']} on track {tr['label']}")
+                v.append(ref(_clip(cid, c, color, tr.get("drums"), 0, c["beats"]), c))
+                cid += 1
         tr_el.insert(len(tr_el) - len(returns), t)
+    if scenes is not None:
+        sc = ls.find("Scenes")
+        sproto = copy.deepcopy(sc[0])
+        for s in list(sc):
+            sc.remove(s)
+        for k, nm in enumerate(scenes):
+            s = copy.deepcopy(sproto)
+            s.set("Id", str(k))
+            _set(s, "Name", nm)
+            _set(s, "Tempo", f"{bpm:g}")  # the scene's own tempo stays off; this is only what it shows if turned on
+            sc.append(s)
+    if not arrangement:
+        locators = ()
     lo = ls.find("Locators/Locators")
     if lo is not None:
         for k, (beat, nm) in enumerate(locators):
@@ -207,8 +267,9 @@ def write_arrangement(dest, name, tracks, bpm, total_beats, locators=()):
         if env.find("EnvelopeTarget/PointeeId").get("Value") == tid:
             for ev in env.iter("FloatEvent"):
                 ev.set("Value", f"{bpm:g}")
-    tp = ls.find("Transport")
-    _set(tp, "LoopStart", 0); _set(tp, "LoopLength", f"{total_beats:g}"); _set(tp, "LoopOn", "true")
+    if arrangement:
+        tp = ls.find("Transport")
+        _set(tp, "LoopStart", 0); _set(tp, "LoopLength", f"{total_beats:g}"); _set(tp, "LoopOn", "true")
     out = Path(dest) / f"{name}.als"
     with gzip.open(out, "wb") as fh:
         fh.write(('<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")).encode("utf-8"))

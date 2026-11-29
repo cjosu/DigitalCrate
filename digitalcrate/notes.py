@@ -8,9 +8,12 @@ measured three times finer (36 positions an octave), which gives both things the
                      the place or sliding, about 0.2 and up = a steady pitch)
     profile          the share of its energy on each of the 12 notes, read on its own grid (so a flat sample's notes
                      are named right) and with the floor taken off (so only notes that stand out count)
+    clear            how much of its energy stands out as notes at all (above that floor, over all of it): the
+                     profile sums to 1 either way, so a noisy sample with a little more on some notes needs this
 
     fine(y, sr) -> (36,)             tuning(f) -> (cents, clarity)            profile(f) -> (12,) summing to 1 (or 0)
-    notes(con) -> {sample path: (profile, cents, clarity)}                    song_tuning(con) -> {track: (cents, clarity)}
+    clear(f) -> 0..1                 clear_chroma(ch) -> 0..1 (the 12-note chroma, before a sample is measured)
+    notes(con) -> {sample path: (profile, cents, clarity, clear)}                    song_tuning(con) -> {track: (cents, clarity)}
     run()                            the pass: every one-shot and pad sample, every song prepared for Mashup
 
 Kept in two tables of their own (sample_notes, track_tuning). Nothing else is changed.
@@ -46,15 +49,31 @@ def tuning(f):
     return float(np.angle(z) / (2 * np.pi) * 100), float(abs(z))
 
 
-def profile(f, cents=None):
-    """The share of energy on each of the 12 notes, on the sample's own grid, floor removed. Sums to 1 (0 if silent)."""
+def _notes12(f, cents=None):
     f = np.asarray(f, float)
     if cents is None:
         cents = tuning(f)[0]
     g = np.roll(f, -int(round(cents / (100 / 3)))).reshape(12, 3)
-    pc = g[:, 0] + 0.5 * (g[:, 1] + g[:, 2])
+    return g[:, 0] + 0.5 * (g[:, 1] + g[:, 2])
+
+
+def profile(f, cents=None):
+    """The share of energy on each of the 12 notes, on the sample's own grid, floor removed. Sums to 1 (0 if silent)."""
+    pc = _notes12(f, cents)
     pc = np.maximum(pc - np.median(pc), 0)
     return pc / pc.sum() if pc.sum() > 0 else np.zeros(12)
+
+
+def clear_chroma(pc):
+    """How much of a 12-note energy stands out as notes: its energy above its median over all of it (0 if silent)."""
+    pc = np.abs(np.asarray(pc, float))
+    t = pc.sum()
+    return float(np.maximum(pc - np.median(pc), 0).sum() / t) if t > 0 else 0.0
+
+
+def clear(f, cents=None):
+    """How much of a sample's energy stands out as notes (clear_chroma of its notes on its own grid): 0..1."""
+    return clear_chroma(_notes12(f, cents))
 
 
 def _tables(con):
@@ -67,13 +86,14 @@ _T = dict(n=-1, got={})
 
 
 def notes(con):
-    """{sample path: (profile, cents, clarity)} of every sample measured so far."""
+    """{sample path: (profile, cents, clarity, clear)} of every sample measured so far."""
     _tables(con)
     n = con.execute("SELECT COUNT(*) FROM sample_notes").fetchone()[0]
     if _N["n"] != n:
         got = {}
         for path, blob, cents, clarity in con.execute("SELECT path, fine, cents, clarity FROM sample_notes"):
-            got[path] = (profile(np.frombuffer(blob, np.float32), cents), cents, clarity)
+            f = np.frombuffer(blob, np.float32)
+            got[path] = (profile(f, cents), cents, clarity, clear(f, cents))
         _N.update(n=n, got=got)
     return _N["got"]
 

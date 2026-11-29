@@ -32,8 +32,9 @@ Everything the [README](../README.md) skips. The small **?** buttons in the app 
   start from. **♪ MIDI** transcribes its actual notes.
 - **Sections:** with song sections found, a filter picks samples from the intro, verse, chorus, a break or the
   outro (*intro · break · outro* are where songs are most exposed), and the panel says where a sample comes from.
-- **Drag** any row into Finder or onto the desktop; **↗ Finder** shows the file. Live doesn't take a file dragged from a
-  web page, so **⇱ to Live** (or just starting to drag a row) opens a small window that holds the selected sample as a real file: drag it from there into
+- **Drag** any row into Live, Finder or onto the desktop: a small helper starts a real file drag under the pointer (a web
+  page can't hand Live a file itself; ⌥-drag for the page's own drag). **↗ Finder** shows the file. If the drag doesn't
+  take, **⇱ to Live** opens a small window that holds the selected sample as a real file: drag it from there into
   Live. It follows the sample you select until you close it (built on first use; needs Xcode's command-line tools).
 
 ## Sketchpad
@@ -123,7 +124,7 @@ Hover over the song for the full name and why that part was picked.
   on steps of a cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp;
   ↶ brings the loop back. **Keep on “all”** locks the part. **Duplicate** copies the track and its settings right
   below. **Empty this track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-  **＋ add slot** adds another track, up to twenty. A **vocal one-shot** track is a one-shot track that is dealt voices
+  **＋ add slot** adds another track, up to 24. A **vocal one-shot** track is a one-shot track that is dealt voices
   only (Vocals and Vocal Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
@@ -189,10 +190,27 @@ Hover over the song for the full name and why that part was picked.
   0.25; type anything finer). **◀ reverse** plays the piece backwards. **⇧-click** a hit to have it play
   the first half of the piece, then a quarter, then all of it again. The **Harmonics** switch adds overtones to
   low one-shots.
-- **⇩ Ableton** writes the mashup as a Live set, dry: a track per slot, each part a looping clip at the tempo; with
-  snapshots, they are laid end to end (4, 8 or 16 bars each) with a marker each. A snapshot's own level becomes the
-  clip's gain, and a muted slot has no clip. Parts and set go to `Mashups/<name>/` in your Ableton samples folder.
-  The effects are not exported yet ([the plan](plans/mashup-ableton.md)).
+- **Pitch areas** move part of a one-shot, vocal one-shot or pad track to another chord of the key. **Shift-drag**
+  across the track's steps (or drag along its bar numbers) to choose an area, snapped to 16ths; a Shift-click on a
+  single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
+  chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
+  single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
+  fit with the other tracks first, then **as it is**; a **free** box takes any shift from -12 to 12 semitones, and
+  **clear** puts the area back. The area shows as a band on the track; click it to change it. A hit plays at the
+  pitch of the area it starts in, tape-style (higher is shorter), and keeps that pitch to its end. A held hit (a pad)
+  changes pitch where an area begins or ends, going on from where the sample had got to, with a short crossfade.
+  With **warp**, each shift gets its own render, which plays as soon as it has come. The fit tint under the bars and
+  the other tracks' fit follow the areas. A new sample from the die drops them (another sample has another chord);
+  a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them. Not yet: stem tracks, drum tracks, and
+  the Ableton export (it plays the track without its areas).
+- **⇩ Ableton** writes the mashup as a Live set, dry: a track per slot, each part a looping clip at the tempo. In
+  Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
+  slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
+  stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
+  a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
+  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. Parts and set go to `Mashups/<name>/` in your
+  Ableton samples folder. The effects are not exported yet; [what carries over](plans/mashup-ableton.md#what-carries-over)
+  lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
 - **💾 save** keeps a named combination (open it again from the menu next to it).

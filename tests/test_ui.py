@@ -395,6 +395,12 @@ def test_taste_and_activity_pages_render(site, browser):
     for path in ("taste", "activity", "setup"):
         pg.goto(site["base"] + path)
         pg.wait_for_timeout(1500)
+        if path == "activity":  # what preparing for Mashup does and costs, behind a ?
+            assert pg.is_hidden("#mashhelp")
+            pg.click("#mashq")
+            assert pg.is_visible("#mashhelp") and "80 MB" in pg.inner_text("#mashhelp")
+            pg.check("#mashup")
+            assert "about 16.0 GB" in pg.evaluate("mashNote(200)")
         if path == "taste":  # every recommender's measurement, and the switch between models
             pg.wait_for_selector("text=How well each recommender predicts you", timeout=60000)
             assert pg.locator("[data-reco]").count() == 10   # (stemfit has three choices: new, chords, old)
@@ -436,17 +442,20 @@ def test_new_samples_appear_without_a_rebuild(site, page):
 
 
 def test_rows_drag_out_as_files(page):
-    """A dragged row carries a file promise (Finder, the desktop) and the file's own path (apps that take a path)."""
+    """Pulling a row asks the helper for a real file drag (what Live takes) and calls the page's own drag off; with ⌥
+    the page's drag stays: a file promise (Finder, the desktop) and the file's own path."""
     page.wait_for_function("document.querySelector('#list .row[data-i][draggable]')", timeout=10000)
     asked = []
     page.route("**/api/dragpad", lambda route: (asked.append(json.loads(route.request.post_data)), route.fulfill(json={"alive": True})))
     got = page.evaluate("""(()=>{const row=document.querySelector('#list .row[data-i]'),dt=new DataTransfer();
-        row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));
-        return {promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list')}})()""")
+        const ev=new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:new DataTransfer()});row.dispatchEvent(ev);
+        row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,altKey:true,dataTransfer:dt}));
+        return {off:ev.defaultPrevented,promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list')}})()""")
+    assert got["off"] is True
     assert got["promise"].startswith("audio/wav:") and "/" in got["promise"]
     assert got["uri"].startswith("file://") and got["uri"].endswith(".wav")
-    page.wait_for_timeout(500)   # Live takes neither: the drag opens the drag window with that sample
-    assert len(asked) == 1 and asked[0]["open"] is True and asked[0]["path"].endswith(".wav")
+    page.wait_for_timeout(500)
+    assert len(asked) == 1 and asked[0]["drag"] is True and asked[0]["path"].endswith(".wav")
 
 
 def test_to_live_opens_the_drag_window_and_follows_the_selection(page):
@@ -1841,6 +1850,14 @@ TRACKS_MATHS = [
     ("[{bar0:104,n:8,k:1},{bar0:43,n:1,k:1},{bar0:10,n:4,k:2}].map(TR.barsText)",
      ["bars 105–112 · 8 bars", "bar 44 · 1 bar", "bars 11–18 · 4 bars"]),
     ("[TR.semis(4,{ct:25}),TR.semis(0,{}),TR.srcBars(4,2),TR.srcBars(1,0.5),TR.MAXN]", [4.25, 0, 8, 1, 16]),
+    # pitch areas: a new one splits what it overlaps; 0 clears; equal neighbours merge; kept inside the loop
+    ("TR.prSet([[0,16,3]],8,24,-2,32)", [[0, 8, 3], [8, 24, -2]]),
+    ("TR.prSet([[0,16,3]],4,8,0,32)", [[0, 4, 3], [8, 16, 3]]),
+    ("TR.prSet([[0,8,2]],8,16,2,16)", [[0, 16, 2]]),
+    ("TR.prSet(undefined,12,40,5,32)", [[12, 32, 5]]),
+    ("TR.prSet([[0,4,1]],0,4,30,16)", [[0, 4, 12]]),
+    ("[0,7,8,15,16].map(s=>TR.prAt([[8,16,3]],s))", [0, 0, 3, 3, 0]),
+    ("[TR.prKey([[0,16,3],[32,48,-2]]),TR.prAt(undefined,3)]", ["0-16+3,32-48-2", 0]),
 ]
 
 def test_tracks_maths(page):
@@ -2442,7 +2459,7 @@ def test_old_drums_parts_in_a_full_mixer(site, page):
       Storage.prototype.setItem=()=>{}})()""")   # (the page being left mustn't autosave over it: a render may still be finishing)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.order.length===13", timeout=60000)   # 8 tracks, 5 of them old Drums
-    assert page.locator("#mxadd").count() == 1                                       # (20 tracks at most now: room for more)
+    assert page.locator("#mxadd").count() == 1                                       # (24 tracks at most now: room for more)
 
 
 VDUCK_AUDIO = """async () => {
@@ -4232,3 +4249,116 @@ def test_every_second_pass_keeps_the_playhead_on_the_grid(site, page):
     page.wait_for_function("CRATE.MX.on&&__ph.full>85&&__ph.faint>85", timeout=40000)   # both kinds of pass reach the right edge
     page.click("#mxplay")                                            # stop
     page.wait_for_function("!CRATE.MX.on")
+
+
+def _rates(page):
+    """Record every buffer source the page starts from now on, as {when, rate, from} (window.__src)."""
+    page.evaluate("""()=>{window.__src=[];const mk=AC.createBufferSource.bind(AC);AC.createBufferSource=()=>{const s=mk(),sa=s.start.bind(s);
+      s.start=(w,...a)=>{__src.push({when:w,rate:s.playbackRate.value,from:a[0]||0});return sa(w,...a)};return s}}""")
+
+
+def _keys_shot(page):
+    """A one-shot track holding a sample that plays notes (the test library's one-shots are all drums: one of its
+    chord samples, chosen by hand as a search does). -> its slot id"""
+    i = page.evaluate("S.findIndex(s=>s[F.cat]==='Chords & Keys')")
+    assert i >= 0
+    sid = page.evaluate("""async i=>{const MX=CRATE.MX,id='spr'+Date.now().toString(36);MX.order.push(id);MX.roles[id]='oneshot';
+      await CRATE.mxRoll(id,true,S[i][F.path]);return id}""", i)
+    page.wait_for_function("id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf&&!CRATE.MX.slots[id]._loading", arg=sid, timeout=120000)
+    page.click("#tabM")
+    page.wait_for_selector(f'[data-mxstep="{sid}:0"]')
+    return sid
+
+
+def test_a_pitch_area_on_a_one_shot(site, page):
+    """Shift-drag across a one-shot's steps picks an area; its menu offers chords of the key (best fit first), a free
+    number of semitones and clear. The area plays at its shift, shows as a band, and is kept by undo, snapshots and a
+    reload. A Shift-click on one step still sets how much of the piece it plays."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    os = _keys_shot(page)
+    page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{os}'];p.steps=[0];p.trim=[0,0.1]}})()")   # (one hit, a short piece)
+    _loaded(page)
+    step = lambda k: page.locator(f'[data-mxstep="{os}:{k}"]').bounding_box()
+    a, b = step(8), step(15)
+    page.keyboard.down("Shift")
+    page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6)
+    assert "bar 1.3 to 1.4" in page.inner_text(f'[data-mxwave="{os}"] .trtip')   # where the area runs, while dragging
+    page.mouse.up(); page.keyboard.up("Shift")
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16] and page.locator(".mxprm").count() == 1
+    assert page.evaluate(f"[CRATE.MX.slots['{os}'].steps,CRATE.MX.slots['{os}'].gate||{{}}]") == [[0], {}]   # the drag set no step
+    opts = page.evaluate("CRATE.MX.pr.data.options")
+    assert len(opts) >= 2 and any(o["semis"] == 0 for o in opts)
+    fits = [o["fit"] for o in opts if o["fit"] is not None]
+    assert fits == sorted(fits, reverse=True)                                       # best fit first
+    s = next(o["semis"] for o in opts if o["semis"])
+    page.click(f'.mxprm [data-mxprpick="{s}"]')
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,{s}]]'")
+    band = page.locator(f'[data-mxrow="{os}"] .mxprb')
+    assert band.count() == 1 and band.inner_text().isascii()
+    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"JSON.parse(localStorage.getItem('dcStems')).slots['{os}'].pr") == [[8, 16, s]]
+    # a hit in the area plays at its shift, on top of the track's own semitones and cents
+    page.keyboard.press("Escape")
+    assert page.locator(".mxprm").count() == 0
+    page.click(f'[data-mxstep="{os}:8"]')
+    assert page.evaluate(f"CRATE.MX.slots['{os}'].steps") == [0, 8]
+    off, ct = page.evaluate(f"[CRATE.MX.slots['{os}'].off||0,CRATE.MX.slots['{os}'].ct||0]")
+    _rates(page)
+    page.wait_for_function(f"(()=>{{const r=2**(({off}+{ct}/100+{s})/12),q=2**(({off}+{ct}/100)/12);"
+                           f"return __src.some(x=>Math.abs(x.rate-r)<1e-4)&&__src.some(x=>Math.abs(x.rate-q)<1e-4)}})()", timeout=15000)
+    page.keyboard.down("Shift"); page.click(f'[data-mxstep="{os}:8"]'); page.keyboard.up("Shift")   # Shift-click: half of it
+    assert page.evaluate(f"CRATE.MX.slots['{os}'].gate") == {"8": 0.5}
+    # a click on the band opens its menu again: a free number, then clear; ⌘Z brings it back
+    page.wait_for_timeout(700)
+    page.click(f'[data-mxrow="{os}"] .mxprb')
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&CRATE.MX.pr.a===8&&CRATE.MX.pr.b===16", timeout=30000)
+    page.fill("[data-mxprn]", "3"); page.click("[data-mxprfree]")
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,3]]'")
+    assert "+3" in page.inner_text(f'[data-mxrow="{os}"] .mxprb')
+    page.wait_for_timeout(700)
+    page.click("[data-mxprclr]")
+    page.wait_for_function(f"!CRATE.MX.slots['{os}'].pr&&!CRATE.MX.pr")
+    assert page.locator(f'[data-mxrow="{os}"] .mxprb').count() == 0
+    page.wait_for_timeout(700)
+    page.keyboard.press("Meta+z")
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,3]]'", timeout=30000)
+    # a snapshot keeps it; a change, then the snapshot again, brings it back; a reload keeps it
+    page.evaluate("BLEND.capture()")
+    page.wait_for_function("CRATE.MX.snaps.length===1")
+    assert page.evaluate(f"CRATE.MX.snaps[0].slots['{os}'].pr") == [[8, 16, 3]]
+    page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{os}'];p.pr=CRATE.TR.prSet(p.pr,0,16,-2,16);CRATE.mxSync()}})()")
+    page.wait_for_function("BLEND.changed()")
+    page.evaluate("BLEND.recall(0)")
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,3]]'", timeout=30000)
+    page.reload()
+    page.wait_for_function(f"typeof st!=='undefined'&&st.tab==='M'&&!!CRATE.MX.slots['{os}']", timeout=30000)
+    assert page.evaluate(f"CRATE.MX.slots['{os}'].pr") == [[8, 16, 3]]
+
+
+def test_a_held_hit_changes_pitch_where_an_area_begins(site, page):
+    """A held hit crossing into a pitch area goes on from where it had got to, at the area's pitch, from the step the
+    area begins on (crossfaded); and back again where the area ends."""
+    r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
+    assert "STEMS OK" in r.stdout, r.stderr[-2000:]
+    page.evaluate("localStorage.removeItem('dcStems')")
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.mxRoll)", timeout=30000)
+    page.click("#tabM")
+    page.wait_for_selector("#mxall")
+    sid = _keys_shot(page)
+    page.evaluate(f"""(()=>{{const p=CRATE.MX.slots['{sid}'];p.n=1;p.steps=[0];p.hold=true;p.every=1;p.trim=null;p.pr=[[2,4,2]];p.back=false;}})()""")
+    _rates(page)
+    page.evaluate("CRATE.mxPlay(false);CRATE.mxPlay(true)")
+    page.wait_for_timeout(500)
+    got = page.evaluate(f"""(()=>{{const t0=CRATE.MX.t0,p=CRATE.MX.slots['{sid}'],st=240/CRATE.MX.bpm/16,q=2**(((p.off||0)+(p.ct||0)/100)/12);
+      return {{st,q,src:__src.map(x=>({{at:(x.when-t0)/st,rate:x.rate,from:x.from}}))}}}})()""")
+    st, q, src = got["st"], got["q"], sorted(got["src"], key=lambda x: x["at"])[:3]
+    assert len(src) == 3, got
+    assert [round(x["at"], 3) for x in src] == [0, 2, 4]                            # the area's first step, and its end
+    assert [x["rate"] for x in src] == pytest.approx([q, q * 2 ** (2 / 12), q], rel=1e-4)
+    assert src[1]["from"] == pytest.approx(src[0]["from"] + 2 * st * q, abs=2e-3)    # going on from where it had got to
+    assert src[2]["from"] == pytest.approx(src[1]["from"] + 2 * st * q * 2 ** (2 / 12), abs=2e-3)
+    page.evaluate("CRATE.mxPlay(false)")

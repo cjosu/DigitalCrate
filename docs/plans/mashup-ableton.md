@@ -1,27 +1,37 @@
 # Plan: Mashup to Ableton Live
 
-Status: step 1 (the Arrangement export, dry) built. Steps 2 and 3 next. Recreating the effects with Live's devices
-(step 4) is planned here, not built.
+Status: steps 1 and 2 (the Arrangement and Session View exports, dry) built. Step 3 next. Recreating the effects
+with Live's devices (step 4) is planned here, not built.
 
 ## How a mashup maps onto a Live set
 
+The export has three layouts (`layout` in `api/stems/export`): **session** (the default), **arrangement**, and
+**both**.
+
 | Mashup | Live |
 | --- | --- |
-| a slot | a track |
-| the strip of snapshots, in order | sections of the Arrangement, with a locator at each (A, B, C…) |
-| a snapshot | also a scene in Session View (step 2) |
-| a part (n bars of a stem) | an audio clip of exactly n bars at the set's tempo, looping for its section |
-| a one-shot slot | step 1: its pattern as a looping audio clip · step 3: a Simpler on a MIDI track, the hits as a MIDI clip |
-| tempo · volume · mute | the set's tempo · track faders (a snapshot's own level as clip gain) · no clip where a slot is muted |
+| a slot | a track (named after its role, and the song when it is the same throughout; colored by role) |
+| a snapshot | Session: a scene named after it (A, B, C…; a mashup without snapshots is one scene named after the mix) · Arrangement: a section of `bars` bars with a locator |
+| the strip of snapshots, in order | the scenes top to bottom · the sections end to end |
+| a part (n bars of a stem) | an audio clip of exactly n bars at the set's tempo. Session: in its track's slot of that scene, looping over its own n bars · Arrangement: looping for its section |
+| a one-shot or pad slot | step 1/2: its pattern as a looping audio clip, one cycle long (times 2 or 4 when it plays every 2nd or 4th pass, so the rests are in the clip) · step 3: a Simpler on a MIDI track, the hits as a MIDI clip |
+| a slot not in a snapshot, or muted in only some | Session: an empty slot with its stop button, so launching the scene stops that track, as recalling the snapshot silences it · Arrangement: no clip in that section |
+| a slot muted in every snapshot | its clips are written and the track's mute button (activator) is off |
+| solo | the same slots soloed in every snapshot: the tracks' solo buttons; otherwise a slot soloed away counts as muted in that snapshot |
+| tempo · volume | the set's tempo · the track fader at the slot's level in the first snapshot it plays in; a snapshot's own level relative to that as the clip's gain |
 
 Parts are already rendered to the tempo and key, so a clip needs no warping to be in time; it is marked warped 1:1
-so it still follows if you change the tempo in Live.
+so it still follows if you change the tempo in Live. Session clips launch on the set's global quantization, with no
+follow actions. The Session layout leaves the Arrangement empty; **both** writes the two, and Live plays the
+Arrangement until a scene is launched.
 
 ## Steps
 
 1. **Arrangement, dry (built).** One audio track per slot, the snapshots laid end to end (8 bars each by default)
    with locators; a mashup without snapshots is one section. Dry: no EQ, delay, reverb, harmonics or duck.
-2. **Session scenes.** Each snapshot a scene, each part a clip in its track's slot, so snapshots can be launched.
+2. **Session scenes (built).** Each snapshot a scene, each part a clip in its track's slot, so snapshots can be
+   launched. The clip slot and clip elements mirror Live's own sets (its lesson and demo sets), and the scene and
+   slot lists are resized from the template's 8 to the number of snapshots.
 3. **One-shots as Simpler + MIDI**, so hits stay editable in Live (the Simpler preset and MIDI writers exist).
 4. **The effects, with Live's devices** (below).
 
@@ -52,7 +62,32 @@ output for a test signal can be compared with a bounce from Live that you make o
 **Risks:** device XML differs between Live versions (hence taking it from the installed Live); Hybrid Reverb needs
 Suite; a send's dB scale is not the mixer's linear amount (mapped as 20·log10 of the amount).
 
-## Not exported
+## What carries over
 
-Ratings, the recommendations, slot history and locks stay in DigitalCrate. The snapshot strip's transition settings
-come with step 4's blend automation.
+Baked: rendered into the part's audio file. Clip / track: a setting on the Live clip or track.
+
+| Control | State | How, or why not |
+| --- | --- | --- |
+| Tempo | carried over | the set's tempo; parts are rendered at it and warped 1:1 |
+| Key | carried over (baked) | parts are shifted to the key; Live's own scale setting is not set |
+| Volume | carried over (track, clip) | track fader; a snapshot's own level as clip gain |
+| Mute | carried over (track, Session slot) | muted throughout: the track's mute button, clips kept; muted in some snapshots: no clip there (an empty slot with stop) |
+| Solo | carried over when sent (track) | same in every snapshot: the track's solo button; otherwise muted where soloed away. The page doesn't keep solo in a snapshot yet, so today it doesn't reach the export |
+| Track name, role color, clip names | carried over (track, clip) | role and song; the clip is named after its song and bars |
+| Loop position and length | carried over (baked, clip) | the bars are rendered; the clip loops over them |
+| Half and double time | carried over (baked) | |
+| Pitch offset and cents | carried over (baked) | |
+| Splices (pieces, rev, 2× and ½× long, repeats, rests, crossfade) | carried over (baked) | |
+| Even (bass) | carried over (baked) | the same bass render |
+| One-shot steps, cycle, every, gate, hold, reverse, trim, warp, fades, pitch | carried over (baked) | the pattern is rendered as one loop; step 3 makes the hits MIDI |
+| Snapshots | carried over | scenes (Session) or sections with locators (Arrangement) |
+| EQ | possible, not built | EQ Eight on the track (step 4) |
+| Delay | possible, not built | a return per note value with Delay; the amount as a send (step 4) |
+| Reverb | possible, not built | a return with Hybrid Reverb on the same impulse response, or Reverb (step 4) |
+| Harmonics, Octave | possible, not built | a return with Saturator and EQ Eight (step 4); Octave's clean octave would need its own chain |
+| Duck | possible, not built | Multiband Dynamics sidechained from Drums (step 4) |
+| FX switch | possible, not built | the devices' on switches, once there are devices |
+| Master, Glue | possible, not built | Glue Compressor and Limiter on the main track; Glue as a group or bus compressor on Drums and Tops |
+| Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
+| Pan | nothing to carry | the mixer has no pan |
+| Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

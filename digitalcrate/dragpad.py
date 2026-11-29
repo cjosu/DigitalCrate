@@ -44,27 +44,61 @@ def build(root=None):
     return out
 
 
-def show(path, start=True):
-    """Put a library file in the drag window. start: open the window if it isn't (else only a window already open
-    follows: the page calls this as the selection moves, and stops once you have closed it)."""
+def _send(line, start, arg):
+    """Write a line to the helper, starting it (with arg) when it isn't running and start is set. -> alive"""
     global _PROC
-    f = (C.LIB_ROOT / path).resolve()
-    if C.LIB_ROOT.resolve() not in f.parents or not f.exists():
-        return {"error": "not a library file"}
     with _LOCK:
         if _PROC is not None and _PROC.poll() is None:
             try:
-                _PROC.stdin.write(str(f) + "\n")
+                _PROC.stdin.write(line + "\n")
                 _PROC.stdin.flush()
-                return {"alive": True}
+                return True
             except OSError:
                 pass
         _PROC = None
         if not start:
-            return {"alive": False}
+            return False
+        _PROC = subprocess.Popen([str(build()), arg], stdin=subprocess.PIPE, text=True)
+        if arg == "-":
+            _PROC.stdin.write(line + "\n")
+            _PROC.stdin.flush()
+        return True
+
+
+def _file(path):
+    f = (C.LIB_ROOT / path).resolve()
+    return f if C.LIB_ROOT.resolve() in f.parents and f.exists() else None
+
+
+def show(path, start=True):
+    """Put a library file in the drag window. start: open the window if it isn't (else only a window already open
+    follows: the page calls this as the selection moves, and stops once you have closed it)."""
+    f = _file(path)
+    if f is None:
+        return {"error": "not a library file"}
+    try:
+        return {"alive": _send(str(f), start, str(f))}
+    except RuntimeError as e:
+        return {"error": str(e)}
+
+
+def drag(path):
+    """Start a real file drag of a library file at the pointer, now (the page calls this as a row is pulled, the mouse
+    button still down): what Live takes. The helper is started without its window if it isn't running."""
+    f = _file(path)
+    if f is None:
+        return {"error": "not a library file"}
+    try:
+        return {"alive": _send("DRAG\t" + str(f), True, "-")}
+    except RuntimeError as e:
+        return {"error": str(e)}
+
+
+def warm():
+    """Build the helper ahead of the first drag (the server calls this as it starts; a drag can't wait half a minute)."""
+    def go():
         try:
-            exe = build()
-        except RuntimeError as e:
-            return {"error": str(e)}
-        _PROC = subprocess.Popen([str(exe), str(f)], stdin=subprocess.PIPE, text=True)
-        return {"alive": True}
+            build()
+        except Exception as e:
+            print("drag window: not built:", str(e)[:160], flush=True)
+    threading.Thread(target=go, daemon=True).start()
