@@ -1191,6 +1191,310 @@ def test_live_calibration_set_is_written(tmp_path, monkeypatch):
     ET.tostring(ls)
 
 
+def test_mixer_port_of_harmonics_duck_and_compressor_known_answers():
+    """The parts of mixfx that are not linear, against answers worked out without them. Harmonics: a quiet tone comes
+    out of the driven path 18 times as loud (x6 into tanh(3x)), less its 110 Hz filters, 192 samples late; a loud one
+    is clipped flat. Octave: a 60 Hz tone comes out at 120 Hz. The level compensation: 1 / (1 + a) when the harmonics
+    are the part itself. Duck: a strong drum holds the bass's shelf down by the full depth, a silent one leaves the
+    bass alone. Compressor: nothing happens under the threshold; far above the knee the level rises by 1 / ratio;
+    the output is 6 ms late."""
+    from scipy.signal import lfilter
+    from digitalcrate import mixfx
+    sr = 44100
+    t = np.arange(sr) / sr
+    amp = lambda v, hz: 2 * abs(np.dot(v, np.exp(-2j * np.pi * hz * np.arange(len(v)) / sr))) / len(v)
+    q = 1e-4 * np.sin(2 * np.pi * 1000 * t)
+    d = mixfx.drive_path(q, sr)
+    hp = mixfx.biquad("highpass", sr, 110)
+    w = np.exp(-2j * np.pi * 1000 / sr)
+    h1k = abs((hp[0][0] + hp[0][1] * w + hp[0][2] * w * w) / (hp[1][0] + hp[1][1] * w + hp[1][2] * w * w)) ** 2
+    assert abs(amp(d[sr // 2:sr // 2 + 4410], 1000) / 1e-4 - 18 * h1k) < 0.05
+    nz = 1e-4 * np.random.default_rng(1).standard_normal(sr)                 # quiet noise: the shaper is a plain x18 for it
+    want = 18 * lfilter(hp[0] / hp[1][0], hp[1] / hp[1][0], lfilter(hp[0] / hp[1][0], hp[1] / hp[1][0], nz))
+    got = mixfx.drive_path(nz, sr)
+    lag = int(np.argmax(np.correlate(got[20000:24000 + 800], want[20000:24000], "valid")))
+    assert lag == mixfx.SHAPER_LATE == 192
+    loud = mixfx.drive_path(0.5 * np.sin(2 * np.pi * 1000 * t), sr)
+    assert abs(amp(loud[sr // 2:sr // 2 + 4410], 1000) - 4 / np.pi * np.tanh(3) * h1k) < 0.03     # a square wave's fundamental
+    o = mixfx.octave_path(0.3 * np.sin(2 * np.pi * 60 * t), sr)[sr // 2:]
+    assert amp(o, 120) > 0.03 and amp(o, 60) < 0.01 * amp(o, 120)
+    x = np.sin(2 * np.pi * 300 * t)
+    assert mixfx.harm_comp(x, 0 * x, 0.7) == 1 and abs(mixfx.harm_comp(x, x, 0.5) - 1 / 1.5) < 1e-9 and mixfx.harm_comp(x, x, 0) == 1
+    y, c = mixfx.harmonics(q, sr, 0.5)
+    assert abs(c - mixfx.harm_comp(q, mixfx.harm_path(q, sr), 0.5)) < 1e-12 and np.allclose(y, c * (q + 0.5 * mixfx.harm_path(q, sr)))
+    bass = 0.25 * np.sin(2 * np.pi * 50 * t)
+    key = 0.5 * np.sign(np.sin(2 * np.pi * 50 * t))                         # lows that never let go: the envelope stays at 1
+    env = mixfx.duck_env(key, sr)
+    assert env[sr // 2:].min() > 0.999 and mixfx.duck_env(0 * key, sr).max() == 0
+    held = mixfx.duck(bass, key, sr, 6)
+    b, a = mixfx.biquad("lowshelf", sr, 120, gain=-6)
+    assert np.abs(held[sr // 2:] - lfilter(b / a[0], a / a[0], bass)[sr // 2:]).max() < 1e-3
+    assert np.abs(mixfx.duck(bass, 0 * key, sr, 6) - bass).max() < 1e-9
+    assert mixfx.duck(np.stack([bass, bass]), key, sr, 6).shape == (2, sr)
+    quiet = 0.01 * np.sin(2 * np.pi * 200 * t)
+    yq, g = mixfx.compressor(quiet, sr, **mixfx.GLUE)
+    D = int(mixfx.LOOKAHEAD * sr)
+    assert np.abs(g - 1).max() < 1e-9 and np.abs(yq[D:] - quiet[:-D]).max() < 1e-12 and not yq[:D].any()
+    lvl = lambda a: 20 * np.log10(mixfx.compressor(a * np.sin(2 * np.pi * 200 * np.arange(2 * sr) / sr), sr, **mixfx.GLUE)[1][-1])
+    g1, g2 = lvl(10 ** (-3 / 20)), lvl(1.0)                                  # both above the knee's top (-6 dB)
+    assert abs((g2 - g1) + 1.5) < 0.2 and g1 < -2                            # 3 dB more in, 1.5 dB more out
+    m = mixfx.master(0.001 * np.sin(2 * np.pi * 1000 * np.arange(sr) / sr), sr)
+    assert abs(amp(m[sr // 2:sr // 2 + 4410], 1000) / 0.001 - 0.9) < 0.01    # quiet: just the master's level
+
+
+def test_live_calibration_2_ranks_its_grids(tmp_path):
+    """livecal.analyze2 on a bounce made here (no Live): one setting in each grid gets the mixer's own version of the
+    test (the "expected" audio), the others something else, the whole bounce 23 samples late. The report names those
+    settings as the winners, at a distance near 0, and reads the reverb's dry and wet gains back."""
+    import json
+    import soundfile as sf
+    from digitalcrate import livecal, mixfx
+    sr = 44100
+    files, ir, exp = livecal.prepare2(tmp_path)
+    man = livecal.manifest2(tmp_path, "full", files, ir, exp)
+    assert man["seconds"] < 12 * 60 and [t["name"] for t in man["tests"] if t["risky"]] == [t["name"] for t in man["tests"]][-21:]
+    (tmp_path / "manifest.json").write_text(json.dumps(man))
+    load = lambda rel: sf.read(str(tmp_path / rel), dtype="float64", always_2d=True)[0][:, 0]
+    sig = {k: load(v) for k, v in man["signals"].items()}
+    assert all(not y[:int(0.45 * sr)].any() for y in sig.values())            # every signal starts a beat in
+    h = load(man["reverb"]["ir"])
+    win = {"delay filter": "delay filter 560 Hz width 9", "saturator": "saturator type 3 drive 24", "roar": "roar type 6 amount 50",
+           "glue": "glue threshold -15 rms", "limiter": "limiter", "duck": "duck multiband threshold -24 ratio -0.75"}
+    lp = mixfx.biquad("lowpass", sr, 1500, q=-3.0103)
+    from scipy.signal import lfilter
+    dull = lambda v: lfilter(lp[0] / lp[1][0], lp[1] / lp[1][0], v)
+    out = []
+    for t in man["tests"]:
+        x, e = sig[t["signal"]], t.get("expected")
+        if t["kind"] == "reference":
+            y = x
+        elif t["kind"] == "hybrid":
+            w = t["params"]["wet"]
+            y = (1 - w) * x + 0.5 * w * np.convolve(x, h)[:len(x)]
+        elif t["kind"] == "duck":
+            y = load(e["6"]) if t["name"] == win["duck"] else x * 0.9
+        elif t["name"] in win.values() or not t.get("grid"):
+            y = load(e) * (1.5 if t["kind"] == "shaper" and t.get("grid") else 1.0)   # (a shaper's own level doesn't count against it)
+            if t["kind"] == "dyn":                                           # (Live makes up for a device's delay; the mixer's compressor is 6 ms late)
+                late = int(mixfx.LOOKAHEAD * sr)
+                y = np.concatenate([y[late:], np.zeros(late)])
+        elif t["kind"] == "dfilt":
+            y = dull(load(e))
+        elif t["kind"] == "shaper":
+            y = np.clip(4 * x, -0.2, 0.3)
+        else:
+            y = x
+        out.append(y)
+    bounce = np.concatenate([np.zeros(23), np.concatenate(out)])
+    sf.write(str(tmp_path / "bounce.wav"), np.stack([bounce, bounce]).T, sr, subtype="FLOAT")
+    R = livecal.analyze(tmp_path / "bounce.wav", tmp_path / "manifest.json")
+    assert R["offset_samples"] == 23 and abs(R["reference_gain"] - 1) < 1e-3
+    W = R["winners"]
+    assert {g: W[g] for g in ("delay filter", "saturator", "roar", "glue", "limiter")} == {g: win[g] for g in ("delay filter", "saturator", "roar", "glue", "limiter")}
+    assert W["duck 6 dB"] == win["duck"] and R["grids"]["duck 6 dB"][0]["distance"] < 0.2
+    for g in ("delay filter", "saturator", "roar", "glue", "limiter"):
+        assert R["grids"][g][0]["distance"] < 0.3 < R["grids"][g][1]["distance"], g
+    assert abs(R["grids"]["saturator"][0]["level_offset_db"] - 20 * np.log10(1.5)) < 0.2
+    T = R["tests"]
+    assert abs(T["reverb wet 25"]["dry_gain"] - 0.75) < 0.02 and abs(T["reverb wet 25"]["wet_gain"] - 0.125) < 0.01
+    assert abs(T["reverb wet 90"]["wet_gain"] - 0.45) < 0.02 and T["reverb blend 0"]["likeness"] > 0.98 and abs(T["reverb blend 0"]["dry_gain"]) < 0.02
+    assert T["harmonics rack 60"]["distance"] < 0.3 and T["glue on a group"]["distance"] < 0.3 and T["master chain"]["distance"] < 0.3
+    f1 = T["delay filter 560 Hz width 9"]["first_echo_db"]
+    assert abs(f1["500"]) < 0.5 and f1["8000"] < -8                          # the mixer's 4.5 kHz low-pass on the echo
+    assert T["duck multiband threshold -24 ratio -0.75"]["most_reduction_db"] < -3 and T["glue threshold -15 rms"]["most_reduction_db"] < -2
+    tab = T["saturator type 3 drive 24"]["expected_harmonics_db"]
+    assert tab["220 Hz -6 dB"][2] > tab["220 Hz -6 dB"][1] + 20              # tanh: odd harmonics, hardly any even ones
+    short = np.concatenate([np.zeros(23), np.concatenate(out[:40])])
+    sf.write(str(tmp_path / "short.wav"), np.stack([short, short]).T, sr, subtype="FLOAT")
+    S = livecal.analyze(tmp_path / "short.wav", tmp_path / "manifest.json")
+    assert S["tests"]["limiter"] == dict(error="the bounce ends before this test") and S["winners"]["delay filter"] == win["delay filter"]
+
+
+def test_live_calibration_reads_a_bounce_without_its_click(tmp_path):
+    """The first calibration set's analysis when Live has taken the click at each clip's start away (its fade-in):
+    the same numbers, read from the sweeps instead."""
+    import json
+    import soundfile as sf
+    from digitalcrate import livecal, stems
+    sr = 44100
+    sig = livecal.signal(sr).astype(np.float64)
+    sig[0] = 0                                                               # the click is gone
+    ir = stems.reverb_ir("plate", None, sr).astype(np.float64)[0]
+    (tmp_path / "Parts").mkdir()
+    sf.write(str(tmp_path / "Parts" / "Reverb plate.wav"), np.stack([ir, ir]).T, sr, subtype="FLOAT")
+    man = livecal.manifest(sr=sr, ir="Parts/Reverb plate.wav")
+    (tmp_path / "manifest.json").write_text(json.dumps(man))
+    six = sr * 60 / 120 / 4
+    steps = [1, 2, 3, 4, 5, 6, 8, 16]
+    def shift(v, k):
+        o = np.zeros_like(v); k = int(round(k)); o[k:] = v[:len(v) - k]
+        return o
+    out = []
+    for t in man["tests"]:
+        P = t["params"]
+        if t["device"] == "delay":
+            D = steps[P["sync"]] * six
+            y, e = (1 - P["wet"]) * sig, P["wet"] * shift(sig, D)
+            for _ in range(8):
+                y = y + e
+                e = P["feedback"] * shift(e, D)
+        elif t["device"] == "reverb":
+            w = 0.7 * np.convolve(sig, ir)[:len(sig)]
+            y = w if P["wet"] == 1 else 0.5 * sig + 0.5 * w
+        else:
+            y = sig.copy()
+        out.append(y)
+    bounce = np.concatenate(out)
+    sf.write(str(tmp_path / "bounce.wav"), np.stack([bounce, bounce]).T, sr, subtype="FLOAT")
+    R = livecal.analyze(tmp_path / "bounce.wav", tmp_path / "manifest.json")
+    assert R["reference"]["read_from"] == "sweep"
+    a = R["delay drywet 25 mode 0"]
+    assert abs(a["dry_gain"] - 0.75) < 0.01 and abs(a["wet_gain"] - 0.25) < 0.01 and abs(a["echo_sixteenths"] - 4) < 0.01
+    assert [round(R[f"delay time index {i}"]["echo_sixteenths"], 2) for i in range(8)] == [float(v) for v in steps]
+    assert abs(R["delay feedback 50"]["repeat_ratio"] - 0.5) < 0.01 and abs(R["delay feedback 35"]["repeat_ratio"] - 0.35) < 0.01
+    v = R["reverb wet 100"]
+    assert abs(v["ir"]["gain"] - 0.7) < 0.05 and v["ir"]["correlation"] > 0.8 and abs(R["reverb wet 50"]["dry_gain"] - 0.5) < 0.01
+
+
+def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
+    """livecal.write2: the full set and the safe one, each with its manifest. A track per test in its own stretch of
+    the Arrangement, the clips' Fade off; ids unique; the racks hold a dry and a wet chain; every duck device listens
+    to the key track; the glue's group track comes before its two members, which play into it; Main has devices only
+    in the full set; the safe set has no rack, side-chain or group."""
+    import json
+    import xml.etree.ElementTree as ET
+    from digitalcrate import als, livecal
+    try:
+        als.devices_ok(); als._rack_template(); als._group_template()
+        for n in ("Saturator", "Roar", "Compressor", "Multiband Dynamics", "Limiter"):
+            als.device(n)
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live 12 Suite installed, with its presets, lessons and templates")
+    monkeypatch.setattr(livecal.C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    f = livecal.write2()
+    dest = tmp_path / "ableton" / "Mashups" / "_Calibration2"
+    assert f == dest / "Calibration 2.als" and (dest / "Calibration 2 safe.als").exists()
+    for nm, mf in (("Calibration 2.als", "manifest.json"), ("Calibration 2 safe.als", "manifest safe.json")):
+        man = json.loads((dest / mf).read_text())
+        ls = _live_set(dest / nm)
+        full = mf == "manifest.json"
+        tr = [t for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+        by = {t.find("Name/EffectiveName").get("Value"): t for t in tr}
+        tests = man["tests"]
+        assert man["seconds"] < 12 * 60 and man["version"] == 2 and len(tr) == len(tests) + (2 if full else 0)
+        for k, m in enumerate(tests):
+            t = by[f"{k + 1:02d} {m['name']}"]
+            (c,) = list(t.iter("AudioClip"))
+            assert (float(c.get("Time")), float(c.find("CurrentEnd").get("Value"))) == (m["start_beat"], m["start_beat"] + m["beats"])
+            assert c.find("Fade").get("Value") == "false" and c.find("WarpMode").get("Value") == "0"
+            assert c.find("SampleRef/FileRef/Path").get("Value").endswith(f"Calibration {m['signal']}.wav")
+            assert (m["kind"] == "reference") == (not len(t.find("DeviceChain/DeviceChain/Devices")))  or m["params"].get("device") == "group"
+            if m.get("expected"):
+                assert all((dest / e).exists() for e in (m["expected"].values() if isinstance(m["expected"], dict) else [m["expected"]]))
+        ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+        assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
+        for e in ls.iter():
+            if e.tag in ("Devices", "Branches", "Tracks", "Slots"):
+                own = [c.get("Id") for c in e if c.get("Id") is not None]
+                assert len(own) == len(set(own)), e.tag
+        racks, groups = list(ls.iter("AudioEffectGroupDevice")), [t for t in ls.find("Tracks") if t.tag == "GroupTrack"]
+        chained = [e for e in ls.iter() if e.find("SideChain/RoutedInput/Routable/Target") is not None
+                   and e.find("SideChain/RoutedInput/Routable/Target").get("Value") != "AudioIn/None"]
+        main = [d.tag for d in ls.find("MainTrack/DeviceChain/DeviceChain/Devices")]
+        tp = ls.find("Transport")
+        assert float(tp.find("LoopLength").get("Value")) == man["total_beats"] and tp.find("LoopOn").get("Value") == "true"
+        if not full:
+            assert not racks and not groups and not chained and not main and not any(m["risky"] for m in tests)
+            continue
+        assert main == ["Eq8", "Compressor2"] and len(racks) == 5 and len(groups) == 1 and len(chained) == 14
+        for r in racks:
+            names = [b.find("Name/EffectiveName").get("Value") for b in r.find("Branches")]
+            assert names[0] == "Dry" and names[1] in ("Harmonics", "Octave") and [b.get("Id") for b in r.find("Branches")] == ["0", "1"]
+            wet = [d.tag for d in r.find("Branches")[1].find("DeviceChain")[0].find("Devices")]
+            assert wet == (["Saturator", "Eq8"] if names[1] == "Harmonics" else ["Eq8", "Roar", "Eq8"])
+        r60 = by[next(n for n in by if "harmonics rack 60" in n)].find("DeviceChain/DeviceChain/Devices/AudioEffectGroupDevice")
+        assert [float(b.find("MixerDevice/Volume/Manual").get("Value")) for b in r60.find("Branches")] == [1.0, 0.6]
+        key = by["Duck key"]
+        assert len(list(key.iter("AudioClip"))) == 15 and float(key.find("DeviceChain/Mixer/Volume/Manual").get("Value")) < 0.001
+        assert {e.find("SideChain/RoutedInput/Routable/Target").get("Value") for e in chained} == {f"AudioIn/Track.{key.get('Id')}/PostFxOut"}
+        assert all(e.find("SideChain/OnOff/Manual").get("Value") == "true" for e in chained)
+        order = [t for t in ls.find("Tracks")]
+        gi = order.index(groups[0])
+        members = [t for t in tr if t.find("TrackGroupId").get("Value") == groups[0].get("Id")]
+        assert members == order[gi + 1:gi + 3] and all(t.find("DeviceChain/AudioOutputRouting/Target").get("Value") == "AudioOut/GroupTrack" for t in members)
+        assert [d.tag for d in groups[0].find("DeviceChain/DeviceChain/Devices")] == ["Compressor2"]
+        assert len(groups[0].find("Slots")) == len(ls.find("Scenes")) and len(groups[0].find("DeviceChain/Mixer/Sends")) == 2
+        assert all(t.find("DeviceChain/AudioOutputRouting/Target").get("Value") == "AudioOut/Main" for t in tr if t not in members)
+        sat = by[next(n for n in by if "saturator type 3 drive 24" in n)].find("DeviceChain/DeviceChain/Devices/Saturator")
+        assert (sat.find("Type/Manual").get("Value"), float(sat.find("PreDrive/Manual").get("Value")), sat.find("ColorOn/Manual").get("Value")) == ("3", 24, "false")
+        df = by[next(n for n in by if n.endswith("delay filter 560 Hz width 9"))].find("DeviceChain/DeviceChain/Devices/Delay")
+        assert (float(df.find("Filter_Frequency/Manual").get("Value")), float(df.find("Filter_Bandwidth/Manual").get("Value")), float(df.find("DryWet/Manual").get("Value"))) == (560, 9, 1)
+        ET.tostring(ls)
+
+
+def test_mashup_export_extras_are_off_until_asked_for(tmp_path, monkeypatch):
+    """The rest of the mixer as Live devices (harmonics, duck, glue, master) is written only with extras: without it
+    the set is today's. With it: a track with harmonics gets a rack (its EQ on the dry chain, the shaper and filters on
+    the other, both turned down by the part's level compensation times the delay's make-up, which then isn't in the
+    clip's gain); the bass gets a device keyed from the drums track; drums and tops play into a group track with a
+    compressor, the tops moved up beside the drums; Main gets the master chain and its fader at 0.9."""
+    import xml.etree.ElementTree as ET
+    from digitalcrate import als, mixfx
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    try:
+        als.devices_ok(); als._rack_template(); als._group_template()
+        for n in ("Saturator", "Roar", "Compressor", "Multiband Dynamics"):
+            als.device(n)
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live 12 Suite installed, with its presets, lessons and templates")
+    dest = tmp_path / "ableton" / "Mashups" / "Unit extras"
+    A["slots"]["other"].update(eq=[3, 0, 0], harm=0.5, dly=0.25)
+    A["slots"]["bass"].update(harm=0.8, hk="oct")
+    plain = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False)
+    lp = _live_set(dest / plain["als"])
+    assert "extras" not in plain["effects"] and not list(lp.iter("AudioEffectGroupDevice")) and not list(lp.iter("GroupTrack"))
+    assert not len(lp.find("MainTrack/DeviceChain/DeviceChain/Devices"))
+    r = stems.export("Unit extras", 100, "C", [dict(A, duck=dict(bass=dict(on=True, db=6))), B, C], reveal=False, extras=True)
+    assert r["effects"]["extras"] == dict(duck=1, glue=2, harmonics=2, master=1)
+    ls = _live_set(dest / r["als"])
+    order = [t for t in ls.find("Tracks") if t.tag != "ReturnTrack"]
+    names = [(t.tag, t.find("Name/EffectiveName").get("Value").split(" ")[0]) for t in order]
+    assert names == [("GroupTrack", "Drums"), ("AudioTrack", "Drums"), ("AudioTrack", "Tops"), ("AudioTrack", "Other"), ("AudioTrack", "Bass")]
+    grp, drums, tops, other, bass = order
+    assert drums.find("TrackGroupId").get("Value") == tops.find("TrackGroupId").get("Value") == grp.get("Id")
+    assert other.find("TrackGroupId").get("Value") == "-1" and [d.tag for d in grp.find("DeviceChain/DeviceChain/Devices")] == ["Compressor2"]
+    devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
+    assert [d.tag for d in devs(other)] == ["AudioEffectGroupDevice", "Delay"] and [d.tag for d in devs(bass)] == ["AudioEffectGroupDevice", "MultibandDynamics"]
+    rk = devs(other)[0]
+    chains = [(b.find("Name/EffectiveName").get("Value"), [d.tag for d in b.find("DeviceChain")[0].find("Devices")],
+               float(b.find("MixerDevice/Volume/Manual").get("Value"))) for b in rk.find("Branches")]
+    import soundfile as sf
+    x, sr = sf.read(next(other.iter("AudioClip")).find("SampleRef/FileRef/Path").get("Value"), dtype="float64", always_2d=True)
+    comp = mixfx.harm_comp(x.T, mixfx.harm_path(x.T, sr, "drive"), 0.5)
+    assert [c[:2] for c in chains] == [("Dry", ["Eq8"]), ("Harmonics", ["Saturator", "Eq8"])]
+    assert abs(chains[0][2] - comp * 1.25) < 1e-4 and abs(chains[1][2] - 0.5 * comp * 1.25) < 1e-4
+    assert abs(float(next(other.iter("AudioClip")).find("SampleVolume").get("Value")) - 1) < 1e-4       # the make-up is on the rack
+    assert [d.tag for d in devs(bass)[0].find("Branches")[1].find("DeviceChain")[0].find("Devices")] == ["Eq8", "Roar", "Eq8"]
+    assert devs(bass)[1].find("SideChain/RoutedInput/Routable/Target").get("Value") == f"AudioIn/Track.{drums.get('Id')}/PostFxOut"
+    main = ls.find("MainTrack")
+    assert [d.tag for d in main.find("DeviceChain/DeviceChain/Devices")] == ["Eq8", "Compressor2", "Compressor2"]
+    assert abs(float(main.find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 0.9) < 1e-6
+    thr = [20 * np.log10(float(d.find("Threshold/Manual").get("Value"))) for d in main.find("DeviceChain/DeviceChain/Devices") if d.tag == "Compressor2"]
+    assert abs(thr[0] - (-18 + 0.915)) < 0.01 and abs(thr[1] - (-3 + 0.915)) < 0.01
+    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
+    assert len(grp.find("Slots")) == len(ls.find("Scenes")) == 3
+    some = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, extras=["harmonics"], glue=False, master=False)
+    l2 = _live_set(dest / some["als"])
+    assert some["effects"]["extras"] == dict(harmonics=2) and not list(l2.iter("GroupTrack")) and not list(l2.iter("MultibandDynamics"))
+    off = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, extras=True, glue=False, master=False)
+    assert off["effects"]["extras"] == dict(duck=1, glue=0, harmonics=2, master=0)
+    assert "extras" not in stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, effects="rendered", extras=True)["effects"]
+    with pytest.raises(ValueError):
+        stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, extras=["sparkle"])
+    ET.tostring(ls)
+
+
 def test_the_reverb_impulse_response_is_the_pages():
     """reverb_ir follows the page's makeIR: the same seeded noise (its first draws checked against the generator run
     by hand), silent through the pre-delay, unit energy per channel, the length from the decay, the same every time."""

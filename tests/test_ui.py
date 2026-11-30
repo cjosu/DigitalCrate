@@ -4530,3 +4530,63 @@ def test_a_held_hit_changes_pitch_where_an_area_begins(site, page):
     assert src[1]["from"] == pytest.approx(src[0]["from"] + 2 * st * q, abs=2e-3)    # going on from where it had got to
     assert src[2]["from"] == pytest.approx(src[1]["from"] + 2 * st * q * 2 ** (2 / 12), abs=2e-3)
     page.evaluate("CRATE.mxPlay(false)")
+
+
+def test_the_mixer_port_matches_the_page(page):
+    """digitalcrate.mixfx against the page's own audio graph, rendered offline in the browser: a channel made by
+    BLEND.mkChain with harmonics (driven, then the octave), a bass ducked by a drums channel, and the master chain.
+    The same test signals are made on both sides."""
+    from digitalcrate import mixfx
+    js = """async ({kind}) => {
+      const sr = 44100, n = sr * 2, ctx = new OfflineAudioContext(1, n, sr);
+      const tone = (f, a, from, to) => { const b = new Float32Array(n); for (let i = Math.floor(from * sr); i < Math.floor(to * sr); i++) b[i] = a * Math.sin(2 * Math.PI * f * i / sr); return b; };
+      const add = (...xs) => { const o = new Float32Array(n); xs.forEach(x => { for (let i = 0; i < n; i++) o[i] += x[i]; }); return o; };
+      const src = d => { const b = ctx.createBuffer(1, n, sr); b.copyToChannel(d, 0); const s = ctx.createBufferSource(); s.buffer = b; s.start(); return s; };
+      const BL = window.BLEND, base = { gain: 1, eq: [0, 0, 0], send: 0, fb: 0.35, harm: 0, hk: 'drive', rev: 0, delay: 0.1, key: false, duck: 0 };
+      if (kind === 'drive' || kind === 'oct') {
+        const x = add(tone(70, 0.2, 0, 1), tone(180, 0.1, 0.5, 2), tone(90, 0.02, 1, 2));
+        const c = BL.mkChain(ctx, ctx.destination, BL.duckBus(ctx));
+        src(x).connect(c.in);
+        BL.applyChain(c, { ...base, harm: 0.6, hk: kind }, 0);
+        return Array.from((await ctx.startRendering()).getChannelData(0));
+      }
+      if (kind === 'duck') {
+        const bus = BL.duckBus(ctx), sink = ctx.createGain(); sink.gain.value = 0; sink.connect(ctx.destination);
+        const drums = BL.mkChain(ctx, sink, bus), bass = BL.mkChain(ctx, ctx.destination, bus);
+        src(add(tone(55, 0.5, 0.3, 0.5), tone(55, 0.5, 0.9, 1.1), tone(55, 0.03, 1.5, 1.7))).connect(drums.in);
+        src(add(tone(70, 0.25, 0, 2), tone(700, 0.1, 0, 2))).connect(bass.in);
+        BL.applyChain(drums, { ...base, key: true }, 0);
+        BL.applyChain(bass, { ...base, duck: 9 }, 0);
+        return Array.from((await ctx.startRendering()).getChannelData(0));
+      }
+      const chain = await window.CRATE.masterChain(ctx);
+      src(add(tone(200, 0.6, 0.2, 0.8), tone(200, 0.05, 0.8, 1.4), tone(3000, 0.9, 1.4, 1.7))).connect(chain.in);
+      chain.out.connect(ctx.destination);
+      return Array.from((await ctx.startRendering()).getChannelData(0));
+    }"""
+    sr = 44100
+    n = sr * 2
+    i = np.arange(n)
+    def tone(f, a, lo, hi):
+        b = np.zeros(n); s = slice(int(lo * sr), int(hi * sr)); b[s] = a * np.sin(2 * np.pi * f * i[s] / sr)
+        return b
+    near = lambda got, want, frm, tol: float(np.abs(np.asarray(got)[frm:] - want[frm:]).max()) < tol * float(np.abs(want[frm:]).max())
+    settle = int(0.3 * sr)                                                  # (the page eases its settings in over the first moments)
+    x = tone(70, 0.2, 0, 1) + tone(180, 0.1, 0.5, 2) + tone(90, 0.02, 1, 2)
+    for kind in ("drive", "oct"):
+        got = page.evaluate(js, {"kind": kind})
+        want = x + 0.6 * mixfx.harm_path(x, sr, kind)
+        assert near(got, want, settle, 0.02), kind
+    got = page.evaluate(js, {"kind": "duck"})
+    key = tone(55, 0.5, 0.3, 0.5) + tone(55, 0.5, 0.9, 1.1) + tone(55, 0.03, 1.5, 1.7)
+    bass = tone(70, 0.25, 0, 2) + tone(700, 0.1, 0, 2)
+    want = mixfx.duck(bass, key, sr, 9)
+    assert near(got, want, settle, 0.02) and float(np.abs(want - bass)[settle:].max()) > 0.05   # (and it did duck)
+    got = np.asarray(page.evaluate(js, {"kind": "master"}))
+    m = tone(200, 0.6, 0.2, 0.8) + tone(200, 0.05, 0.8, 1.4) + tone(3000, 0.9, 1.4, 1.7)
+    want = mixfx.master(m / mixfx.MASTER_LEVEL, sr)                         # (masterChain is the chain without the mixer's own level)
+    env = lambda v: np.sqrt(np.convolve(np.asarray(v) ** 2, np.ones(441) / 441, "same"))
+    a, b = env(got), env(want)
+    loud = b > 0.01
+    assert float(np.abs(20 * np.log10(a[loud] / b[loud])).max()) < 0.5       # the same level all the way through
+    assert near(got, want, 0, 0.06)

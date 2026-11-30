@@ -209,12 +209,33 @@ SIXTEENTHS = {"1/16": 0, "1/8": 1, "3/16": 2, "1/4": 3}
 DEVICES = ("EQ Eight", "Delay", "Hybrid Reverb")
 
 
+def _core():
+    return template().parents[2] / "Core Library"
+
+
+_XML = {}
+
+
+def _cached(key, make):
+    """An element parsed once (Live's files don't change under us); every caller gets its own copy."""
+    if key not in _XML:
+        _XML[key] = make()
+    return copy.deepcopy(_XML[key])
+
+
 def device(name):
-    """Live's default preset of an audio effect, as its device element (a fresh copy)."""
-    f = template().parents[2] / "Core Library" / "Defaults" / "Audio Effects" / f"{name}.adv"
-    if not f.exists():
-        raise FileNotFoundError(f"Live's default {name} preset isn't where it is expected ({f.name})")
-    return ET.parse(gzip.open(f)).getroot()[0]
+    """Live's own preset of an audio effect, as its device element (a fresh copy): its default preset, or for a
+    device Live ships no default for (Compressor, Multiband Dynamics...) the first of its factory presets; the
+    builders below then set every value they depend on."""
+    def make():
+        f = _core() / "Defaults" / "Audio Effects" / f"{name}.adv"
+        if not f.exists():
+            more = sorted((_core() / "Devices" / "Audio Effects" / name).glob("*.adv"))
+            if not more:
+                raise FileNotFoundError(f"Live's {name} presets aren't where they are expected")
+            f = more[0]
+        return ET.parse(gzip.open(f)).getroot()[0]
+    return _cached(("device", name), make)
 
 
 def devices_ok():
@@ -226,6 +247,8 @@ def devices_ok():
 def _par(dev, name, value):
     el = dev.find(f"{name}/Manual")
     if el is None:
+        el = dev.find(name)  # (a plain setting, not a control that can be automated)
+    if el is None or el.get("Value") is None:
         raise KeyError(f"{dev.tag} has no parameter {name}")
     el.set("Value", ("true" if value else "false") if isinstance(value, bool) else f"{value:g}" if isinstance(value, int) else f"{float(value):.6f}")
 
@@ -326,6 +349,257 @@ def convolver(ir, dest, wet=1.0):
     return d
 
 
+# ---------------------------------------------------------------- the rest of the mixer: harmonics, duck, glue, master
+# Not switched on in the export yet (stems.export's extras): their settings are to be chosen from a bounce of the
+# second calibration set (livecal), which is also what proves that Live opens these elements. Structure from Live's
+# own files: Saturator and Roar from their default presets, Compressor and Multiband Dynamics from a factory preset,
+# an Audio Effect Rack as a set holds one (from a set in Live's lessons), a group track and a side-chain's routing
+# from Live's "Podcast & Radio" template.
+
+def saturator(kind=0, drive=0.0, out=0.0, wet=1.0):
+    """Saturator as a plain shaper: curve type `kind` (its Type index), drive and output in dB, the Color section,
+    the DC filter and the output clipper off."""
+    d = device("Saturator")
+    _par(d, "On", True); _par(d, "Type", int(kind)); _par(d, "PreDrive", float(drive)); _par(d, "PostDrive", float(out))
+    _par(d, "PreDcFilter", False); _par(d, "ColorOn", False); _par(d, "BaseDrive", 0.0); _par(d, "ColorDepth", 0.0)
+    _par(d, "PostClip", 0); _par(d, "DryWet", float(wet))
+    _set(d, "Oversampling", "true")
+    return d
+
+
+def roar(kind=0, amount=0.5, bias=0.0, trim=1.0):
+    """Roar as one shaper and nothing else: stage 1's curve `kind` (its Shaper_Type index), amount and bias; its
+    filter, tone, feedback, modulation and output compressor off or at rest; all wet."""
+    d = device("Roar")
+    _par(d, "On", True); _par(d, "Input_InputGain", 1.0); _par(d, "Input_ToneAmount", 0.0); _par(d, "Input_ColorOn", False)
+    _par(d, "Input_RoutingMode", 0)
+    _par(d, "Stage1_On", True); _par(d, "Stage1_Shaper_On", True); _par(d, "Stage1_Shaper_Type", int(kind))
+    _par(d, "Stage1_Shaper_Amount", float(amount)); _par(d, "Stage1_Shaper_Bias", float(bias)); _par(d, "Stage1_Shaper_Trim", float(trim))
+    _par(d, "Stage1_Filter_On", False)
+    _par(d, "Feedback_FeedbackAmount", 0.0); _par(d, "GlobalModulationAmount", 0.0)
+    _par(d, "Output_CompressionAmount", 0.0); _par(d, "Output_OutputGain", 1.0); _par(d, "Output_DryWet", 1.0)
+    return d
+
+
+def _sidechain(d, source):
+    """Switch a device's side-chain to another track's sound after its devices. source: (the track's Id, its name)."""
+    sc = d.find("SideChain")
+    if sc is None:
+        raise KeyError(f"{d.tag} has no side-chain")
+    _par(sc, "OnOff", bool(source))
+    r = sc.find("RoutedInput/Routable")
+    if source:
+        _set(r, "Target", f"AudioIn/Track.{int(source[0])}/PostFxOut")
+        _set(r, "UpperDisplayString", str(source[1])); _set(r, "LowerDisplayString", "Post FX")
+    else:
+        _set(r, "Target", "AudioIn/None"); _set(r, "UpperDisplayString", "No Output"); _set(r, "LowerDisplayString", "")
+    _par(sc, "RoutedInput/Volume", 1.0); _par(sc, "DryWet", 1.0)
+
+
+def compressor(threshold=-18.0, ratio=2.0, attack=30.0, release=250.0, knee=12.0, model=0, lookahead=0, makeup=0.0,
+               sidechain=None, sc_lowpass=None):
+    """Compressor: threshold and knee in dB, attack and release in ms, model 0 peak / 1 RMS, lookahead its index
+    (0, 1, 2 for 0, 1 and 10 ms), no automatic make-up. sidechain: (track Id, name) keys it from that track;
+    sc_lowpass: Hz, filters the key with the side-chain EQ's low-pass (taken to be SideChainEq_Mode 5)."""
+    d = device("Compressor")
+    _par(d, "On", True); _par(d, "Threshold", 10 ** (float(threshold) / 20)); _par(d, "Ratio", float(ratio))
+    _par(d, "ExpansionRatio", 1.0); _par(d, "Attack", float(attack)); _par(d, "Release", float(release))
+    _par(d, "AutoReleaseControlOnOff", False); _par(d, "Gain", float(makeup)); _par(d, "GainCompensation", False)
+    _par(d, "DryWet", 1.0); _par(d, "Model", int(model)); _par(d, "LogEnvelope", True); _par(d, "Knee", float(knee))
+    _par(d, "LookAhead", int(lookahead)); _par(d, "SideListen", False)
+    _sidechain(d, sidechain)
+    _par(d, "SideChainEq_On", bool(sc_lowpass))
+    if sc_lowpass:
+        _par(d, "SideChainEq_Mode", 5); _par(d, "SideChainEq_Freq", float(sc_lowpass)); _par(d, "SideChainEq_Q", 0.7071)
+    return d
+
+
+def multiband_low(split=120.0, threshold=-24.0, ratio=-0.75, attack=10.0, release=100.0, sidechain=None, peak=True, soft=False):
+    """Multiband Dynamics working on the lows only: the band under `split` Hz is compressed above `threshold` (dB)
+    by `ratio` (the device's own -1..1 number), the other two bands left alone. sidechain: (track Id, name)."""
+    d = device("Multiband Dynamics")
+    _par(d, "On", True); _par(d, "SplitLowMid", float(split)); _par(d, "SplitMidHigh", 6000.0)
+    _set(d, "SplitLowMidOn", "true"); _set(d, "SplitMidHighOn", "true")
+    _par(d, "SoftKnee", bool(soft)); _par(d, "EnvelopeIsPeak", bool(peak)); _par(d, "OutputGain", 0.0)
+    _par(d, "GlobalAmount", 1.0); _par(d, "GlobalTime", 1.0)
+    for b in ("Low", "Mid", "High"):
+        _par(d, f"Gain{b}", 0.0); _par(d, f"InputGain{b}", 0.0); _set(d, f"Solo{b}", "false"); _par(d, f"Active{b}", True)
+        _par(d, f"BelowThreshold{b}", -80.0); _par(d, f"BelowRatio{b}", 0.0)
+        _par(d, f"AboveThreshold{b}", float(threshold) if b == "Low" else 0.0)
+        _par(d, f"AboveRatio{b}", float(ratio) if b == "Low" else 0.0)
+        _par(d, f"Attack{b}", float(attack)); _par(d, f"Release{b}", float(release))
+    _set(d, "SideListen", "false")
+    _sidechain(d, sidechain)
+    return d
+
+
+def limiter(ceiling=-3.0, release=100.0):
+    """Limiter: its ceiling in dB, no gain, a fixed release in ms."""
+    d = device("Limiter")
+    _par(d, "On", True); _par(d, "Gain", 0.0); _par(d, "Ceiling", float(ceiling)); _par(d, "Release", float(release))
+    _par(d, "AutoRelease", False); _par(d, "Maximize", False)
+    return d
+
+
+def harm_filters(kind="drive", stage="post"):
+    """The filters round a harmonics shaper, as EQ Eights. drive: after it, two 110 Hz low cuts. oct: before it
+    ("pre") two 100 Hz high cuts; after it two 50 Hz low cuts and a 240 Hz high cut. (12 dB each: the mixer's
+    are pairs of 12 dB filters; Q as theirs.)"""
+    if kind != "oct":
+        return eq8([(1, 110, 0, 1.122), (1, 110, 0, 1.122)])
+    if stage == "pre":
+        return eq8([(6, 100, 0, 0.7071), (6, 100, 0, 0.7071)])
+    return eq8([(1, 50, 0, 0.7071), (1, 50, 0, 0.7071), (6, 240, 0, 0.7071)])
+
+
+def _rack_template():
+    """An empty Audio Effect Rack with one chain, as a Live set holds it: the smallest one in the sets Live ships
+    (its lessons), its devices, preset reference and macro names cleared."""
+    def make():
+        root = _core() / "Lessons"
+        for f in sorted(root.rglob("*.als"), key=lambda f: f.stat().st_size):
+            if b"AudioEffectGroupDevice" not in gzip.open(f).read():
+                continue
+            racks = [r for r in ET.parse(gzip.open(f)).getroot().iter("AudioEffectGroupDevice")
+                     if r.find("Branches") is not None and len(r.find("Branches")) and not len(r.find("ReturnBranches"))
+                     and not list(r.iter("KeyMidi"))]
+            if not racks:
+                continue
+            r = min(racks, key=lambda r: sum(1 for _ in r.iter()))
+            br = r.find("Branches")
+            for b in list(br)[1:]:
+                br.remove(b)
+            for dv in br[0].iter("Devices"):
+                for c in list(dv):
+                    dv.remove(c)
+            for e in r.iter("LastPresetRef"):
+                for c in list(e.find("Value")):
+                    e.find("Value").remove(c)
+            for e in r.iter("LomId"):
+                e.set("Value", "0")
+            for i in range(16):
+                if r.find(f"MacroDisplayNames.{i}") is not None:
+                    r.find(f"MacroDisplayNames.{i}").set("Value", f"Macro {i + 1}")
+            snaps = r.find("MacroVariations/MacroSnapshots")
+            if snaps is not None:
+                for c in list(snaps):
+                    snaps.remove(c)
+            _set(r, "UserName", "")
+            return r
+        raise FileNotFoundError("no Audio Effect Rack found in Live's lesson sets to build on")
+    return _cached(("rack",), make)
+
+
+def rack(chains, name=""):
+    """An Audio Effect Rack whose chains play side by side. chains: [(name, [device elements], volume as a gain)].
+    Ids inside are set when the rack is put on a track (_insert)."""
+    r = _rack_template()
+    _set(r, "UserName", name)
+    br = r.find("Branches")
+    proto = br[0]
+    br.remove(proto)
+    for k, (nm, devs, vol) in enumerate(chains):
+        b = copy.deepcopy(proto)
+        b.set("Id", str(k))
+        _set(b, "Name/EffectiveName", nm); _set(b, "Name/UserName", nm)
+        _set(b, "IsSelected", "true" if k == 0 else "false")
+        _set(b, "MixerDevice/Volume/Manual", f"{max(0.0003162277571, min(1.99, float(vol))):.6f}")
+        _set(b, "MixerDevice/Speaker/Manual", "true")
+        inner = b.find("DeviceChain")[0].find("Devices")
+        for i, d in enumerate(devs):
+            d.set("Id", str(i))
+            inner.append(d)
+        br.append(b)
+    return r
+
+
+def harmonics_rack(kind, amount, shaper, eq=None, level=1.0, gain=1.0):
+    """The mixer's harmonics as a rack of two chains: "Dry" (the part, with the mixer's EQ on it when eq is given:
+    the harmonics are taken before the EQ) and "Harmonics" (the shaper between its filters) at amount x level.
+    shaper: the device element standing in for the mixer's shaper (a Saturator for the driven sound, a Roar for
+    the octave); level: what that device needs on top to sit as loud as the mixer's path (from the calibration);
+    gain: a level for the whole rack (both chains), where the mixer turns the part down to make room."""
+    wet = ([harm_filters("oct", "pre")] if kind == "oct" else []) + [shaper, harm_filters(kind)]
+    return rack([("Dry", [mixer_eq(eq)] if eq and any(eq) else [], float(gain)),
+                 ("Octave" if kind == "oct" else "Harmonics", wet, float(amount) * float(level) * float(gain))], name="Harmonics")
+
+
+# The settings the export's extras use until the second calibration set has been bounced and read (livecal): first
+# guesses, NOT measured. shaper types are indexes into the devices' lists; level is the wet chain's trim.
+EXTRAS = dict(drive=dict(type=1, drive=24.0, level=1.0), oct=dict(type=6, amount=0.5, level=1.0),
+              duck=dict(device="multiband", threshold=-24.0, ratio=-0.75, attack=10.0, release=100.0),
+              glue=dict(model=0, knee=12.0), measured=False)
+MASTER_LEVEL = 0.9          # the mixer's own level before its master chain (mixfx.MASTER_LEVEL)
+
+
+def master_chain(glue=None, limiter=None):
+    """The mixer's master as devices for the Main track: a 30 Hz low cut and the 12 kHz shelf, the glue, the limiter
+    (both as Compressors: what the calibration is to confirm or correct). The mixer turns the mix down to 0.9 before
+    this chain; on Main the fader comes after the devices, so the thresholds are raised by that much and the fader
+    is to be set to 0.9. glue, limiter: the mixer's {threshold, knee, ratio, attack, release (seconds)}."""
+    import math
+    g = glue or dict(threshold=-18.0, knee=12.0, ratio=2.0, attack=0.03, release=0.25)
+    l = limiter or dict(threshold=-3.0, knee=0.0, ratio=20.0, attack=0.001, release=0.1)
+    up = -20 * math.log10(MASTER_LEVEL)
+    return [eq8([(1, 30, 0, 0.707), (5, 12000, -1.5, 0.7071)]),
+            compressor(g["threshold"] + up, g["ratio"], g["attack"] * 1000, g["release"] * 1000, g["knee"], EXTRAS["glue"]["model"]),
+            compressor(l["threshold"] + up, l["ratio"], l["attack"] * 1000, l["release"] * 1000, l["knee"])]
+
+
+def glue_device():
+    """The mixer's glue for a group of the drums and tops: a Compressor at its settings."""
+    return compressor(-18.0, 2.0, 30.0, 250.0, EXTRAS["glue"]["knee"], EXTRAS["glue"]["model"])
+
+
+def duck_device(source, depth=3.0):
+    """The bass duck as a device keyed from the drums track. source: (track Id, name). depth: the mixer's dB (not
+    yet mapped: the calibration is to say what threshold and ratio give which depth)."""
+    K = EXTRAS["duck"]
+    return multiband_low(120.0, K["threshold"], K["ratio"], K["attack"], K["release"], sidechain=source)
+
+
+def _group_template():
+    def make():
+        f = _core() / "Templates" / "Podcast & Radio.als"
+        if not f.exists():
+            raise FileNotFoundError("Live's Podcast & Radio template (the pattern for a group track) isn't there")
+        root = ET.parse(gzip.open(f)).getroot()
+        g = root.find("LiveSet/Tracks/GroupTrack")
+        if g is None:
+            raise FileNotFoundError("Live's Podcast & Radio template holds no group track")
+        for c in list(g.find("DeviceChain/DeviceChain/Devices")):
+            g.find("DeviceChain/DeviceChain/Devices").remove(c)
+        for e in g.iter("AutomationEnvelopes"):
+            for c in list(e.find("Envelopes") if e.find("Envelopes") is not None else ()):
+                e.find("Envelopes").remove(c)
+        return g
+    return _cached(("group",), make)
+
+
+def _group(gid, name, proto, n_scenes, color=0):
+    """A group track (Id gid) for a set whose audio tracks look like proto: as many sends as they have, a slot per
+    scene, no devices."""
+    g = _group_template()
+    g.set("Id", str(gid))
+    _set(g, "Name/EffectiveName", name); _set(g, "Name/UserName", name); _set(g, "Color", color)
+    _set(g, "TrackGroupId", -1); _set(g, "TrackUnfolded", "true")
+    sends = g.find("DeviceChain/Mixer/Sends")
+    for c in list(sends):
+        sends.remove(c)
+    for h in proto.find("DeviceChain/Mixer/Sends"):
+        sends.append(copy.deepcopy(h))
+    slots = g.find("Slots")
+    sp = copy.deepcopy(slots[0])
+    for c in list(slots):
+        slots.remove(c)
+    for k in range(n_scenes):
+        e = copy.deepcopy(sp)
+        e.set("Id", str(k))
+        slots.append(e)
+    _set(g, "DeviceChain/Mixer/Volume/Manual", "1"); _set(g, "DeviceChain/Mixer/Speaker/Manual", "true")
+    return g
+
+
 def _renumber(el, nxt):
     """Fresh set-wide ids for everything automation can point at inside el. -> the next free id"""
     for e in el.iter():
@@ -363,7 +637,7 @@ def _slots(csl, n):
         csl.append(s)
 
 
-def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True):
+def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True, groups=(), main=None):
     """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
     tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
     A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
@@ -371,6 +645,12 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     false), delay: {note, feedback, amount} (a Delay), reverb: {ir: a WAV under dest, wet: its level beside the dry
     sound} (a Hybrid Reverb playing that impulse response: convolver). In that order on the track. The returns and
     every send stay as Live's template has them.
+    Beyond those (the calibration set, and the export's extras): a track's harm: {kind, amount, gain} (the harmonics
+    rack, with the EQ inside it); a track's devices: device elements put after them,
+    or functions of `ids` (a {track index: its Id in the set} dict) returning one, for a device that listens to
+    another track; a track's group: the index into groups of the group track it plays into. groups: [{label,
+    devices}], each written before its first member. main: {devices, volume} for the Main track. A clip's fade:
+    False switches its Fade off.
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -387,9 +667,24 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     nxt = int(ls.find("NextPointeeId").get("Value"))
     returns = [i for i, t in enumerate(list(tr_el)) if t.tag == "ReturnTrack"]
     cid = 0
+    ids = {k: 1000 + k for k in range(len(tracks))}
+    n_scenes = len(scenes) if scenes is not None else len(ls.find("Scenes"))
+    made = {}
     for k, tr in enumerate(tracks):
+        gi = tr.get("group")
+        if gi is not None and gi not in made:  # its group track comes first, then the members
+            g = _group(900 + int(gi), groups[gi].get("label") or "Group", proto, n_scenes)
+            nxt = _renumber(g, nxt)
+            nxt = _insert(g, [d(ids) if callable(d) else d for d in groups[gi].get("devices") or []], nxt)
+            tr_el.insert(len(tr_el) - len(returns), g)
+            made[gi] = 900 + int(gi)
         t = copy.deepcopy(proto)
         t.set("Id", str(1000 + k))
+        if gi is not None:
+            _set(t, "TrackGroupId", made[gi])
+            _set(t, "DeviceChain/AudioOutputRouting/Target", "AudioOut/GroupTrack")
+            _set(t, "DeviceChain/AudioOutputRouting/UpperDisplayString", "Group")
+            _set(t, "DeviceChain/AudioOutputRouting/LowerDisplayString", "")
         nxt = _renumber(t, nxt)
         _set(t, "Name/EffectiveName", tr["label"])
         _set(t, "Name/UserName", tr["label"])
@@ -402,13 +697,19 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
         devs = []
-        if tr.get("eq") is not None:
+        if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
+            h = tr["harm"]
+            K = EXTRAS["oct" if h["kind"] == "oct" else "drive"]
+            shaper = roar(K["type"], K["amount"]) if h["kind"] == "oct" else saturator(K["type"], K["drive"])
+            devs.append(harmonics_rack(h["kind"], h["amount"], shaper, tr.get("eq") if tr.get("eq_on", True) else None,
+                                       K["level"], h.get("gain", 1.0)))
+        elif tr.get("eq") is not None:
             devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
         if tr.get("delay"):
             devs.append(mixer_delay(tr["delay"].get("note"), tr["delay"].get("feedback", 0.35), tr["delay"]["amount"]))
         if tr.get("reverb"):
             devs.append(convolver(tr["reverb"]["ir"], dest, tr["reverb"]["wet"]))
-        devs.extend(tr.get("devices") or [])  # (device elements made by the caller: the calibration set's)
+        devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
 
@@ -418,6 +719,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             _set(clip, "SampleRef/FileRef/Path", str(c["file"]))
             _set(clip, "SampleRef/FileRef/OriginalFileSize", Path(c["file"]).stat().st_size)
             _set(clip, "SampleRef/LastModDate", int(Path(c["file"]).stat().st_mtime))
+            if c.get("fade") is False:
+                _set(clip, "Fade", "false")
             if c.get("pitch") and tpose is not None:
                 _transpose(clip, tpose.get("Id"), c["pitch"])
             return clip
@@ -457,8 +760,13 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             e = ET.SubElement(lo, "Locator", Id=str(k))
             for tag, v in (("LomId", "0"), ("Time", f"{beat:g}"), ("Name", nm), ("Annotation", ""), ("IsSongStart", "false")):
                 ET.SubElement(e, tag, Value=v)
+    mt = ls.find("MainTrack") if ls.find("MainTrack") is not None else ls.find("MasterTrack")
+    if main:
+        nxt = _insert(mt, [d(ids) if callable(d) else d for d in main.get("devices") or []], nxt)
+        if main.get("volume") is not None:
+            _set(mt, "DeviceChain/Mixer/Volume/Manual", f"{float(main['volume']):.6f}")
     ls.find("NextPointeeId").set("Value", str(nxt))
-    main = ls.find("MainTrack") if ls.find("MainTrack") is not None else ls.find("MasterTrack")
+    main = mt
     tempo = main.find("DeviceChain/Mixer/Tempo")
     _set(tempo, "Manual", f"{bpm:g}")
     tid = tempo.find("AutomationTarget").get("Id")

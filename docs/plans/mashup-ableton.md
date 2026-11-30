@@ -1,9 +1,9 @@
 # Plan: Mashup to Ableton Live
 
 Status: steps 1 and 2 (the Arrangement and Session View exports) built. Of step 4, the EQ, the delay and the reverb
-are written either as Live's devices on each track (the default; the set opens in Live, but it sounds different
-from the mixer and is to be calibrated) or rendered into the parts; harmonics, the duck, the master and the blends are planned
-here, not built. Step 3 is open.
+are written as Live's devices on each track (the default; fitted to a bounce of the first calibration set) or
+rendered into the parts. Harmonics, the bass duck, the glue and the master are built as devices too but switched off
+until a second calibration set has been bounced and read. The blends between snapshots are not built. Step 3 is open.
 
 ## How a mashup maps onto a Live set
 
@@ -131,6 +131,57 @@ each test's dry and wet gains, echo times in sixteenths, the gain per repeat, th
 frequencies, and how Live's reverb compares with our impulse response (gain, delay, likeness, length). The device
 mapping is then to be corrected from those numbers.
 
+**The rest of the mixer (built, switched off, waiting for a second bounce):** harmonics and octave, the bass duck,
+the glue and the master are written as Live devices only when `export(..., extras=...)` asks for them (True, or some
+of `harmonics`, `duck`, `glue`, `master`); the page doesn't ask yet. Their settings (`als.EXTRAS`) are first guesses,
+to be replaced from a bounce of the second calibration set, which also proves that Live opens the new structures.
+
+| Mixer | In Live | State |
+| --- | --- | --- |
+| Harmonics (the driven sound): the part x6 into tanh(3x), two 110 Hz high-passes, x 0.35 x amount, added to the part | an Audio Effect Rack on the track: chain "Dry" (the mixer's EQ on it, since the harmonics are taken before the EQ), chain "Harmonics" (Saturator, then an EQ Eight with two 110 Hz low cuts) at amount x a trim | which Saturator curve and drive is closest, and the trim: from the bounce |
+| Octave: the lows under 100 Hz turned the same way up, tidied by 50 Hz and 240 Hz filters, x 1.35 x amount | the same rack with EQ Eight (two 100 Hz high cuts), Roar as one shaper, EQ Eight (two 50 Hz low cuts, a 240 Hz high cut). Saturator has no rectifier (its "Rectifier" preset is a hard curve); Roar's shaper list is expected to | which Roar shaper type and amount rectifies: from the bounce. Needs Suite |
+| The level compensation for harmonics (`harmComp`) | worked out from the part's audio (`mixfx.harm_comp`) and put on both chains of the rack, with the delay's and reverb's make-up, so the shaper gets the part at its own level | built |
+| Duck: the drums' lows (under 100 Hz, rectified, smoothed at 20 Hz, x13, held at 1) push the bass's 120 Hz shelf down by up to the depth | Multiband Dynamics on the bass, its band under 120 Hz compressed, keyed from the drums track (side-chain "Post FX") | threshold, ratio and times for each depth: from the bounce. A compressor can't hold its reduction at a fixed depth as the mixer does, so this stays an approximation |
+| Vocal and drum dips (a shelf and six or seven bands on Tops and Other, each band following the same band of the voice or drums) | no counterpart: it would take a side-chained device per band per track, and none of Live's follows a band of another track into an EQ band | not built |
+| Glue: Web Audio's compressor (-18 dB, knee 12, ratio 2, 30 ms, 250 ms) on Drums and Tops together | a group track round those tracks (the tops moved up beside the drums) with a Compressor | peak or RMS, threshold and knee: from the bounce |
+| Master: x 0.9, 30 Hz high-pass, 12 kHz shelf -1.5 dB, the glue's compressor, a limiter (-3 dB, ratio 20) | on the Main track: EQ Eight, a Compressor, a second Compressor as the limiter (or Limiter, whichever the bounce favors); the Main fader at 0.9 and the thresholds 0.92 dB higher, since Live's fader comes after its devices | from the bounce |
+
+`mixfx.py` holds a Python version of each of these paths (`drive_path`, `octave_path`, `harm_comp`, `duck`,
+`compressor`, `glue`, `master`), checked against the page's own audio graph rendered in the browser
+(`test_the_mixer_port_matches_the_page`). One thing that check found: the browser's oversampled shaper answers 192
+samples late (at 44.1 kHz), so the mixer's driven harmonics are 4 ms behind the part; Live compensates its devices'
+delays, so its rack won't have that.
+
+**Calibration 2 (`python -m digitalcrate.livecal`):** writes `Mashups/_Calibration2/` in the Ableton samples folder:
+`Calibration 2.als` (94 tests, 253 bars at 120 BPM, 8 min 26 s) and `Calibration 2 safe.als` (the first 73 tests, 190
+bars, 6 min 20 s), each with its manifest, the signals under `Parts/` and the mixer's own version of each test under
+`Expected/`. One track per test, each in its own stretch of the Arrangement; signals start a beat into their clip and
+the clips' Fade is off, so nothing hangs on a clip's first samples (the first set's click was lost to Live's fade-in).
+
+| Tests | Signal | What it settles |
+| --- | --- | --- |
+| Delay filter: 200 to 1100 Hz x width 7, 8, 9 (18), two with feedback | sine sweep | the frequency and width closest to the mixer's 4.5 kHz low-pass |
+| Hybrid Reverb at Dry/Wet 10, 25, 75, 90% and blend 0, 25, 75, 100% (8) | sine sweep | its Dry/Wet curve; whether the blend sets the level in convolution-only routing |
+| Saturator: all 8 curve types at drive 24 dB, four of them also at 18 and 30 (16) | 80 Hz and 220 Hz at six levels | the curve and drive closest to tanh(18x), and its level |
+| Roar: all 12 shaper types at amount 50%, types 5 and 6 also at 25 and 100% (16) | the same | which type rectifies |
+| Compressor as the glue: threshold -18, -15, -12 x peak, RMS, and knee 6 (7); the limiter as a Compressor and as Limiter (2); the master chain as written (1) | a 200 Hz tone stepping between -30 and up to -1 dB | the settings closest to the mixer's compressor |
+| risky, at the end: the harmonics rack at 30, 60, 100% and the octave rack at 50, 100% (5) | the stepped tones | that racks open, and that a chain's volume is a plain gain |
+| risky: the duck as Multiband Dynamics over threshold x ratio and two releases (11), as a Compressor (3), a bass reference | a held 70 + 300 Hz bass, keyed by eight kick-like thumps on a track heard only by the side-chains | that a side-chain from another track opens; the setting for each depth |
+| risky: the glue on a group track with two member tracks (1); in the full set also an EQ Eight and a Compressor at rest on Main | the stepping tone | that a group track and devices on Main open |
+
+`livecal.analyze` reads the bounce: per test the measured numbers beside the mixer's, and per grid the settings
+ranked by distance to the mixer, the closest first. The distances: for filters the RMS difference in dB at ten
+frequencies; for shapers the RMS difference in dB of the first five harmonics of each tone at each level, after
+taking out the overall level difference (reported as the trim); for dynamics and the duck the RMS difference in dB
+between the gain-over-time curves. The first set's analysis now also works without the click, from the sweep.
+
+**Steps:** run `.venv/bin/python -m digitalcrate.livecal`; open `Calibration 2.als` in Live (if Live refuses it, open
+`Calibration 2 safe.als` and say what the full one reported); export the loop brace from the Main output as WAV at
+44.1 kHz, 32 bit, no normalizing, no dither, not as a loop; then
+`.venv/bin/python -m digitalcrate.livecal --analyze <bounce.wav>` (for the safe set name `manifest safe.json` as the
+second argument). The chosen settings then go into `als.py` (`mixer_delay`, `convolver`, `EXTRAS`) with the
+measurement noted, and the extras are switched on.
+
 **Order within step 4:** returns and sends (delay, reverb, harmonics) first: they are the most audible and share
 one mechanism (a return with devices, a send per track). Then EQ Eight per track. Then the duck. Blend automation
 last.
@@ -166,11 +217,11 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | EQ | carried over (track device, or baked) | EQ Eight with the same three bands; off when the slot's EQ is off. The first snapshot's settings |
 | Delay | carried over (track device, or baked) | a Delay on the track: note value, feedback, filter, and Dry/Wet from the amount (the clips' gain makes up the dry). Close, not identical: Live's filter is a band-pass. The first snapshot's settings |
 | Reverb | carried over (track device, or baked) | a Hybrid Reverb on the track playing the mixer's impulse response, Dry/Wet from the amount (the clips' gain makes up the dry). In Live it also reverberates the delay's echoes, which the mixer doesn't. The level against the mixer's is unconfirmed. The first snapshot's settings |
-| Harmonics, Octave | possible, not built | a return with Saturator and EQ Eight (step 4); Octave's clean octave would need its own chain |
-| Duck | possible, not built | Multiband Dynamics sidechained from Drums (step 4) |
+| Harmonics, Octave | built, off until calibrated (`extras`) | a rack on the track: the part beside a Saturator (driven) or Roar (octave) between EQ Eights (step 4) |
+| Duck | built for the bass, off until calibrated (`extras`); the vocal and drum dips have no counterpart | Multiband Dynamics on the bass, keyed from the drums track (step 4) |
 | FX switch | carried over | FX off: the set is written dry |
 | A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
-| Master, Glue | possible, not built | Glue Compressor and Limiter on the main track; Glue as a group or bus compressor on Drums and Tops |
+| Master, Glue | built, off until calibrated (`extras`) | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
 | Pan | nothing to carry | the mixer has no pan |
 | Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

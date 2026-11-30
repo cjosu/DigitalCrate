@@ -2904,7 +2904,7 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=False, glue=True, master=True):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -2916,6 +2916,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     loop's end wrapped into its start; each section's clip has that section's own settings; no devices. "dry" (also
     False) leaves them out. reverb: the mixer's {type, decay}. Harmonics, the ducks, the master and the blends are
     never written. The result's effects: {mode, eq, delay, reverb: how many tracks, note: why a mode fell back}.
+    extras: with effects "live", the rest of the mixer as devices too: True, or some of "harmonics", "duck", "glue",
+    "master". Off by default: their settings (als.EXTRAS) are first guesses until the second calibration set
+    (livecal) has been bounced and read. harmonics: a rack on the track (the part beside its driven or octave copy),
+    the part's level compensation on the rack's chains; duck: a device on each bass track keyed from the drums track
+    (a section's duck: {slot id: {on, db}} can switch it off); glue: a group track round the drums and tops with a
+    compressor, when `glue`; master: the master chain on the Main track, its fader at 0.9, when `master`.
     areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
     "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
     changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
@@ -2945,6 +2951,23 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         except (FileNotFoundError, KeyError, OSError) as e:
             mode, fx_note = "dry", f"none: {e}"
     effects = mode == "live"
+    ALL = ("harmonics", "duck", "glue", "master")
+    extras = set(ALL if extras is True else () if not extras else [extras] if isinstance(extras, str) else extras) if effects else set()
+    if extras - set(ALL):
+        raise ValueError(f"unknown extras {sorted(extras - set(ALL))}: {', '.join(ALL)}")
+    if extras:
+        try:
+            if "harmonics" in extras:
+                _als._rack_template(); _als.device("Saturator"); _als.device("Roar")
+            if "duck" in extras:
+                _als.device("Multiband Dynamics")
+            if "glue" in extras:
+                _als._group_template()
+            if extras & {"glue", "master"}:
+                _als.device("Compressor")
+        except (FileNotFoundError, KeyError, OSError) as e:
+            extras, fx_note = set(), f"extras left out: {e}"
+    roles_of = {}
     rev_kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
     rev_decay = (reverb or {}).get("decay")
     used = dict(eq=set(), delay=set(), reverb=set())
@@ -3043,12 +3066,29 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
+                roles_of[sid] = role
+                amount = max(0.0, min(1.0, float(p.get("harm") or 0)))
+                if "harmonics" in extras and amount > 0:
+                    import soundfile as sf
+                    from . import mixfx
+                    kind = "oct" if p.get("hk") == "oct" else "drive"
+                    y, ysr = sf.read(str(f), dtype="float64", always_2d=True)
+                    comp = 1.0 if p.get("hup") else mixfx.harm_comp(y.T, mixfx.harm_path(y.T, ysr, kind), amount)
+                    tracks[sid]["harm"] = dict(kind=kind, amount=amount, gain=float(comp))
+                d = (sec.get("duck") or {}).get(sid) or {}
+                if "duck" in extras and role == "bass" and d.get("on") is not False:
+                    tracks[sid]["duck_db"] = max(0.0, min(12.0, float(d["db"]))) if d.get("db") is not None else 3.0
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's, at its 50%, to 0.707
             # (als.delay_wet, als.HR_HALF, both measured in Live); one after the other, the two make-ups multiply)
             from .als import HR_HALF
             makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 / HR_HALF if tr.get("send") else 1)
+            if tr.get("harm"):  # a shaper must get the part at its own level: the make-up goes after it, on the rack's chains
+                if "made_up" not in tr["harm"]:
+                    tr["harm"]["gain"] *= makeup
+                    tr["harm"]["made_up"] = True
+                makeup = 1
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
             n_areas += len(ar)
@@ -3074,12 +3114,38 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 if not f.exists():
                     sf.write(str(f), (ir * g).T, C.SR, subtype="FLOAT")
                 t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
+    groups, main, written = [], None, {}
+    for t_ in out_tracks:
+        (t_.get("harm") or {}).pop("made_up", None)
+    if "glue" in extras and glue:
+        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops")]
+        if members:  # a group's tracks sit together, after their group track: the tops move up beside the drums
+            at = order.index(members[0])
+            order[:] = [s_ for s_ in order[:at] if s_ not in members] + members + [s_ for s_ in order[at:] if s_ not in members]
+            groups.append(dict(label="Drums", devices=[_als.glue_device()]))
+            for sid in members:
+                tracks[sid]["group"] = 0
+            out_tracks = [tracks[sid] for sid in order]
+            written["glue"] = len(members)
+    if "duck" in extras:
+        drums = next((k for k, sid in enumerate(order) if roles_of.get(sid) == "drums"), None)
+        for sid in order:
+            if drums is not None and tracks[sid].get("duck_db"):
+                tracks[sid]["devices"] = [lambda ids, db=tracks[sid]["duck_db"], src=drums: _als.duck_device((ids[src], "Drums"), db)]
+                written["duck"] = written.get("duck", 0) + 1
+    if "master" in extras and master:
+        main = dict(devices=_als.master_chain(), volume=_als.MASTER_LEVEL)
+        written["master"] = 1
+    if "harmonics" in extras:
+        written["harmonics"] = sum(1 for t_ in out_tracks if t_.get("harm"))
     als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
-                       arrangement=layout != "session")
+                       arrangement=layout != "session", groups=groups, main=main)
     fx = dict(mode=mode, eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
               reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
     if fx_note:
         fx["note"] = fx_note
+    if extras:
+        fx["extras"] = dict({k_: 0 for k_ in sorted(extras)}, **written)
     if reveal:
         import subprocess
         subprocess.run(["open", "-R", str(als)])

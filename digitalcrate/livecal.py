@@ -185,6 +185,23 @@ def _fit(out, want, max_lag):
     return lag, gain, corr
 
 
+def _deconv(seg, ref, sr, lo=45.0, hi=15000.0):
+    """What a test did to a click, worked out from what it did to the reference slot's signal: seg's spectrum over
+    ref's, inside the band the sweep covers, as a response in time (it wraps: what comes before 0 is at the end)."""
+    n = len(ref)
+    f = np.fft.rfftfreq(n, 1 / sr)
+    X, Y = np.fft.rfft(ref), np.fft.rfft(seg, n)
+    H = np.where((f >= lo) & (f <= hi), Y * np.conj(X) / (np.abs(X) ** 2 + 1e-12), 0)
+    return np.fft.irfft(H, n)
+
+
+def _sweep_gain(ref, man, sr):
+    """How loud the reference slot's sweep came out, against how loud it was written (1 = as written)."""
+    a = int(round(man["sweep_at_beats"] * 60.0 / man["bpm"] * sr))
+    seg = ref[a:a + int(man["sweep"]["seconds"] * sr)]
+    return float(np.abs(seg).max()) / man["sweep"]["amplitude"] if len(seg) else 0.0
+
+
 def analyze(wav, man):
     """What Live did in each test, from the bounce of the calibration set.
     wav: the exported file (the whole loop brace, from bar 1). man: manifest.json's path, or its content with "dir"
@@ -196,6 +213,8 @@ def analyze(wav, man):
     if not isinstance(man, dict):
         f = Path(man)
         man = dict(json.loads(f.read_text()), dir=str(f.parent))
+    if man.get("version") == 2:
+        return analyze2(wav, man)
     y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
     x = y[:, 0]
     beat = 60.0 / man["bpm"] * sr
@@ -205,23 +224,34 @@ def analyze(wav, man):
     segs = {t["name"]: x[int(round(t["start_beat"] * beat)):int(round(t["start_beat"] * beat)) + slot] for t in man["tests"]}
     ref = segs["reference"]
     p0, a0 = _peak(ref, 0, int(0.25 * sr))
-    if abs(a0) < 1e-6:
-        raise ValueError("no click found at the start of the bounce: was the whole set exported from bar 1?")
+    read_from = "click"
+    if abs(a0) < 0.2 * man["impulse"] * max(1e-9, _sweep_gain(ref, man, sr)):
+        # no click (Live fades a clip in, which takes its first sample away): every test's answer to a click is worked
+        # out from its sweep instead, against the reference slot's sweep
+        if not np.abs(ref).max() > 1e-6:
+            raise ValueError("the bounce is silent where the reference test should be: was the whole set exported from bar 1?")
+        read_from = "sweep"
+        segs = {k: man["impulse"] * np.roll(_deconv(v, ref, sr), 64) for k, v in segs.items() if len(v) == len(ref)}
+        ref = segs["reference"]
+        p0, a0 = _peak(ref, 64, 32)
     lead = 64
     win = lambda seg, at: np.pad(seg, (lead, W))[int(at):int(at) + W]  # W samples from `lead` before `at`
     rwin = win(ref, p0)
-    out = dict(reference=dict(click_at_samples=p0, click=round(a0, 5), gain_db=round(float(20 * np.log10(abs(a0) / man["impulse"])), 2), sr=sr))
+    out = dict(reference=dict(click_at_samples=p0, click=round(a0, 5), gain_db=round(float(20 * np.log10(abs(a0) / man["impulse"])), 2), sr=sr,
+                              read_from=read_from))
     ir, echo_at = None, {}
     for t in man["tests"]:
         if t["kind"] == "reference":
             continue
-        s, P, r = segs[t["name"]], t["params"], {}
+        s, P, r = segs.get(t["name"], np.zeros(0)), t["params"], {}
         if len(s) < slot // 2:
             out[t["name"]] = dict(error="the bounce ends before this test")
             continue
         if t["kind"] in ("drywet", "time", "feedback", "filter"):
             _, dry = _peak(s, p0, 4)
             far, end = int(p0 + 0.4 * six), int(p0 + (man["sweep_at_beats"] - 1) * beat)  # (after the click, before the sweep)
+            if read_from == "sweep":
+                end = int(p0 + 20 * six)
             if t["kind"] == "filter":  # a filtered echo has no sharp peak: its time is the same setting's, unfiltered
                 e1 = p0 + echo_at.get(int(P["sync"]), int(round(2 * six)))
                 w1 = _peak(s, e1, 64)[1]
@@ -271,16 +301,550 @@ def analyze(wav, man):
     return out
 
 
+# ---------------------------------------------------------------- the second calibration set
+# What the first left open, and everything the export doesn't carry yet: the Delay's filter, Hybrid Reverb's Dry/Wet
+# and blend, stand-ins for the mixer's harmonics (Saturator) and octave (Roar), its glue and limiter (Compressor,
+# Limiter), the bass duck (Multiband Dynamics or a Compressor keyed from the drums), and the structures they need
+# (racks, a side-chain from another track, a group track, devices on Main). Most tests are one of a grid of settings;
+# analyze2 ranks each grid by how far it is from the mixer's own sound for the same signal (mixfx), written beside
+# the set as "expected" audio. Signals start a beat into their clip and the clips' Fade is off, so nothing depends on
+# a clip's first samples.
+
+LEAD_BEATS = 1
+LEVELS = (-36, -30, -24, -18, -12, -6)                 # dB, the stepped tones
+TONES = (80.0, 220.0)
+TONE_S, TONE_GAP = 0.35, 0.05
+DYN = ((-30, 0.5), (-12, 0.6), (-30, 0.6), (-6, 0.6), (-30, 0.6), (-1, 0.6), (-30, 0.6))   # (dB, seconds) of a 200 Hz tone
+DYN_HZ = 200.0
+DUCK_DBS = (3, 6, 9, 12)
+BASS_HZ, BASS_HI = 70.0, 300.0
+SLOTS = dict(sweep=8, levels=12, dyn=12, bass=12, key=12)   # beats
+
+
+def _beats(b, sr):
+    return int(round(b * 60 / BPM * sr))
+
+
+def _tone(hz, db, secs, sr, fade=0.015):
+    t = np.arange(int(secs * sr)) / sr
+    y = 10 ** (db / 20) * np.sin(2 * np.pi * hz * t)
+    f = int(fade * sr)
+    y[:f] *= np.linspace(0, 1, f); y[-f:] *= np.linspace(1, 0, f)
+    return y
+
+
+def signals(sr=None):
+    """The second set's test signals, each as long as its slot and starting a beat in. -> {name: float64 (n,)}
+    sweep: the 1 s sine sweep. levels: 80 Hz then 220 Hz, each at six levels, then 60 + 90 Hz together.
+    dyn: a 200 Hz tone stepping between quiet and loud. key: eight kick-like thumps, four loud then four quiet.
+    bass: 70 Hz and 300 Hz held."""
+    sr = int(sr or C.SR)
+    lead = _beats(LEAD_BEATS, sr)
+    out = {k: np.zeros(_beats(b, sr)) for k, b in SLOTS.items()}
+    f0, f1, T, amp = SWEEP
+    t = np.arange(int(T * sr)) / sr
+    k = np.log(f1 / f0)
+    sw = amp * np.sin(2 * np.pi * f0 * T / k * (np.exp(t / T * k) - 1))
+    fd = int(0.005 * sr)
+    sw[:fd] *= np.linspace(0, 1, fd); sw[-fd:] *= np.linspace(1, 0, fd)
+    out["sweep"][lead:lead + len(sw)] = sw
+    at = lead
+    for hz in TONES:
+        for db in LEVELS:
+            y = _tone(hz, db, TONE_S, sr)
+            out["levels"][at:at + len(y)] = y
+            at += int((TONE_S + TONE_GAP) * sr)
+    y = _tone(60.0, -12, 0.5, sr) + _tone(90.0, -12, 0.5, sr)
+    out["levels"][at:at + len(y)] = y
+    at = lead
+    for db, secs in DYN:
+        y = _tone(DYN_HZ, db, secs, sr, fade=0.002)
+        out["dyn"][at:at + len(y)] = y
+        at += len(y)
+    tk = np.arange(int(0.15 * sr)) / sr
+    kick = np.sin(2 * np.pi * 60 * tk) * np.exp(-tk / 0.06)
+    for b in range(8):
+        a = lead + _beats(b, sr)
+        out["key"][a:a + len(kick)] += (0.5 if b < 4 else 0.125) * kick
+    y = _tone(BASS_HZ, -12, 10 * 60 / BPM, sr, fade=0.05) + _tone(BASS_HI, -18, 10 * 60 / BPM, sr, fade=0.05)
+    out["bass"][lead:lead + len(y)] = y
+    return out
+
+
+def level_windows(sr):
+    """Where each stepped tone's steady middle is in the levels signal: [(Hz, dB, from sample, samples)], the window a
+    whole number of cycles long."""
+    out, at = [], _beats(LEAD_BEATS, sr)
+    n = int(0.25 * sr)
+    for hz in TONES:
+        for db in LEVELS:
+            out.append((hz, db, at + int(0.05 * sr), n))
+            at += int((TONE_S + TONE_GAP) * sr)
+    return out
+
+
+def plan2():
+    """The second set's tests, in order; the ones whose structure Live hasn't opened from us before (racks,
+    side-chains, a group track) come last, marked risky. Each: {name, kind, grid, signal, beats, risky, params}."""
+    T = []
+    add = lambda name, kind, signal, params=None, grid=None, risky=False: T.append(
+        dict(name=name, kind=kind, grid=grid, signal=signal, beats=SLOTS[signal], risky=risky, params=params or {}))
+    add("reference sweep", "reference", "sweep")
+    add("reference levels", "reference", "levels")
+    add("reference dyn", "reference", "dyn")
+    for hz in (200, 280, 400, 560, 800, 1100):
+        for w in (7, 8, 9):
+            add(f"delay filter {hz} Hz width {w}", "dfilt", "sweep", dict(hz=hz, width=w, feedback=0.0), grid="delay filter")
+    for hz, w in ((280, 8), (560, 9)):
+        add(f"delay filter {hz} Hz width {w} feedback 50", "dfilt", "sweep", dict(hz=hz, width=w, feedback=0.5))
+    for w in (0.10, 0.25, 0.75, 0.90):
+        add(f"reverb wet {int(w * 100)}", "hybrid", "sweep", dict(wet=w, blend=0.5))
+    for b in (0.0, 0.25, 0.75, 1.0):
+        add(f"reverb blend {int(b * 100)}", "hybrid", "sweep", dict(wet=1.0, blend=b))
+    for kind in range(8):
+        for drive in ((18, 24, 30) if kind in (0, 1, 3, 4) else (24,)):
+            add(f"saturator type {kind} drive {drive}", "shaper", "levels", dict(device="saturator", type=kind, drive=drive),
+                grid="saturator")
+    for kind in range(12):
+        for amount in ((0.25, 0.5, 1.0) if kind in (5, 6) else (0.5,)):
+            add(f"roar type {kind} amount {int(amount * 100)}", "shaper", "levels", dict(device="roar", type=kind, amount=amount),
+                grid="roar")
+    for thr in (-18, -15, -12):
+        for model in (0, 1):
+            add(f"glue threshold {thr} {'rms' if model else 'peak'}", "dyn", "dyn",
+                dict(device="compressor", threshold=thr, ratio=2.0, attack=30.0, release=250.0, knee=12.0, model=model), grid="glue")
+    add("glue threshold -18 peak knee 6", "dyn", "dyn",
+        dict(device="compressor", threshold=-18, ratio=2.0, attack=30.0, release=250.0, knee=6.0, model=0), grid="glue")
+    add("limiter as a compressor", "dyn", "dyn",
+        dict(device="compressor", threshold=-3, ratio=20.0, attack=1.0, release=100.0, knee=0.0, model=0), grid="limiter")
+    add("limiter", "dyn", "dyn", dict(device="limiter", ceiling=-3.0, release=100.0), grid="limiter")
+    add("master chain", "dyn", "dyn", dict(device="master"))
+    for a in (0.3, 0.6, 1.0):
+        add(f"harmonics rack {int(a * 100)}", "shaper", "levels", dict(device="rack", harm="drive", amount=a, type=1, drive=24), risky=True)
+    for a in (0.5, 1.0):
+        add(f"octave rack {int(a * 100)}", "shaper", "levels", dict(device="rack", harm="oct", amount=a, type=6, shaper_amount=0.5), risky=True)
+    add("reference bass", "reference", "bass", risky=True)
+    for thr in (-30, -24, -18):
+        for ratio in (-0.5, -0.75, -1.0):
+            add(f"duck multiband threshold {thr} ratio {ratio:g}", "duck", "bass",
+                dict(device="multiband", threshold=thr, ratio=ratio, attack=10.0, release=100.0), grid="duck", risky=True)
+    for rel in (50.0, 200.0):
+        add(f"duck multiband threshold -24 ratio -0.75 release {rel:g}", "duck", "bass",
+            dict(device="multiband", threshold=-24, ratio=-0.75, attack=10.0, release=rel), grid="duck", risky=True)
+    for thr, ratio in ((-30, 2.0), (-24, 2.0), (-24, 4.0)):
+        add(f"duck compressor threshold {thr} ratio {ratio:g}", "duck", "bass",
+            dict(device="compressor", threshold=thr, ratio=ratio, attack=10.0, release=100.0, knee=6.0, sc_lowpass=100.0),
+            grid="duck", risky=True)
+    add("glue on a group", "dyn", "dyn", dict(device="group", threshold=-18, ratio=2.0, attack=30.0, release=250.0, knee=12.0, model=0),
+        risky=True)
+    return T
+
+
+def _place(tests):
+    at = 0
+    for t in tests:
+        t["start_beat"] = at
+        at += t["beats"]
+    return at
+
+
+def expected(t, sig, sr, ir=None):
+    """What the mixer itself (mixfx) makes of a test's signal, where it has a counterpart. -> array, {dB: array} for
+    a duck test (one per depth), or None"""
+    from . import mixfx
+    P, x = t["params"], sig[t["signal"]]
+    if t["kind"] == "dfilt":      # the echoes alone: the delay at amount 1, without the dry sound
+        n = len(x)
+        _, wet = mixfx.responses(n, sr, BPM, dict(delay=dict(note="1/8", feedback=P["feedback"], amount=1.0)))
+        return np.fft.irfft(np.fft.rfft(x) * wet[0], n)
+    if t["kind"] == "shaper":
+        if P["device"] == "saturator":
+            from scipy.signal import resample_poly
+            return resample_poly(np.tanh(3 * np.clip(6 * resample_poly(x, 4, 1), -1, 1)), 1, 4)[:len(x)]
+        if P["device"] == "roar":
+            return np.abs(x)
+        return x + P["amount"] * mixfx.harm_path(x, sr, P["harm"])
+    if t["kind"] == "dyn":
+        if P["device"] == "master":
+            return mixfx.master(x, sr) / mixfx.MASTER_LEVEL   # (as the devices are written: without the mixer's own 0.9, the thresholds raised to match)
+        return mixfx.compressor(x, sr, **(mixfx.LIMITER if t.get("grid") == "limiter" else mixfx.GLUE))[0]
+    if t["kind"] == "duck":
+        return {db: mixfx.duck(x, sig["key"], sr, db) for db in DUCK_DBS}
+    return None
+
+
+def mixfx_glue():
+    from . import mixfx
+    return mixfx.GLUE
+
+
+def mixfx_limiter():
+    from . import mixfx
+    return mixfx.LIMITER
+
+
+def _build2(t, ir, dest, key_index):
+    """A test's devices for its track: a list of elements or functions of the tracks' ids (write_mashup's devices)."""
+    from . import als
+    P = t["params"]
+    if t["kind"] == "dfilt":
+        d = als.mixer_delay("1/8", P["feedback"], 0.0)
+        als._par(d, "Filter_On", True); als._par(d, "Filter_Frequency", float(P["hz"])); als._par(d, "Filter_Bandwidth", float(P["width"]))
+        als._par(d, "DryWet", 1.0)
+        return [d]
+    if t["kind"] == "hybrid":
+        d = als.convolver(ir, dest)
+        als._par(d, "DryWet", float(P["wet"])); als._par(d, "ConvoAlgoBlend", float(P["blend"]))
+        return [d]
+    shaper = lambda: als.saturator(P["type"], P["drive"]) if P.get("harm", "drive") == "drive" and P["device"] != "roar" \
+        else als.roar(P["type"], P.get("shaper_amount", P.get("amount", 0.5)))
+    if t["kind"] == "shaper":
+        return [als.harmonics_rack(P["harm"], P["amount"], shaper())] if P["device"] == "rack" else [shaper()]
+    comp = lambda **kw: als.compressor(P["threshold"], P["ratio"], P["attack"], P["release"], P["knee"], P.get("model", 0), **kw)
+    if t["kind"] == "dyn":
+        if P["device"] == "master":
+            return als.master_chain(mixfx_glue(), mixfx_limiter())
+        if P["device"] == "limiter":
+            return [als.limiter(P["ceiling"], P["release"])]
+        return [] if P["device"] == "group" else [comp()]
+    if t["kind"] == "duck":
+        if P["device"] == "multiband":
+            return [lambda ids: als.multiband_low(120.0, P["threshold"], P["ratio"], P["attack"], P["release"], sidechain=(ids[key_index], "Duck key"))]
+        return [lambda ids: comp(sidechain=(ids[key_index], "Duck key"), sc_lowpass=P.get("sc_lowpass"))]
+    return []
+
+
+def _written(devs):
+    """The values of every control of the devices put on a track, for the manifest."""
+    out = []
+    for d in devs:
+        w = {"device": d.tag}
+        for e in d.iter():
+            m = e.find("Manual")
+            if m is not None and e.find("LomId") is not None and e.tag not in ("On",) and "Modulation" not in e.tag and "Lfo" not in e.tag:
+                w[e.tag if e.tag not in w else f"{e.tag}#{len(w)}"] = m.get("Value")
+        out.append(w)
+    return out
+
+
+def default_dest2():
+    return C.ABLETON_SAMPLES / "Mashups" / "_Calibration2"
+
+
+def prepare2(dest):
+    """The second set's audio, written without Live: the signals and the impulse response under Parts/, and the
+    mixer's own version of every test that has one under Expected/. -> (signal files {name: path}, the impulse
+    response's path, {test name: its expected file relative to dest, or {depth dB: file} for a duck test})"""
+    import soundfile as sf
+    from . import stems
+    dest = Path(dest)
+    parts, exp_dir = dest / "Parts", dest / "Expected"
+    parts.mkdir(parents=True, exist_ok=True); exp_dir.mkdir(parents=True, exist_ok=True)
+    sr = C.SR
+    sig = signals(sr)
+    files = {}
+    for k, y in sig.items():
+        files[k] = parts / f"Calibration {k}.wav"
+        sf.write(str(files[k]), np.stack([y, y]).T, sr, subtype="FLOAT")
+    ir = parts / "Reverb plate.wav"
+    sf.write(str(ir), stems.reverb_ir(*REVERB).T, sr, subtype="FLOAT")
+    exp = {}
+    for t in plan2():
+        e = expected(t, sig, sr)
+        if e is None:
+            continue
+        names = {}
+        for db, y in (e.items() if isinstance(e, dict) else [(None, e)]):
+            f = exp_dir / (t["name"] + (f" {db} dB" if db is not None else "") + ".wav")
+            sf.write(str(f), np.asarray(y, np.float32), sr, subtype="FLOAT")
+            names[str(db)] = str(f.relative_to(dest))
+        exp[t["name"]] = names["None"] if "None" in names else names
+    return files, ir, exp
+
+
+def manifest2(dest, variant, files, ir, exp):
+    """A variant's tests placed one after the other, with their expected files, as its manifest's content."""
+    dest = Path(dest)
+    tests = [t for t in plan2() if variant == "full" or not t["risky"]]
+    total = _place(tests)
+    for t in tests:
+        t["expected"] = exp.get(t["name"])
+    return dict(version=2, variant=variant, bpm=BPM, sr=C.SR, total_beats=total, seconds=total * 60 / BPM, lead_beats=LEAD_BEATS,
+                signals={k: str(Path(v).relative_to(dest)) for k, v in files.items()},
+                reverb=dict(type=REVERB[0], decay=REVERB[1], ir=str(Path(ir).relative_to(dest))),
+                duck_depths=list(DUCK_DBS), main_devices=variant == "full", tests=tests)
+
+
+def write2(dest=None):
+    """Write the second calibration set: "Calibration 2.als" (every test) and "Calibration 2 safe.als" (without the
+    risky ones), each with its manifest ("manifest.json", "manifest safe.json"), the signals and impulse response
+    under Parts/ and the mixer's own version of each test under Expected/. One track per test, each in its own
+    stretch of the Arrangement at 120, faders at 0 dB (the duck tests' key track at its lowest: it is heard only by
+    the side-chains). The full set also has two devices at rest on Main. -> the full set's path"""
+    from . import als
+    dest = Path(dest) if dest else default_dest2()
+    files, ir, exp = prepare2(dest)
+    out = None
+    for variant in ("full", "safe"):
+        man = manifest2(dest, variant, files, ir, exp)
+        tests = man["tests"]
+        tracks, groups = [], []
+        ducks = [t for t in tests if t["kind"] == "duck" or (t["kind"] == "reference" and t["signal"] == "bass")]
+        key_index = None
+        for k, t in enumerate(tests):
+            if t["signal"] == "bass" and key_index is None:   # the key track sits just before the first test that hears it
+                key_index = len(tracks)
+                tracks.append(dict(label="Duck key", category=None, volume=0.0004, mute=False, drums=True, devices=[],
+                                   clips=[dict(file=files["key"], start=d["start_beat"], end=d["start_beat"] + d["beats"], beats=SLOTS["key"],
+                                               gain=1.0, label="duck key", fade=False) for d in ducks]))
+            devs = _build2(t, ir, dest, key_index)
+            t["written"] = _written([d for d in devs if not callable(d)]) or ([dict(t["params"])] if devs else [])
+            tr = dict(label=f"{k + 1:02d} {t['name']}", category=None, volume=1.0, mute=False, drums=False, devices=devs,
+                      clips=[dict(file=files[t["signal"]], start=t["start_beat"], end=t["start_beat"] + t["beats"], beats=t["beats"],
+                                  gain=1.0, label=t["name"], fade=False)])
+            tracks.append(tr)
+            if t["params"].get("device") == "group":
+                P = t["params"]
+                groups.append(dict(label="Glue group", devices=[als.compressor(P["threshold"], P["ratio"], P["attack"], P["release"], P["knee"], P["model"])]))
+                t["written"] = _written(groups[-1]["devices"])
+                tr["group"] = len(groups) - 1
+                tracks.append(dict(label="group member 2 (silent)", category=None, volume=1.0, mute=False, drums=False, devices=[], clips=[],
+                                   group=len(groups) - 1))
+        main = dict(devices=[als.eq8([]), als.compressor(0.0, 1.0, 30.0, 250.0, 0.0)]) if variant == "full" else None   # (at rest: they change nothing)
+        f = als.write_mashup(dest, "Calibration 2" if variant == "full" else "Calibration 2 safe", tracks, BPM, man["total_beats"],
+                             [(t["start_beat"], t["name"]) for t in tests], scenes=None, arrangement=True, groups=groups, main=main)
+        (dest / ("manifest.json" if variant == "full" else "manifest safe.json")).write_text(json.dumps(man, indent=1))
+        out = out or f
+    return out
+
+
+# ---------------------------------------------------------------- reading the second bounce
+
+def _amp(x, hz, sr):
+    """The level of the sine at hz in x (x a whole number of its cycles long, or near enough). -> amplitude"""
+    t = np.arange(len(x)) / sr
+    return float(2 * abs(np.dot(x, np.exp(-2j * np.pi * hz * t))) / max(1, len(x)))
+
+
+def harmonic_table(x, sr, n=5):
+    """For each stepped tone of the levels signal: the levels (dB re full scale) of its first n harmonics in x.
+    -> {"80 Hz -36 dB": [fundamental, 2nd, ...]}"""
+    out = {}
+    for hz, db, a, m in level_windows(sr):
+        seg = x[a:a + m]
+        out[f"{hz:g} Hz {db} dB"] = [round(20 * np.log10(max(1e-7, _amp(seg, hz * k, sr))), 2) for k in range(1, n + 1)] if len(seg) == m else None
+    return out
+
+
+def _table_distance(got, want, floor=-70.0):
+    """How far two harmonic tables are apart once the best overall level difference is taken out: the RMS of the
+    remaining differences in dB, over every harmonic that is above `floor` in either. -> (distance dB, level offset dB:
+    how much louder `got` is)"""
+    d = []
+    for k, w in want.items():
+        g = got.get(k)
+        if not g or not w:
+            continue
+        d += [max(a, floor) - max(b, floor) for a, b in zip(g, w) if a > floor or b > floor]
+    if not d:
+        return None, None
+    d = np.array(d)
+    off = float(np.median(d))
+    return round(float(np.sqrt(np.mean((d - off) ** 2))), 2), round(off, 2)
+
+
+def _frames_db(x, sr, win=0.02, hop=0.01):
+    w, h = int(win * sr), int(hop * sr)
+    n = max(0, (len(x) - w) // h + 1)
+    return np.array([10 * np.log10(max(1e-12, float(np.mean(x[i * h:i * h + w] ** 2)))) for i in range(n)])
+
+
+def gain_curve(x, ref, sr):
+    """The gain a device applied over time: x's level against ref's (the same signal without the device), in dB per
+    10 ms, where ref is above -45 dB; elsewhere None. -> list"""
+    a, b = _frames_db(x, sr), _frames_db(ref, sr)
+    n = min(len(a), len(b))
+    return [round(float(a[i] - b[i]), 2) if b[i] > -45 else None for i in range(n)]
+
+
+def tone_curve(x, ref, hz, sr, cycles=3, hop=0.01):
+    """The gain on one held tone over time: its level in x against ref, dB per 10 ms (None where ref has none)."""
+    w, h = int(round(cycles * sr / hz)), int(hop * sr)
+    out = []
+    for i in range(0, min(len(x), len(ref)) - w, h):
+        r = _amp(ref[i:i + w], hz, sr)
+        out.append(round(float(20 * np.log10(max(1e-7, _amp(x[i:i + w], hz, sr)) / r)), 2) if r > 10 ** (-50 / 20) else None)
+    return out
+
+
+def _curve_distance(a, b):
+    """RMS difference in dB between two gain curves, where both have a value. -> dB or None"""
+    d = [x - y for x, y in zip(a, b) if x is not None and y is not None]
+    return round(float(np.sqrt(np.mean(np.square(d)))), 2) if d else None
+
+
+def _echo_response(h, at, sr, before=0.004, length=0.18):
+    """The level of one echo at the ten frequencies, from a response in time (dB)."""
+    n = len(h)
+    a = int(at - before * sr)
+    seg = np.take(h, np.arange(a, a + int(length * sr)), mode="wrap")
+    S = np.fft.rfft(seg, n)
+    return {str(hz): round(float(20 * np.log10(max(1e-9, abs(S[int(round(hz * n / sr))])))), 2) for hz in POINTS}
+
+
+def _points_distance(a, b, floor=-40.0):
+    d = [max(a[k], floor) - max(b[k], floor) for k in a if k in b]
+    return round(float(np.sqrt(np.mean(np.square(d)))), 2) if d else None
+
+
+def analyze2(wav, man):
+    """What Live did in each test of the second calibration set, and for each grid of settings which came closest
+    to the mixer.
+    wav: the bounce (the whole loop brace from bar 1). man: the manifest's path (the one of the set that was bounced:
+    "manifest.json" or "manifest safe.json"), or its content with "dir".
+
+    Per test (measured, and "expected": the same from the mixer's own version of the test):
+      delay filter: the first echo's level at ten frequencies (and the second's with feedback); distance = the RMS of
+        the differences in dB over those frequencies (levels under -40 dB counted as -40).
+      reverb: the dry sound's gain and the reverb's gain (against the mixer's response to the same signal).
+      shapers and racks: the first five harmonics of each stepped tone; distance = the RMS difference in dB over all
+        harmonics above -70 dB once the overall level difference ("level_offset_db", measured minus expected) is
+        taken out.
+      dynamics: the gain over time (dB per 10 ms) against the reference; distance = the RMS difference of the curves.
+      duck: the gain on the bass's 70 Hz and 300 Hz tones over time; a distance for each depth (3, 6, 9, 12 dB).
+    -> {"tests": {name: {...}}, "grids": {grid: [{name, distance, ...}, best first]}, "offset_samples", "notes"}"""
+    import soundfile as sf
+    if not isinstance(man, dict):
+        f = Path(man)
+        man = dict(json.loads(f.read_text()), dir=str(f.parent))
+    base = Path(man.get("dir", "."))
+    y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
+    x = y[:, 0]
+    if sr != man["sr"]:
+        from scipy.signal import resample_poly
+        x = resample_poly(x, man["sr"], sr)
+        sr = man["sr"]
+    load = lambda rel: sf.read(str(base / rel), dtype="float64", always_2d=True)[0][:, 0]
+    sig = {k: load(v) for k, v in man["signals"].items()}
+    beat = 60.0 / man["bpm"] * sr
+    tests = {t["name"]: t for t in man["tests"]}
+    # a constant delay in the bounce: where the reference sweep sits against the signal as written
+    r0 = tests["reference sweep"]
+    a0 = int(round(r0["start_beat"] * beat))
+    n0 = len(sig["sweep"])
+    seg0 = np.zeros(n0 + 4096); seg0[:max(0, min(len(seg0), len(x) - a0))] = x[a0:a0 + len(seg0)]
+    cc = np.fft.irfft(np.fft.rfft(seg0, 2 * len(seg0)) * np.conj(np.fft.rfft(sig["sweep"], 2 * len(seg0))), 2 * len(seg0))[:4096]
+    off = int(np.argmax(np.abs(cc)))
+    if float(np.abs(seg0).max()) < 1e-5:
+        raise ValueError("the bounce is silent where the first test should be: was the whole set exported from bar 1?")
+
+    def seg(t):
+        a = int(round(t["start_beat"] * beat)) + off
+        n = len(sig[t["signal"]])
+        s = np.zeros(n)
+        got = x[a:a + n]
+        s[:len(got)] = got
+        return s, len(got) >= n * 0.9
+
+    refs = {t["signal"]: seg(t)[0] for t in man["tests"] if t["kind"] == "reference"}
+    lead = int(round(man["lead_beats"] * beat))
+    six = beat / 4
+    out, grids = {}, {}
+    ref_gain = float(np.abs(refs["sweep"]).max() / max(1e-9, np.abs(sig["sweep"]).max()))
+    h_ref = _deconv(refs["sweep"], sig["sweep"], sr)
+    p_ref = float(np.abs(h_ref).max())
+    ir_exp = None
+    for t in man["tests"]:
+        s, whole = seg(t)
+        P, r = t["params"], {}
+        if not whole:
+            out[t["name"]] = dict(error="the bounce ends before this test")
+            continue
+        exp = t.get("expected")
+        if t["kind"] == "reference":
+            ref = sig[t["signal"]]
+            r["gain_db"] = round(float(20 * np.log10(max(1e-9, np.abs(s).max()) / max(1e-9, np.abs(ref).max()))), 2)
+        elif t["kind"] == "dfilt":
+            h = _deconv(s, refs["sweep"], sr)
+            e = _deconv(load(exp), sig["sweep"], sr)
+            d = int(round(2 * six))
+            r["first_echo_db"], r["expected_first_echo_db"] = _echo_response(h, d, sr), _echo_response(e, d, sr)
+            r["distance"] = _points_distance(r["first_echo_db"], r["expected_first_echo_db"])
+            if P["feedback"]:
+                r["second_echo_db"], r["expected_second_echo_db"] = _echo_response(h, 2 * d, sr), _echo_response(e, 2 * d, sr)
+        elif t["kind"] == "hybrid":
+            h = _deconv(s, refs["sweep"], sr)
+            if ir_exp is None:
+                g = load(man["reverb"]["ir"])
+                wetsig = np.convolve(sig["sweep"], g)[:n0]
+                ir_exp = _deconv(wetsig, sig["sweep"], sr)
+            k = int(0.005 * sr)
+            body, want = h[k:len(h) // 2], ir_exp[k:len(h) // 2]
+            r["dry_gain"] = round(float(h[int(np.argmax(np.abs(h[:k])))] / p_ref * (1 if np.abs(h[:k]).max() > 0.02 * p_ref else 0)), 4)
+            r["wet_gain"] = round(float(body @ want) / max(1e-12, float(want @ want)), 4)
+            r["likeness"] = round(float(body @ want) / max(1e-12, float(np.sqrt((body @ body) * (want @ want)))), 4)
+        elif t["kind"] == "shaper":
+            r["harmonics_db"] = harmonic_table(s, sr)
+            if exp:
+                r["expected_harmonics_db"] = harmonic_table(load(exp), sr)
+                r["distance"], r["level_offset_db"] = _table_distance(r["harmonics_db"], r["expected_harmonics_db"])
+        elif t["kind"] == "dyn":
+            r["gain_db"] = gain_curve(s, refs["dyn"], sr)
+            if exp:
+                from . import mixfx
+                e = load(exp)
+                late = int(mixfx.LOOKAHEAD * sr)                           # (the mixer's compressor answers 6 ms late)
+                r["expected_gain_db"] = gain_curve(np.concatenate([e[late:], np.zeros(late)]), sig["dyn"], sr)
+                r["distance"] = _curve_distance(r["gain_db"], r["expected_gain_db"])
+            vals = [v for v in r["gain_db"] if v is not None]
+            r["most_reduction_db"] = round(float(min(vals)), 2) if vals else None
+        elif t["kind"] == "duck":
+            bref = refs.get("bass", sig["bass"])
+            r["gain_70_db"], r["gain_300_db"] = tone_curve(s, bref, BASS_HZ, sr), tone_curve(s, bref, BASS_HI, sr)
+            vals = [v for v in r["gain_70_db"] if v is not None]
+            r["most_reduction_db"] = round(float(min(vals)), 2) if vals else None
+            r["distance"] = {}
+            for db, rel in (exp or {}).items():
+                e = load(rel)
+                lo, hi = tone_curve(e, sig["bass"], BASS_HZ, sr), tone_curve(e, sig["bass"], BASS_HI, sr)
+                a, b = _curve_distance(r["gain_70_db"], lo), _curve_distance(r["gain_300_db"], hi)
+                r["distance"][db] = round(float(np.sqrt((a * a + b * b) / 2)), 2) if a is not None and b is not None else None
+        out[t["name"]] = r
+        if t.get("grid") and r.get("distance") is not None:
+            grids.setdefault(t["grid"], []).append(dict(name=t["name"], params=P, distance=r["distance"],
+                                                         **({"level_offset_db": r["level_offset_db"]} if "level_offset_db" in r else {})))
+    ranked = {}
+    for gname, rows in grids.items():
+        if gname == "duck":
+            for db in man.get("duck_depths", DUCK_DBS):
+                rs = sorted((dict(r, distance=r["distance"].get(str(db))) for r in rows if r["distance"].get(str(db)) is not None),
+                            key=lambda r: r["distance"])
+                ranked[f"duck {db} dB"] = rs
+        else:
+            ranked[gname] = sorted(rows, key=lambda r: r["distance"])
+    return dict(tests=out, grids=ranked, winners={k: v[0]["name"] for k, v in ranked.items() if v}, offset_samples=off,
+                reference_gain=round(ref_gain, 4),
+                notes="distances are in dB (see analyze2); a grid's first entry is the setting closest to the mixer")
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     if a and a[0] == "--analyze":
         if len(a) < 2:
             raise SystemExit("usage: python -m digitalcrate.livecal --analyze bounce.wav [manifest.json]")
-        man = a[2] if len(a) > 2 else default_dest() / "manifest.json"
-        print(json.dumps(analyze(a[1], man), indent=1))
+        man = a[2] if len(a) > 2 else default_dest2() / ("manifest safe.json" if "safe" in Path(a[1]).name.lower() else "manifest.json")
+        res = analyze(a[1], man)
+        if "--full" not in a and isinstance(res.get("tests"), dict):   # (the curves are long: leave them out unless asked)
+            for r in res["tests"].values():
+                for k in [k for k in r if k.endswith("gain_db") and isinstance(r[k], list) or k in ("gain_70_db", "gain_300_db")]:
+                    r.pop(k)
+        print(json.dumps(res, indent=1))
         return
-    f = write(a[0] if a else None)
-    print(f"calibration set: {f}\nmanifest: {f.parent / 'manifest.json'}")
+    if a and a[0] == "--v1":
+        f = write(a[1] if len(a) > 1 else None)
+    else:
+        f = write2(a[0] if a else None)
+    print(f"calibration set: {f}\nmanifests, signals and expected audio: {f.parent}")
 
 
 if __name__ == "__main__":

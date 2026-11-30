@@ -705,7 +705,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                 req.get("layout") or "session",
                                                 areas=req.get("areas") or "baked", effects=req.get("effects", "live"),
                                                 reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
-                                                to=req.get("to") or None))
+                                                to=req.get("to") or None, extras=req.get("extras") or False,
+                                                glue=req.get("glue", True) is not False, master=req.get("master", True) is not False))
                 if what == "exportas":  # the save dialog: where to write the Live set (None: cancelled, "": the default)
                     return self._json(dict(to=SM.export_ask(req.get("name") or "Mashup")))
                 if what == "best":

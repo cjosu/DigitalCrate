@@ -113,3 +113,220 @@ def in_use(fx):
     """Which of a slot's effects change the sound: {eq, delay, reverb} -> bool"""
     return dict(eq=bool(fx.get("eq") and any(fx["eq"])), delay=bool(fx.get("delay") and float(fx["delay"].get("amount") or 0) > 0),
                 reverb=float(fx.get("send") or 0) > 0)
+
+
+# ---------------------------------------------------------------- the paths that are not linear: harmonics, duck, glue, master
+# These follow the page too (studio.js: harmonicsPath, BLEND.HARM, harmComp, duckEnv / duckBus, drumGroup, masterChain),
+# one sample after another, on a sound from its start (no wrapping: they are what the calibration set is compared with,
+# not part of the rendered export).
+#
+#   part -> x6 -> tanh(3x) between -1 and 1 (4x oversampled, 192 samples late) -> two 110 Hz high-passes -> x 0.35 x amount
+#   part -> two 100 Hz low-passes -> |x| -> two 50 Hz high-passes -> 240 Hz low-pass -> x 1.35 x amount      (octave)
+#   both taken before the EQ and added after it, before the fader; the fader is turned down by harm_comp so the
+#   part is as loud with them as without.
+#   duck: the drums after their fader -> 100 Hz low-pass -> |x| -> 20 Hz low-pass (critically damped) -> x13 ->
+#   held between 0 and 1; the bass's 120 Hz low shelf, after its EQ, is set to -(depth dB) x that, sample by sample.
+#   glue (drums and tops together) and the master's glue and limiter: Web Audio's DynamicsCompressorNode, with its
+#   built-in make-up gain divided out again (the page measures it with a quiet tone and does that).
+#   master: x0.9 -> 30 Hz high-pass (Q 0.707) -> 12 kHz high shelf -1.5 dB -> glue -> limiter.
+
+HARM = {"drive": dict(gain=0.35), "oct": dict(gain=1.35, lp=100.0, hp=50.0, top=240.0)}
+BUTTER_DB = -3.0103                                                      # the page's BL.Q: no resonance
+DUCK = dict(fc=120.0, key_lp=100.0, smooth=20.0, scale=13.0, db=3.0, max=12.0)
+GLUE = dict(threshold=-18.0, knee=12.0, ratio=2.0, attack=0.03, release=0.25)
+LIMITER = dict(threshold=-3.0, knee=0.0, ratio=20.0, attack=0.001, release=0.1)
+MASTER_LEVEL = 0.9
+SHAPER_LATE = 192                                                        # samples: Chromium's 4x oversampled WaveShaper, measured at 44.1 kHz
+LOOKAHEAD = 0.006                                                        # seconds: the compressor node's own delay
+
+
+def _filt(ba, x):
+    from scipy.signal import lfilter
+    b, a = ba
+    return lfilter(b / a[0], a / a[0], x, axis=-1)
+
+
+def drive_path(x, sr):
+    """The driven harmonics before their gain: the part pushed through a soft clipper, its lows taken off."""
+    from scipy.signal import resample_poly
+    x = np.asarray(x, np.float64)
+    up = resample_poly(x, 4, 1, axis=-1)                                  # (the page's shaper runs 4x oversampled)
+    y = resample_poly(np.tanh(3 * np.clip(6 * up, -1, 1)), 1, 4, axis=-1)[..., :x.shape[-1]]
+    hp = biquad("highpass", sr, 110)
+    y = _filt(hp, _filt(hp, y))
+    late = min(SHAPER_LATE, y.shape[-1])                                  # the browser's oversampled shaper answers late
+    return np.concatenate([np.zeros(y.shape[:-1] + (late,)), y[..., :y.shape[-1] - late]], axis=-1)
+
+
+def octave_path(x, sr):
+    """The octave before its gain: the lows, turned the same way up (which doubles their frequency), tidied."""
+    x = np.asarray(x, np.float64)
+    o = HARM["oct"]
+    lp, hp, top = (biquad("lowpass", sr, o["lp"], q=BUTTER_DB), biquad("highpass", sr, o["hp"], q=BUTTER_DB),
+                   biquad("lowpass", sr, o["top"], q=BUTTER_DB))
+    y = np.abs(np.clip(_filt(lp, _filt(lp, x)), -1, 1))
+    return _filt(top, _filt(hp, _filt(hp, y)))
+
+
+def harm_path(x, sr, kind="drive"):
+    """A part's harmonics at amount 1 (kind: "drive" or "oct")."""
+    return HARM["oct" if kind == "oct" else "drive"]["gain"] * (octave_path(x, sr) if kind == "oct" else drive_path(x, sr))
+
+
+def harm_comp(x, wet, amount):
+    """What the page turns the fader down by so the part with its harmonics is as loud as without (BLEND.harmComp).
+    wet: harm_path(x). -> a gain, at most a little over 1"""
+    a = max(0.0, min(1.0, float(amount or 0)))
+    x, wet = np.asarray(x, np.float64), np.asarray(wet, np.float64)
+    dd = float((x * x).sum())
+    if not dd or not a:
+        return 1.0
+    ratio = 1 + 2 * a * float((x * wet).sum()) / dd + a * a * float((wet * wet).sum()) / dd
+    return 1 / np.sqrt(ratio) if ratio > 0 else 1.0
+
+
+def harmonics(x, sr, amount, kind="drive", eq=None):
+    """A part with its harmonics, as the channel plays it before the fader's own level: (EQ(part) + amount x path) x
+    the level compensation. -> (the sound, the compensation)"""
+    x = np.asarray(x, np.float64)
+    wet = harm_path(x, sr, kind)
+    dry = x
+    for ba in (eq_filters(eq, sr) if eq and any(eq) else ()):
+        dry = _filt(ba, dry)
+    c = harm_comp(x, wet, amount)
+    return c * (dry + max(0.0, min(1.0, float(amount or 0))) * wet), c
+
+
+def duck_env(key, sr):
+    """How hard the drums' lows press, 0 to 1 (the page's duckBus): key is the drums after their fader, one channel
+    (the page's key bus sums what feeds it; a stereo key should be given as left + right... as the graph mixes it down
+    to the filter's input, the two sides are averaged)."""
+    key = np.asarray(key, np.float64)
+    key = key.mean(0) if key.ndim == 2 else key
+    y = np.abs(np.clip(_filt(biquad("lowpass", sr, DUCK["key_lp"], q=BUTTER_DB), key), -1, 1))
+    y = _filt(biquad("lowpass", sr, DUCK["smooth"], q=-6.0206), y)
+    return np.clip(DUCK["scale"] * y, 0, 1)
+
+
+def duck(bass, key, sr, db=None):
+    """The bass with its lows pushed down by the drums: a 120 Hz low shelf whose gain follows -db x duck_env(key),
+    its coefficients worked out afresh for every sample. bass: (channels, n) or (n,). -> the same shape"""
+    db = DUCK["db"] if db is None else max(0.0, min(DUCK["max"], float(db)))
+    bass = np.asarray(bass, np.float64)
+    g = -db * duck_env(key, sr)[:bass.shape[-1]]
+    w = 2 * np.pi * DUCK["fc"] / sr
+    cw, al = np.cos(w), np.sin(w) / 2 * np.sqrt(2.0)
+    A = 10 ** (g / 40)
+    r = 2 * al * np.sqrt(A)
+    b0, b1, b2 = A * ((A + 1) - (A - 1) * cw + r), 2 * A * ((A - 1) - (A + 1) * cw), A * ((A + 1) - (A - 1) * cw - r)
+    a0, a1, a2 = (A + 1) + (A - 1) * cw + r, -2 * ((A - 1) + (A + 1) * cw), (A + 1) + (A - 1) * cw - r
+    b0, b1, b2, a1, a2 = (v / a0 for v in (b0, b1, b2, a1, a2))
+    out = np.zeros_like(bass)
+    for ch in ([None] if bass.ndim == 1 else range(bass.shape[0])):
+        x = bass if ch is None else bass[ch]
+        y = np.zeros(len(x))
+        x1 = x2 = y1 = y2 = 0.0
+        for n, (xn, c0, c1, c2, d1, d2) in enumerate(zip(x.tolist(), b0.tolist(), b1.tolist(), b2.tolist(), a1.tolist(), a2.tolist())):
+            yn = c0 * xn + c1 * x1 + c2 * x2 - d1 * y1 - d2 * y2
+            x2, x1, y2, y1 = x1, xn, y1, yn
+            y[n] = yn
+        if ch is None:
+            out = y
+        else:
+            out[ch] = y
+    return out
+
+
+def compressor(x, sr, threshold=-24.0, knee=30.0, ratio=12.0, attack=0.003, release=0.25):
+    """Web Audio's DynamicsCompressorNode (Chromium's kernel), without the make-up gain it adds by itself: the page
+    divides that out again. x: (channels, n) or (n,); the output comes LOOKAHEAD later than the input, as the node's
+    does. -> (the sound, the gain it applied to each sample)"""
+    import math
+    x = np.asarray(x, np.float64)
+    mono = x.ndim == 1
+    X = x[None] if mono else x
+    n = X.shape[1]
+    lin = lambda db: 10 ** (db / 20)
+    todb = lambda v: 20 * math.log10(v) if v > 0 else -1000.0
+    lt, knee_db = lin(threshold), threshold + knee
+    kt = lin(knee_db)
+    slope = 1 / ratio
+
+    def knee_curve(v, k):
+        return v if v < lt else lt + (1 - math.exp(-k * (v - lt))) / k
+
+    def slope_at(v, k):
+        if v < lt:
+            return 1.0
+        v2 = v * 1.001
+        return (todb(knee_curve(v2, k)) - todb(knee_curve(v, k))) / (todb(v2) - todb(v))
+
+    lo, hi, k = 0.1, 10000.0, 5.0
+    for _ in range(15):                                                  # the knee's curve: its slope at the knee's top is 1 / ratio
+        if slope_at(kt, k) < slope:
+            hi = k
+        else:
+            lo = k
+        k = math.sqrt(lo * hi)
+    yknee_db = todb(knee_curve(kt, k))
+
+    def saturate(v):
+        return knee_curve(v, k) if v < kt else lin(yknee_db + slope * (todb(v) - knee_db))
+
+    attack_frames = max(0.001, attack) * sr
+    rf = sr * release
+    y1, y2, y3, y4 = rf * 0.09, rf * 0.16, rf * 0.42, rf * 0.98           # the release gets slower as it lets go
+    kA = 0.9999999999999998 * y1 + 1.8432219684323923e-16 * y2 - 1.9373394351676423e-16 * y3 + 8.824516011816245e-18 * y4
+    kB = -1.5788320352845888 * y1 + 2.3305837032074286 * y2 - 0.9141194204840429 * y3 + 0.1623677525612032 * y4
+    kC = 0.5334142869106424 * y1 - 1.272736789213631 * y2 + 0.9258856042207512 * y3 - 0.18656310191776226 * y4
+    kD = 0.08783463138207234 * y1 - 0.1694162967925622 * y2 + 0.08588057951595272 * y3 - 0.00429891410546283 * y4
+    kE = -0.042416883008123074 * y1 + 0.1115693827987602 * y2 - 0.09764676325265872 * y3 + 0.028494263462021576 * y4
+    sat_release_frames = 0.0025 * sr
+    peak = np.abs(X).max(0).tolist()
+    gain = np.ones(n)
+    det, cg, max_att = 1.0, 1.0, -1.0
+    half_pi = math.pi / 2
+    for d0 in range(0, n, 32):
+        desired = det
+        scaled = math.asin(max(-1.0, min(1.0, desired))) / half_pi
+        releasing = scaled > cg
+        diff_db = todb(cg / scaled) if scaled > 0 else 0.0
+        if releasing:
+            max_att = -1.0
+            v = 0.25 * (max(-12.0, min(0.0, diff_db)) + 12)
+            frames = kA + kB * v + kC * v * v + kD * v ** 3 + kE * v ** 4
+            rate = lin(5.0 / frames)
+        else:
+            if max_att == -1 or max_att < diff_db:
+                max_att = diff_db
+            rate = 1 - (0.25 / max(0.5, max_att)) ** (1 / attack_frames)
+        for i in range(d0, min(n, d0 + 32)):
+            a = peak[i]
+            att = 1.0 if a <= 0.0001 else saturate(a) / a
+            att_db = max(2.0, -todb(att))
+            sat_rate = lin(att_db / sat_release_frames) - 1
+            det += (att - det) * (sat_rate if att > det else 1.0)
+            det = min(1.0, det)
+            if rate < 1:
+                cg += (scaled - cg) * rate
+            else:
+                cg = min(1.0, cg * rate)
+            gain[i] = math.sin(half_pi * cg)
+    D = int(LOOKAHEAD * sr)
+    delayed = np.concatenate([np.zeros((X.shape[0], D)), X[:, :n - D]], axis=1) if D < n else np.zeros_like(X)
+    out = delayed * gain
+    return (out[0] if mono else out), gain
+
+
+def glue(x, sr):
+    """Drums and tops together through the mixer's glue (their sum goes in; LOOKAHEAD late, as everything else is
+    held back by the page to match)."""
+    return compressor(x, sr, **GLUE)[0]
+
+
+def master(x, sr):
+    """The whole mix through the mixer's master: its level, the two filters, the glue, the limiter."""
+    y = MASTER_LEVEL * np.asarray(x, np.float64)
+    y = _filt(biquad("highpass", sr, 30, q=20 * np.log10(0.707)), y)
+    y = _filt(biquad("highshelf", sr, 12000, gain=-1.5), y)
+    return compressor(compressor(y, sr, **GLUE)[0], sr, **LIMITER)[0]
