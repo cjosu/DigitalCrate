@@ -481,6 +481,26 @@ def test_to_live_opens_the_drag_window_and_follows_the_selection(page):
     assert sent[0]["path"].endswith(".wav") and sent[1]["path"] != sent[0]["path"]
 
 
+def test_a_drum_hit_lasts_its_length_at_any_tune(page):
+    """The sketchpad's drum pads (drumHit): start()'s duration is in the buffer's own seconds, so a pad tuned up or down
+    plays its trimmed piece to its end, no shorter and no longer (an octave up: half as long; down: twice), as the
+    rack's pads do; a decay cuts it at 1.5 x the decay in real time."""
+    got = page.evaluate("""async()=>{const SR=44100,out={};
+      for(const [name,tune,decay,end] of [['up',12,0,0.5],['down',-12,0,0.5],['level',0,0,0.5],['decay',12,0.05,0.5],['whole',12,0,null]]){
+        const ctx=new OfflineAudioContext(1,SR*2,SR),B=ctx.createBuffer(1,SR,SR);B.getChannelData(0).fill(0.5);
+        const calls=[],mk=ctx.createBufferSource.bind(ctx);
+        ctx.createBufferSource=()=>{const s=mk(),sa=s.start.bind(s);s.start=(...a)=>{calls.push(a);return sa(...a)};return s};
+        CRATE.drumHit(ctx,ctx.destination,{buf:B,start:0.1,end,tune,decay,db:0},0,1);
+        const d=(await ctx.startRendering()).getChannelData(0);let last=0;for(let i=0;i<d.length;i++)if(Math.abs(d[i])>1e-4)last=i;
+        out[name]={dur:calls[0][2],secs:last/SR}}
+      return out}""")
+    assert abs(got["level"]["dur"] - 0.4) < 1e-9 and abs(got["level"]["secs"] - 0.4) < 0.002
+    assert abs(got["up"]["dur"] - 0.4) < 1e-9 and abs(got["up"]["secs"] - 0.2) < 0.002          # an octave up: half as long
+    assert abs(got["down"]["dur"] - 0.4) < 1e-9 and abs(got["down"]["secs"] - 0.8) < 0.002      # down: twice
+    assert abs(got["decay"]["dur"] - 0.15) < 1e-9 and abs(got["decay"]["secs"] - 0.075) < 0.002   # 1.5 x 50 ms of real time
+    assert abs(got["whole"]["dur"] - 0.9) < 1e-9 and abs(got["whole"]["secs"] - 0.45) < 0.002
+
+
 @needs_live
 def test_drum_rack_export_starts_on_the_hit(site):
     """⇩ Ableton / Drum Rack: drum one-shots are written starting on the hit, edited pads as edited."""
@@ -4803,13 +4823,17 @@ def test_a_drum_rack_track(site, page):
 
 def test_a_drum_rack_takes_a_sketchs_drum_lane(site, page):
     """Edit's "from a sketch" lists the saved sketches that have a drum lane and copies one in: its pads, their steps
-    (softer hits kept), levels and mutes, and its length."""
+    (softer hits kept), levels and mutes, and its length; its swing and humanize, and each pad's name, flams, trim,
+    tune, decay, choke group and takes (their order, seed and pins)."""
     _mixer(site, page)
-    paths = page.evaluate("S.filter(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot').slice(0,2).map(s=>s[F.path])")
-    assert len(paths) == 2
+    paths = page.evaluate("S.filter(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot').slice(0,3).map(s=>s[F.path])")
+    assert len(paths) == 3
     steps = lambda on: [(0.5 if k == 2 else 1) if k in on else 0 for k in range(32)]
-    lane = dict(type="drums", bars=2, pads=[dict(path=paths[0], steps=steps({0, 2, 16}), db=-3, mute=False),
-                                             dict(path=paths[1], steps=steps({4}), db=0, mute=True)])
+    lane = dict(type="drums", bars=2, swing=0.25, human=0.5,
+                pads=[dict(path=paths[0], steps=steps({0, 2, 16}), db=-3, mute=False, label="Boom", flams=[1 if k == 16 else 0 for k in range(32)],
+                           start=0.01, end=0.3, tune=-2, decay=0.4, choke=1),
+                      dict(path=paths[1], steps=steps({4}), db=0, mute=True, takes=[paths[2]], order="shuffle", seed=5,
+                           pins=[2 if k == 4 else 0 for k in range(32)])])
     page.evaluate("l=>CRATE.api('api/sketch/save',{name:'Unit beat',state:{key:null,bpm:100,lanes:[l,{path:'x.wav'}]}})", lane)
     page.evaluate("l=>CRATE.api('api/sketch/save',{name:'Unit no drums',state:{key:null,bpm:100,lanes:[{path:'x.wav'}]}})", lane)
     n0 = page.evaluate("CRATE.MX.order.length")
@@ -4825,5 +4849,309 @@ def test_a_drum_rack_takes_a_sketchs_drum_lane(site, page):
     page.wait_for_function(f"{slot}.pads.length===2&&{slot}.pads.every(x=>x._buf)", timeout=30000)
     got = page.evaluate(f"[{slot}.n,{slot}.title,{slot}.pads.map(x=>[x.sample,x.steps,x.vel,x.db,x.mute])]")
     assert got == [2, "Unit beat", [[paths[0], [0, 2, 16], {"2": 0.5}, -3, False], [paths[1], [4], {}, 0, True]]]
+    more = page.evaluate(f"[{slot}.swing,{slot}.human,!!{slot}.seed,CRATE.rackPads({slot})]")
+    assert more[:3] == [0.25, 0.5, True]
+    a, b = more[3]
+    assert [a["label"], a["flam"], a["start"], a["end"], a["tune"], a["decay"], a["choke"]] == ["Boom", [16], 0.01, 0.3, -2, 0.4, 1]
+    assert [b["takes"], b["order"], b["seed"], b["pins"]] == [[paths[2]], "shuffle", 5, {"4": 2}] and "label" not in b
+    assert page.inner_text(f'[data-mxrow="{rid}"] .mxrkl') == "Boom"
     assert page.locator(f'[data-mxrow="{rid}"] .mxrkr').count() == 2
     page.evaluate("Promise.all(['Unit beat','Unit no drums'].map(n=>CRATE.api('api/sketch/delete',{name:n})))")
+
+
+def _rack(page):
+    """A drum rack track added to the mixer, dealt and loaded. -> (its slot id, row selector, slot expression)"""
+    n0 = page.evaluate("CRATE.MX.order.length")
+    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&{RACK_READY}(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
+    rid = page.evaluate("CRATE.MX.order.at(-1)")
+    return rid, f'[data-mxrow="{rid}"]', f"CRATE.MX.slots['{rid}']"
+
+
+RACK_READY = "(p=>p&&p.pads&&p.pads.length&&p._ready&&!p._loading&&p.pads.every(x=>x._buf&&(x._tkk||'')===(x.takes||[]).join('|')))"
+
+
+def test_a_drum_rack_names_its_pads_and_grows_taller(site, page):
+    """Each pad's row in the lane is named at its left (its kind, or the name you give it in Edit) in its kind's color,
+    the same in the Edit grid. ↕ makes the lane taller: a row a pad big enough to click its steps there (and a name to
+    hear it); the default stays within the track height. Names and the taller lane are saved."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    rid, row, slot = _rack(page)
+    kinds = page.evaluate(f"{slot}.pads.map(x=>x.kind)")
+    assert page.evaluate(f"[...document.querySelectorAll('{row} .mxrkl')].map(e=>e.textContent)") == kinds
+    assert page.evaluate(f"!/{EMOJI}/u.test(document.querySelector('{row}').textContent)")
+    lane = f"{row} .mxrklane"
+    assert _box(page, row)["b"] - _box(page, row)["t"] <= 122 and round(_box(page, lane)["b"] - _box(page, lane)["t"]) == 58
+    assert page.evaluate(f"parseFloat(getComputedStyle(document.querySelector('{row} .mxrkl')).fontSize)") >= (8 if len(kinds) <= 6 else 4)
+    col = page.evaluate(f"[...document.querySelectorAll('{row} .mxrkl')].map(e=>getComputedStyle(e).color)")
+    assert len(set(col)) == len(set(kinds))                                   # a color a kind
+    on = page.evaluate(f"(()=>{{const i=document.querySelector('{row} .mxrkr i.on');return getComputedStyle(i).backgroundColor}})()")
+    assert on == col[0]                                                       # its hits in its color too
+    # a name of your own, from the Edit grid
+    page.click(f"{row} button[data-rkedit]")
+    page.fill(f'[data-rklabel="{rid}:0"]', "Boom")
+    page.dispatch_event(f'[data-rklabel="{rid}:0"]', "change")
+    assert page.evaluate(f"{slot}.pads[0].label") == "Boom" and page.inner_text(f"{row} .mxrkl") == "Boom"
+    assert page.evaluate(f"CRATE.rackPads({slot})[0].label") == "Boom" and page.evaluate(f"CRATE.rackPads({slot})[1].label") is None
+    page.fill(f'[data-rklabel="{rid}:0"]', "")                                # empty: its kind again
+    page.dispatch_event(f'[data-rklabel="{rid}:0"]', "change")
+    assert page.evaluate(f"{slot}.pads[0].label") is None and page.inner_text(f"{row} .mxrkl") == kinds[0]
+    page.fill(f'[data-rklabel="{rid}:1"]', "Crack")
+    page.dispatch_event(f'[data-rklabel="{rid}:1"]', "change")
+    page.click(f"{row} button[data-rkedit]")                                  # (Edit closed)
+    # taller: a row a pad, its steps clicked in the lane
+    page.click(f'{row} [data-rktall="{rid}"]')
+    assert page.evaluate(f"{slot}.tall") is True and page.get_attribute(f'{row} [data-rktall="{rid}"]', "aria-pressed") == "true"
+    rows = page.evaluate(f"[...document.querySelectorAll('{row} .mxrkr')].map(e=>e.getBoundingClientRect().height)")
+    assert len(rows) == len(kinds) and all(16 <= h <= 20 for h in rows), rows
+    free = page.evaluate(f"[...Array(16).keys()].find(k=>!{slot}.pads[0].steps.includes(k))")
+    cell = f'{row} .mxrklane [data-rkstep="{rid}:0:{free}"]'
+    page.click(cell)
+    assert page.evaluate(f"{slot}.pads[0].steps.includes({free})") and page.locator(".mxrkbox").count() == 0   # (Edit stays shut)
+    page.click(cell, modifiers=["Shift"])
+    assert page.evaluate(f"{slot}.pads[0].vel[{free}]") == 0.6
+    page.click(cell, modifiers=["Alt"])
+    assert page.evaluate(f"{slot}.pads[0].flam") == [free] and "flam" in page.get_attribute(cell, "class")
+    page.hover(cell); page.mouse.wheel(0, 100)                                 # scroll: a tenth softer
+    page.wait_for_function(f"{slot}.pads[0].vel[{free}]===0.5")
+    _rates(page)
+    page.click(f'{row} .mxrklane [data-rkplay="{rid}:1"]')                    # its name: hear it
+    page.wait_for_function(f"__src.some(x=>x.buf==={slot}.pads[1]._buf)")
+    page.click(cell)
+    assert not page.evaluate(f"{slot}.pads[0].steps.includes({free})||({slot}.pads[0].flam||[]).includes({free})")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    # saved, and back after a reload
+    page.evaluate("CRATE.mxSave()")
+    page.reload()
+    page.wait_for_function(f"typeof st!=='undefined'&&st.tab==='M'&&{RACK_READY}({slot})", timeout=60000)
+    assert page.evaluate(f"[{slot}.tall,{slot}.pads[1].label]") == [True, "Crack"]
+    assert page.evaluate(f"[...document.querySelectorAll('{row} .mxrkl')].map(e=>e.textContent)")[1] == "Crack"
+    assert _box(page, lane)["b"] - _box(page, lane)["t"] > 58
+    page.click(f'{row} [data-rktall="{rid}"]')                                # shorter again: the usual height
+    assert round(_box(page, lane)["b"] - _box(page, lane)["t"]) == 58 and page.evaluate(f"{slot}.tall") is None
+
+
+def test_a_drum_rack_plays_swing_flams_and_takes(site, page):
+    """The rack plays as the drum lane does: swing moves every other 16th late, a flam is a second, softer source 20 ms
+    before the hit, a pad's takes go round hit by hit; the page's schedule is the server's (stems.rack_hits), humanize
+    included; a rack goes through Glue with the drums."""
+    from digitalcrate import stems
+    _mixer(site, page)
+    rid, row, slot = _rack(page)
+    found = None
+    for p in page.evaluate("S.filter(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot').map(s=>s[F.path])"):
+        t = json.loads(urllib.request.urlopen(site["base"] + "api/drums/takes?path=" + urllib.parse.quote(p), timeout=30).read())
+        if t["takes"]:
+            found = p
+            break
+    assert found
+    page.evaluate(f"""(()=>{{const p={slot};p.pads.forEach((x,j)=>{{x.mute=j>0}});Object.assign(p.pads[0],{{sample:{json.dumps(found)},steps:[0,3,4,8,12],vel:{{}},_buf:null}});
+      ['takes','flam','pins'].forEach(k=>delete p.pads[0][k]);p.n=1;p.every=1;CRATE.mxSync()}})()""")
+    page.wait_for_function(f"{RACK_READY}({slot})", timeout=30000)
+    # swing, from its slider in Edit
+    page.click(f"{row} button[data-rkedit]")
+    _set(page, f'[data-rkswing="{rid}"]', 0.5, ("input", "change"))
+    assert page.evaluate(f"{slot}.swing") == 0.5
+    # a flam on step 4 (Alt-click in the grid)
+    page.click(f'[data-rkstep="{rid}:0:4"]', modifiers=["Alt"])
+    assert page.evaluate(f"{slot}.pads[0].flam") == [4]
+    # takes: the pad's settings, then "takes"
+    page.click(f'[data-rkpe="{rid}:0"]')
+    page.click(f'[data-rktakes="{rid}:0"]')
+    page.wait_for_function(f"{slot}.pads[0].takes&&{slot}.pads[0].takes.length&&{RACK_READY}({slot})", timeout=30000)
+    nt = page.evaluate(f"{slot}.pads[0].takes.length") + 1
+    assert page.locator(f'[data-rktkplay^="{rid}:0:"]').count() == nt
+    _rates(page)
+    t_from = page.evaluate("AC.currentTime+0.35")                               # (what was scheduled before the changes is past)
+    page.wait_for_function(f"__src.filter(x=>x.when>{t_from}&&[{slot}.pads[0]._buf,...{slot}.pads[0]._tk.map(t=>t.buf)].includes(x.buf)).length>=12", timeout=30000)
+    got = page.evaluate(f"""(()=>{{const MX=CRATE.MX,p={slot},x=p.pads[0],st=240/MX.bpm/16,bufs=[x._buf,...x._tk.map(t=>t.buf)];
+      return __src.filter(s=>s.when>{t_from}&&bufs.includes(s.buf)).map(s=>[(s.when-MX.t0)/st,bufs.indexOf(s.buf)])}})()""")
+    frac = lambda k: k - int(k + 1e-6)
+    steps = {}
+    for k, w in got:
+        if abs(frac(k)) < 0.01 or abs(frac(k) - 1) < 0.01:
+            s = round(k) % 16
+            assert s in (0, 4, 8, 12), got                                   # the even 16ths on the grid
+            steps.setdefault(s, []).append((round(k), w))
+        elif abs(frac(k) - 0.5) < 0.01:
+            assert round(k - 0.5) % 16 == 3, got                             # the odd one half a step late
+        else:
+            st_ = 240 / page.evaluate("CRATE.MX.bpm") / 16
+            assert abs((k - round(k)) * st_ + 0.02) < 0.002 and round(k) % 16 == 4, got   # the flam's grace hit
+    assert any(round(k) % 16 == 4 and abs((k - round(k)) * 240 / page.evaluate("CRATE.MX.bpm") / 16 + 0.02) < 0.002 for k, _ in got)
+    hits = sorted(x for v in steps.values() for x in v)
+    assert len({w for _, w in hits}) == nt                                    # every take is heard
+    plan = page.evaluate(f"[...Array(32).keys()].map(k=>CRATE.rkPlan({slot},k,0.15).filter(h=>!h.grace&&h.j===0).map(h=>h.w))")
+    seq = [w for ws in plan for w in ws]
+    assert seq[:nt] == list(range(nt)) and all(a != b for a, b in zip(seq, seq[1:]))   # in turn: main, take 2…
+    # the page's schedule is the server's, humanize, pins and a shuffle included
+    page.evaluate(f"(()=>{{const p={slot};p.human=0.7;p.seed=4242;p.pads[0].pins={{8:2}};p.pads[1].mute=false;p.pads[1].takes=[{json.dumps(found)}];p.pads[1].order='shuffle';p.pads[1].seed=9}})()")
+    rack = page.evaluate(f"CRATE.rackPads({slot})")
+    p = page.evaluate(f"(()=>{{const p={slot};return {{n:p.n,every:p.every,swing:p.swing,human:p.human,seed:p.seed}}}})()")
+    p["pads"] = rack
+    P = page.evaluate(f"CRATE.rkPasses({slot})")
+    assert P == stems.rack_passes(p) and P > 1
+    js = page.evaluate(f"[...Array({16 * P}).keys()].map(k=>CRATE.rkPlan({slot},k,0.15).map(h=>[h.j,h.dt,h.v,h.w,h.grace]))")
+    py = [[list(h) for h in stems.rack_hits(p, k, 0.15)] for k in range(16 * P)]
+    assert len(js) == len(py) and all(len(a) == len(b) and all(x[0] == y[0] and x[3] == y[3] and x[4] == y[4] and abs(x[1] - y[1]) < 1e-9 and abs(x[2] - y[2]) < 1e-9
+                                                                for x, y in zip(a, b)) for a, b in zip(js, py))
+    # glue: the rack goes through the drum group
+    page.check("#mxglue") if not page.is_checked("#mxglue") else None
+    assert page.evaluate(f"{slot}._c.grouped") is True
+
+
+def test_a_drum_rack_in_the_play_strip(site, page):
+    """▶ play strip: a drum rack layer takes part as a stem layer does: it comes in, changes and goes out between
+    snapshots with its layer's transition (filter handoff or crossfade), playing its pattern as one loop the server
+    renders (stems.rack_loop, as the Live set's audio form) on the strip's clock; a rack the same in two snapshots is
+    one voice. The export's racks select shows only with a rack, and is sent."""
+    _mixer(site, page)
+    assert page.locator("#mxexrk").count() == 0                                  # no rack: no racks select
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    rid, row, slot = _rack(page)
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2")    # B: the rack comes in
+    page.evaluate(f"(()=>{{const p={slot};p.pads[0].steps=[0,5,9,13];p.pads[0].vel={{}}}})()")
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===3")    # C: its pattern changes
+    # the export: the racks select, and what it sends
+    assert page.is_visible("#mxexrk") and page.input_value("#mxexrk") == "midi"
+    page.select_option("#mxexrk", "audio")
+    sent = []
+    def _grab(route):
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=5, clips=9, sections=3, bars=8, layout="session", scenes=3,
+                                                       racks=dict(form="audio", tracks=1))))
+    page.route("**/api/stems/export", _grab)
+    page.click("#mxexport")
+    page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
+    page.unroute("**/api/stems/export")
+    assert sent[0]["racks"] == "audio" and "drum rack as audio" in page.inner_text("#toast")
+    assert any(sec["slots"].get(rid, {}).get("pads") for sec in sent[0]["sections"])
+    # the strip
+    page.click("#snplay")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready&&CRATE.PB.playing", timeout=90000)
+    assert page.evaluate(f"CRATE.PB.rows.find(r=>r.id==='{rid}').kind") == "enter"
+    bar = 240 / 100
+    P = page.evaluate(f"CRATE.rkPasses(CRATE.MX.snaps[1].slots['{rid}'])")
+    n = page.evaluate(f"(CRATE.MX.snaps[1].slots['{rid}'].n||1)*(CRATE.MX.snaps[1].slots['{rid}'].every||1)")
+    b = _voice(page, rid, "b")
+    assert _voice(page, rid, "a") is None and b["gain"] == 0 and abs(b["dur"] - bar * n * P) < 0.01   # its loop, silent yet
+    assert "pads" in page.inner_text(f'[data-pbrow="{rid}"] [data-pbside="b"]')
+    _set(page, "#pbm", 50)                                                       # the filter handoff, halfway
+    b = _voice(page, rid, "b")
+    assert b["gain"] == 1 and abs(b["lp"] - 632.46) < 0.1
+    page.select_option(f'[data-pbstyle="{rid}"]', "xfade")
+    assert abs(_voice(page, rid, "b")["gain"] - 0.7071) < 0.001
+    assert page.evaluate(f"!!CRATE.PB.voice('{rid}','b').src")                   # it plays
+    _set(page, "#pbm", 100)
+    page.wait_for_function("CRATE.PB.nextReady&&!document.querySelector('#pbnext').disabled", timeout=60000)
+    key = page.evaluate(f"CRATE.PB.voice('{rid}','b').key")
+    page.click("#pbnext")
+    page.wait_for_function("CRATE.PB.i===1&&CRATE.PB.ready", timeout=60000)
+    assert page.evaluate(f"CRATE.PB.rows.find(r=>r.id==='{rid}').kind") == "change"
+    assert page.evaluate(f"CRATE.PB.voice('{rid}','a').key") == key                # B's rack kept playing
+    assert page.evaluate(f"CRATE.PB.voice('{rid}','a')!==CRATE.PB.voice('{rid}','b')")
+    a, b = _voice(page, rid, "a"), _voice(page, rid, "b")
+    assert a["gain"] == 1 and b["gain"] == 0
+    _set(page, f'[data-pbpos="{rid}"]', 50, ("input", "change"))                 # by hand, halfway: the rack's own style
+    a, b = _voice(page, rid, "a"), _voice(page, rid, "b")
+    style = page.evaluate(f"CRATE.PB.T.layers['{rid}'].style")
+    assert (abs(a["gain"] - 0.7071) < 0.001 and abs(b["gain"] - 0.7071) < 0.001) if style == "xfade" else (abs(a["hp"] - 632.46) < 0.1 and abs(b["lp"] - 632.46) < 0.1)
+    # the same rack in both snapshots: one voice
+    page.click("#pbback"); page.wait_for_selector("#mxall")
+    page.evaluate("CRATE.MX.snaps.push(JSON.parse(JSON.stringify(CRATE.MX.snaps[2])));CRATE.MX.trans.push({bars:8,layers:{}})")
+    page.evaluate("CRATE.PB.open(2)")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready&&CRATE.PB.i===2", timeout=60000)
+    assert page.evaluate(f"[CRATE.PB.rows.find(r=>r.id==='{rid}').kind,CRATE.PB.voice('{rid}','a')===CRATE.PB.voice('{rid}','b')]") == ["same", True]
+    page.click("#pbback")
+
+
+def test_a_drum_rack_kit_finder_slices_and_copies(site, page):
+    """The kit recommender in a rack: "build a kit around this" from a pad, steering, the next one, adding, "take the
+    first of each" and "complete the kit"; the die fills the core kinds a song lacks from it. "Slice into pads" cuts a
+    drum loop at its hits onto pads, each on its step. A pad's steps copy and paste; ×2 doubles the cycle. "all" deals
+    the rack new sounds (not when kept). Snapshots, undo and a reload keep every new setting."""
+    _mixer(site, page)
+    rid, row, slot = _rack(page)
+    page.evaluate("(()=>{window.__api=[];const a=CRATE.api;CRATE.api=(u,b)=>{__api.push([u,b]);return a(u,b)}})()")
+    page.evaluate(f"(p=>{{p.pads=p.pads.filter(x=>x.kind==='kick').slice(0,1)}})({slot})")   # a kick alone, to build around
+    assert page.evaluate(f"{slot}.pads.length") == 1
+    page.click(f"{row} button[data-rkedit]")
+    page.click(f'[data-rkpe="{rid}:0"]')
+    page.wait_for_selector(f'canvas[data-rkpc="{rid}:0"]')
+    anchor = page.evaluate(f"{slot}.pads[0].sample")
+    page.click(f'[data-rkkit="{rid}:0"]')
+    page.wait_for_selector(".mxrkfind .dfrow", timeout=60000)
+    calls = page.evaluate("__api.filter(c=>c[0]==='api/drumkit').map(c=>c[1])")
+    assert calls[-1]["paths"] == [anchor] and calls[-1]["everything"] is True
+    assert "A kit around" in page.inner_text(".mxrkfind")
+    kind = page.get_attribute(".mxrkfind [data-rkfsteer]", "data-rkfsteer").split("|")[1]
+    page.click(".mxrkfind [data-rkfsteer]")                                   # ≈ more like this: asked again, steered
+    page.wait_for_function("__api.filter(c=>c[0]==='api/drumkit').length>=2&&!CRATE.MX.rkFind.loading", timeout=60000)
+    assert kind in page.evaluate("__api.filter(c=>c[0]==='api/drumkit').at(-1)[1].steer")
+    n = page.evaluate(f"{slot}.pads.length")
+    page.click(".mxrkfind [data-rkfadd]")                                     # ＋
+    page.wait_for_function(f"{slot}.pads.length==={n + 1}")
+    page.wait_for_selector(".mxrkfind [data-rkfno]", timeout=60000)
+    hidden = page.get_attribute(".mxrkfind [data-rkfno]", "data-rkfno").split("|")[2]
+    page.click(".mxrkfind [data-rkfno]")                                      # ✕ the next one
+    assert page.evaluate("[...CRATE.MX.rkFind.hidden]") == [hidden]
+    page.click(f'[data-rkfind="{rid}"]')                                      # complete the kit: the whole kit
+    page.wait_for_function(f"(c=>c&&c[1].paths.length==={slot}.pads.length)(__api.filter(c=>c[0]==='api/drumkit').at(-1))&&CRATE.MX.rkFind&&!CRATE.MX.rkFind.loading", timeout=60000)
+    page.check(".mxrkfind [data-rkfall]")                                     # (kinds it has too)
+    page.wait_for_selector(".mxrkfind [data-rkfuse]")
+    page.click(".mxrkfind [data-rkfuse]")
+    page.wait_for_function(f"{RACK_READY}({slot})", timeout=30000)
+    # the die's recommender: a kick alone is given a snare and a hat that sound like it
+    kick = page.evaluate("S.find(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot'&&/^Kick/.test(s[F.sub]))[F.path]")
+    more = page.evaluate("p=>CRATE.rkComplete([{sample:p,kind:'kick',steps:[0]}],1).then(r=>r.map(x=>[x.kind,x.steps.length>0]))", kick)
+    assert more == [["snare", True], ["hat", True]]
+    assert page.evaluate("__api.filter(c=>c[0]==='api/drumkit').at(-1)[1].kinds") == ["snare", "hat"]
+    # copy a pad's steps onto another; ×2
+    page.evaluate(f"{slot}.pads[0].steps=[0,6];{slot}.pads[0].vel={{6:0.5}};{slot}.pads[0].flam=[6];CRATE.mxSave()")
+    page.click(f'[data-rkpe="{rid}:0"]') if not page.locator(f'[data-rkcopy="{rid}:0"]').count() else None
+    page.click(f'[data-rkcopy="{rid}:0"]')
+    page.click(f'[data-rkpe="{rid}:1"]')
+    page.click(f'[data-rkpaste="{rid}:1"]')
+    assert page.evaluate(f"[{slot}.pads[1].steps,{slot}.pads[1].vel,{slot}.pads[1].flam]") == [[0, 6], {"6": 0.5}, [6]]
+    page.click(f'[data-rkdouble="{rid}"]')
+    assert page.evaluate(f"[{slot}.n,{slot}.pads[1].steps,{slot}.pads[1].flam]") == [2, [0, 6, 16, 22], [6, 22]]
+    # every new setting: kept by a snapshot, by undo and by a reload
+    page.evaluate(f"""(()=>{{const p={slot};Object.assign(p,{{swing:0.3,human:0.4,seed:77,tall:true}});Object.assign(p.pads[0],{{label:'Low',tune:-3,decay:0.3,start:0.01,end:0.2,choke:2,takes:[p.pads[1].sample],order:'shuffle',seed:3,pins:{{6:2}}}});CRATE.mxSave();CRATE.mxSync()}})()""")
+    keep = page.evaluate(f"JSON.stringify([CRATE.rackPads({slot}),{slot}.n,{slot}.swing,{slot}.human,{slot}.seed,{slot}.tall])")
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
+    assert page.evaluate(f"(s=>[s.swing,s.human,s.seed,s.tall,s.pads[0].label,s.pads[0].takes.length])(CRATE.MX.snaps[0].slots['{rid}'])") == [0.3, 0.4, 77, True, "Low", 1]
+    page.evaluate(f"(()=>{{const p={slot};p.swing=0;p.pads[0].label='Other';p.pads[0].tune=0;CRATE.mxSave()}})()")
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click('[data-sn="0"]')
+    page.wait_for_function(f"{RACK_READY}({slot})&&{slot}.swing===0.3&&{slot}.pads[0].label==='Low'", timeout=60000)
+    assert page.evaluate(f"JSON.stringify([CRATE.rackPads({slot}),{slot}.n,{slot}.swing,{slot}.human,{slot}.seed,{slot}.tall])") == keep
+    page.evaluate("CRATE.mxSave()")
+    page.reload()
+    page.wait_for_function(f"typeof st!=='undefined'&&st.tab==='M'&&{RACK_READY}({slot})", timeout=60000)
+    assert page.evaluate(f"JSON.stringify([CRATE.rackPads({slot}),{slot}.n,{slot}.swing,{slot}.human,{slot}.seed,{slot}.tall])") == keep
+    # slice a drum loop into pads (the + pad search finds loops too)
+    page.click(f"{row} button[data-rkedit]")
+    page.fill("#rkq", "loop")
+    page.wait_for_selector("[data-rkslice]")
+    page.click("[data-rkslice]")
+    page.wait_for_function(f"{slot}.pads.length>=6&&{slot}.pads.every(x=>/^slice /.test(x.label))&&{RACK_READY}({slot})", timeout=30000)
+    sl = page.evaluate(f"{slot}.pads.map(x=>[x.steps,x.start||0,x.end,x.sample])")
+    on = [st[0] for st, *_ in sl]
+    assert all(len(st) == 1 for st, *_ in sl) and {0, 2, 4, 6, 8, 10, 12, 14} <= set(on), on   # each hit on its own step
+    assert all(e > s for _, s, e, _ in sl) and len({x[3] for x in sl}) == 1
+    assert page.evaluate(f"{slot}.n") == 1
+    page.wait_for_timeout(800)
+    page.keyboard.press("Meta+z")                                             # undo: the kit before the slicing
+    page.wait_for_function(f"{slot}&&{slot}.pads&&{slot}.pads[0].label==='Low'", timeout=30000)
+    # "all": a new kit for the rack (your pattern and names stay with their kind); kept, it stays
+    page.wait_for_function(f"{RACK_READY}({slot})", timeout=30000)
+    page.evaluate(f"{slot}.since=1;{slot}.lock=true")
+    page.click("#mxall")
+    page.wait_for_timeout(1500)
+    assert page.evaluate(f"{slot}.since") == 1
+    page.evaluate(f"{slot}.lock=false")
+    page.click("#mxall")
+    page.wait_for_function(f"{slot}.since!==1&&{RACK_READY}({slot})", timeout=90000)
+    assert page.evaluate(f"{slot}.pads.some(x=>x.label==='Low')")

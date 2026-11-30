@@ -706,7 +706,11 @@ class Handler(SimpleHTTPRequestHandler):
                                                 areas=req.get("areas") or "baked", effects=req.get("effects", "live"),
                                                 reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
                                                 to=req.get("to") or None, extras=req.get("extras"),
-                                                glue=req.get("glue", True) is not False, master=req.get("master", True) is not False))
+                                                glue=req.get("glue", True) is not False, master=req.get("master", True) is not False,
+                                                racks="audio" if req.get("racks") == "audio" else "midi"))
+                if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
+                    f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
+                    return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "source":  # the song a track's part comes from: its file, shown in Finder
                     return self._json(dict(path=SM.reveal_song(req["track"])))
                 if what == "exportroot":  # where Mashup exports go from now on (no folder given: where they go now)

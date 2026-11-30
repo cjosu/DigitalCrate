@@ -1629,7 +1629,8 @@ def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
 def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch):
     """A drum rack slot (pads of library drum hits with steps): its loop has each pad's hits where its steps are, at
     the pad's level and each hit's own strength, muted pads left out, as long as the cycle (times "every"); the Live
-    export writes it as a track of its own; and the functions that read the mixer's state pass over it."""
+    export's audio form (racks="audio") writes it as an audio track of its own; and the functions that read the
+    mixer's state pass over it."""
     import soundfile as sf
     stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
     lib = tmp_path / "lib"
@@ -1662,7 +1663,7 @@ def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch):
     A["order"].append("rk1"); A["slots"]["rk1"] = rack
     state = dict(bpm=100, key="C", slots=A["slots"])
     assert "rk1" not in stems.info(state)["slots"] and "rk1" not in stems.sample_fits(state)   # nothing to fit
-    r = stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry")
+    r = stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry", racks="audio")
     ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit rack" / r["als"])
     names = [t.find("Name/EffectiveName").get("Value") for t in ls.find("Tracks") if t.tag == "AudioTrack"]
     assert r["tracks"] == 5 and any(nm.startswith("Drum rack") for nm in names)
@@ -1672,7 +1673,218 @@ def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch):
     assert clip.find("Loop/LoopEnd").get("Value") == "4" and abs(sf.info(f).frames / SR - 4 * 60 / 100) < 1e-3
     assert "(drum rack)" in clip.find("Name").get("Value")
     A["slots"]["rk1"] = dict(rack, pads=[])                                     # an empty rack: no track
-    assert stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry")["tracks"] == 4
+    assert stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry", racks="audio")["tracks"] == 4
+
+
+def _rack_lib(tmp_path, monkeypatch, stems):
+    """Drum hits in a scratch library for the rack export tests: kick, hat, snare, and a take with 20 ms of silence
+    before its hit."""
+    import soundfile as sf
+    lib = tmp_path / "lib"
+    (lib / "Percussion").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(stems.C, "LIB_ROOT", lib)
+    n = int(0.1 * SR)
+    t = np.arange(n) / SR
+    for name, hz in (("kick", 70), ("hat", 7000), ("snare", 300)):
+        y = (0.5 * np.sin(2 * np.pi * hz * t) * np.linspace(1, 0, n)).astype(np.float32)
+        sf.write(lib / "Percussion" / f"{name}.wav", np.stack([y, y]).T, SR, subtype="FLOAT")
+    y = np.zeros(n + int(0.02 * SR), np.float32)
+    y[int(0.02 * SR):] = 0.4 * np.sin(2 * np.pi * 6000 * t) * np.linspace(1, 0, n)
+    sf.write(lib / "Percussion" / "hat take.wav", np.stack([y, y]).T, SR, subtype="FLOAT")
+    return lib
+
+
+def _rack_slot(**kw):
+    """A rack with swing, humanize, a flam, softer hits, trims, tune, decay, a choke group, a take (three hits, two
+    takes: the pattern twice round before they line up), a pad muted throughout and a stray path."""
+    return dict(dict(stem="rack", n=1, every=1, db=-2, artist="Kit", title="Song", swing=0.25, human=0.5, seed=3,
+                     dly=0.3, dt="1/8", rev=0.2, eq=[2, 0, -1], pads=[
+        dict(sample="Percussion/kick.wav", kind="kick", label="Boom", steps=[0, 8], vel={"8": 0.5}, flam=[8], db=-3,
+             start=0.01, end=0.06, tune=2, choke=1),
+        dict(sample="Percussion/hat.wav", kind="hat", steps=[2, 7, 10], takes=["Percussion/hat take.wav"], db=0, decay=0.03,
+             choke=1),
+        dict(sample="Percussion/snare.wav", kind="snare", steps=[4, 12], mute=True, db=-1),
+        dict(sample="../outside.wav", kind="perc", steps=[1])]), **kw)
+
+
+def _rack_track(ls):
+    (t,) = [t for t in ls.find("Tracks") if t.tag == "MidiTrack"]
+    return t
+
+
+def _ids_ok(path):
+    import collections, gzip, xml.etree.ElementTree as ET
+    root = ET.parse(gzip.open(path)).getroot()
+    ids = collections.Counter(int(e.get("Id")) for e in root.iter() if "Id" in e.attrib and (e.tag.endswith("Target") or e.tag == "Pointee"))
+    return not [k for k, v in ids.items() if v > 1] and max(ids) < int(root.find("LiveSet/NextPointeeId").get("Value"))
+
+
+def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
+    """By default a rack slot is a MIDI track in the Live set: a Drum Rack (from Live's own files) with a pad per rack
+    pad and per take, named after the pad, playing its sample copied into the parts (trim, tune, decay, level, choke
+    group, and a pad muted throughout as a muted pad), then a Utility with the make-up an audio track puts in its clips'
+    gain, then the EQ, Delay and Hybrid Reverb as any track has them. Each scene and each section has a MIDI clip of the
+    pattern: every hit of rack_hits at its exact time with its velocity, flams and takes on their own notes, looping
+    over cycle x every x rack_passes. Ids stay unique and below NextPointeeId."""
+    import xml.etree.ElementTree as ET
+    import soundfile as sf
+    from digitalcrate import als
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    lib = _rack_lib(tmp_path, monkeypatch, stems)
+    rack = _rack_slot()
+    A["order"].append("rk1"); A["slots"]["rk1"] = rack
+    B["order"].append("rk1"); B["slots"]["rk1"] = dict(rack)
+    bpm = 100
+    r = stems.export("Unit rack midi", bpm, "C", [A, B, C], reveal=False, layout="both")
+    dest = tmp_path / "ableton" / "Mashups" / "Unit rack midi"
+    assert r["racks"] == dict(form="midi", tracks=1, pads=4, notes=r["racks"]["notes"]) and r["tracks"] == 5
+    ls = _live_set(dest / r["als"])
+    assert _ids_ok(dest / r["als"])
+    t = _rack_track(ls)
+    assert t.find("Name/EffectiveName").get("Value").startswith("Drum rack")
+    assert [d.tag for d in t.find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Eq8", "Delay", "Hybrid"]
+    # the pads
+    rk = t.find("DeviceChain/DeviceChain/Devices/DrumGroupDevice")
+    br = list(rk.find("Branches"))
+    assert [b.find("Name/EffectiveName").get("Value") for b in br] == ["Boom", "hat", "hat take 2", "snare"]
+    assert [128 - int(b.find("BranchInfo/ReceivingNote").get("Value")) for b in br] == [36, 37, 38, 39]
+    assert [b.find("BranchInfo/ChokeGroup").get("Value") for b in br] == ["1", "1", "1", "0"]
+    assert [b.find("MixerDevice/Speaker/Manual").get("Value") for b in br] == ["true", "true", "true", "false"]   # the muted pad
+    assert [round(float(b.find("MixerDevice/Volume/Manual").get("Value")), 4) for b in br] == [round(10 ** (-3 / 20), 4), 1, 1, round(10 ** (-1 / 20), 4)]
+    cells = [b.find("DeviceChain/MidiToAudioDeviceChain/Devices/DrumCell") for b in br]
+    refs = [c.find("UserSample/Value/SampleRef/FileRef") for c in cells]
+    files = [dest / f.find("RelativePath").get("Value") for f in refs]
+    assert all(f.exists() and f.parent == dest / "Parts" for f in files) and all(f.find("RelativePathType").get("Value") == "1" for f in refs)
+    assert [f.read_bytes() for f in files] == [(lib / "Percussion" / n).read_bytes() for n in ("kick.wav", "hat.wav", "hat take.wav", "snare.wav")]
+    par = lambda c, k: float(c.find(f"{k}/Manual").get("Value"))
+    dur = 0.1
+    assert par(cells[0], "Voice_Transpose") == 2 and abs(par(cells[0], "Voice_PlaybackStart") - 0.01 / dur) < 1e-5
+    assert abs(par(cells[0], "Voice_PlaybackLength") - 0.05 / dur) < 1e-5 and abs(par(cells[0], "Voice_Envelope_Hold") - (0.05 / 2 ** (2 / 12) - 0.004)) < 1e-5
+    assert abs(par(cells[1], "Voice_Envelope_Decay") - 0.03) < 1e-6 and abs(par(cells[1], "Voice_Envelope_Hold") - 0.005) < 1e-6
+    assert abs(par(cells[2], "Voice_PlaybackStart") - stems.hit_start(sf.read(str(files[2]), always_2d=True)[0].T, SR) / 0.12) < 1e-5   # a take from its hit
+    assert all(par(c, "Voice_VelocityToVolume") == 1 and c.find("Effect_On/Manual").get("Value") == "false" for c in cells)
+    # the make-up, on the Utility: the delay's and the reverb's, as the audio tracks' clips have it
+    makeup = (1 + 0.3) / als.reverb_wet(stems.REVERB_WET * 0.2)[1]
+    assert abs(float(t.find(".//StereoGain/Gain/Manual").get("Value")) - makeup) < 1e-5
+    assert abs(float(t.find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 10 ** (-2 / 20)) < 1e-4
+    # the clips: Session (A, B; none in C) and Arrangement
+    step, P = 60 / bpm / 4, stems.rack_passes(rack)
+    assert P == 2
+    q = dict(rack, pads=[dict(x, mute=False) for x in rack["pads"]])
+    want = sorted((round((k / 4 + dt * bpm / 60) % (4 * P), 6), [36, 37, 39][j] + w, max(1, min(127, round(v * 127))))
+                  for k in range(16 * P) for j, dt, v, w, g in stems.rack_hits(q, k, step) if j < 3)
+    assert any(g for k in range(16) for *_, g in stems.rack_hits(q, k, step))          # (a flam is in it)
+    def notes(c):
+        return sorted((float(n.get("Time")), int(kt.find("MidiKey").get("Value")), int(n.get("Velocity")))
+                      for kt in c.iter("KeyTrack") for n in kt.iter("MidiNoteEvent"))
+    slots = t.find("DeviceChain/MainSequencer/ClipSlotList")
+    sess = [s.find("ClipSlot/Value/MidiClip") for s in slots]
+    arr = list(t.find("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events"))
+    assert sess[2] is None and len([c for c in sess if c is not None]) == 2 and len(arr) == 2
+    for c in sess[:2] + arr:
+        got = notes(c)
+        assert len(got) == len(want) and all(abs(a[0] - b[0]) < 1e-6 and a[1:] == b[1:] for a, b in zip(got, want))
+        assert c.find("Loop/LoopEnd").get("Value") == str(4 * P) and c.find("Loop/LoopOn").get("Value") == "true"
+        assert int(c.find("Notes/NoteIdGenerator/NextId").get("Value")) == len(got) + 1
+        assert sorted(int(n.get("NoteId")) for n in c.iter("MidiNoteEvent")) == list(range(1, len(got) + 1))
+        assert not len(c.find("Envelopes/Envelopes"))                                        # the same level throughout
+    assert {n[1] for n in notes(arr[0])} == {36, 37, 38, 39}                                 # takes on their own note
+    hat = [n[1] for n in notes(arr[0]) if n[1] in (37, 38)]
+    assert hat == [37, 38, 37, 38, 37, 38]                                                   # in turn, hit by hit
+    kick = [n for n in notes(arr[0]) if n[1] == 36]
+    assert len(kick) == 6                                                                    # two hits and a grace hit, twice round
+    assert [(c.get("Time"), c.find("CurrentEnd").get("Value")) for c in arr] == [("0", "32"), ("32", "64")]
+    # a snapshot's own level: the Utility's gain as a clip envelope, per clip
+    B["slots"]["rk1"] = dict(rack, db=-8)
+    B["slots"]["rk1"]["pads"] = [dict(x, mute=True) if x["kind"] == "hat" else x for x in rack["pads"]]   # the hat muted in B only
+    r = stems.export("Unit rack midi", bpm, "C", [A, B, C], reveal=False, layout="session")
+    t = _rack_track(_live_set(dest / r["als"]))
+    target = t.find(".//StereoGain/Gain/AutomationTarget").get("Id")
+    cl = [s.find("ClipSlot/Value/MidiClip") for s in t.find("DeviceChain/MainSequencer/ClipSlotList")][:2]
+    lv = [[(e.get("Time"), float(e.get("Value"))) for e in c.iter("FloatEvent")] for c in cl]
+    assert all(c.find("Envelopes/Envelopes/ClipEnvelope/EnvelopeTarget/PointeeId").get("Value") == target for c in cl)
+    assert lv[0][0][0] == "-63072000" and abs(lv[0][0][1] - makeup) < 1e-4 and abs(lv[1][0][1] - makeup * 10 ** (-6 / 20)) < 1e-4
+    assert {n[1] for n in notes(cl[0])} == {36, 37, 38, 39} and {n[1] for n in notes(cl[1])} == {36, 39}   # hat muted in B: left out there
+    assert [b.find("MixerDevice/Speaker/Manual").get("Value") for b in t.iter("DrumBranch")] == ["true", "true", "true", "false"]
+
+
+def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch):
+    """racks="audio" writes the rack exactly as before (its pattern as a rendered loop on an audio track); a mashup
+    without racks is written the same either way; with effects rendered, or a Live without what the MIDI form needs,
+    racks are audio and the result says why; dry, the MIDI rack has no devices after it."""
+    import gzip
+    from digitalcrate import als
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    _rack_lib(tmp_path, monkeypatch, stems)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit forms"
+    sets = [gzip.open(dest / stems.export("Unit forms", 100, "C", [A, B, C], reveal=False, layout="both", racks=f)["als"]).read()
+            for f in ("midi", "audio")]
+    assert sets[0] == sets[1]                                                                # no rack: the same set
+    A["order"].append("rk1"); A["slots"]["rk1"] = _rack_slot()
+    r = stems.export("Unit forms", 100, "C", [A], reveal=False, racks="audio")
+    assert r["racks"] == dict(form="audio", tracks=1)
+    ls = _live_set(dest / r["als"])
+    assert not [t for t in ls.find("Tracks") if t.tag == "MidiTrack"]
+    (clip,) = [c for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Drum rack")
+               for c in t.iter("AudioClip")]
+    f = dest / clip.find("SampleRef/FileRef/RelativePath").get("Value")
+    out = tmp_path / "loop.wav"
+    stems.rack_loop(_rack_slot(), 100, out)
+    assert f.read_bytes() == out.read_bytes() and clip.find("Loop/LoopEnd").get("Value") == "8"
+    r = stems.export("Unit forms", 100, "C", [A], reveal=False, effects="rendered")
+    assert r["racks"]["form"] == "audio" and "rendered" in r["racks"]["note"]
+    monkeypatch.setattr(als, "drums_ok", lambda: (_ for _ in ()).throw(FileNotFoundError("no factory Drum Rack")))
+    r = stems.export("Unit forms", 100, "C", [A], reveal=False)
+    assert r["racks"] == dict(form="audio", tracks=1, note="as audio: no factory Drum Rack")
+    monkeypatch.undo()
+    stems, part, _ = _mash_env(tmp_path, monkeypatch)
+    _rack_lib(tmp_path, monkeypatch, stems)
+    r = stems.export("Unit forms", 100, "C", [A], reveal=False, effects="dry")
+    t = _rack_track(_live_set(dest / r["als"]))
+    assert [d.tag for d in t.find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice"] and r["racks"]["form"] == "midi"
+    with pytest.raises(ValueError):
+        stems.export("Unit forms", 100, "C", [A], reveal=False, racks="loop")
+
+
+def test_rack_check_set(tmp_path, monkeypatch):
+    """livecal.write_rack: one set with the same rack twice, phase-aligned: as a Drum Rack with MIDI in the first
+    stretch, rendered as audio in the second, the same effect on both; four pads, swing, a flam and a take."""
+    import json, xml.etree.ElementTree as ET
+    from digitalcrate import als, livecal
+    try:
+        als.template(); als.drums_ok()
+    except (FileNotFoundError, KeyError):
+        pytest.skip("needs Ableton Live installed")
+    monkeypatch.setattr(livecal.C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    assert livecal.default_dest3() == tmp_path / "ableton" / "Mashups" / "_Calibration3"
+    f = livecal.write_rack()
+    assert f.parent == livecal.default_dest3() and _ids_ok(f)
+    ls = _live_set(f)
+    man = json.loads((f.parent / "manifest rack.json").read_text())
+    tr = [t for t in ls.find("Tracks") if t.tag in ("MidiTrack", "AudioTrack")]
+    assert [t.tag for t in tr] == ["MidiTrack", "AudioTrack"]
+    rack = man["rack"]
+    assert len(rack["pads"]) == 4 and rack["swing"] and any(x.get("flam") for x in rack["pads"]) and any(x.get("takes") for x in rack["pads"])
+    (m,) = list(tr[0].iter("MidiClip")); (a,) = list(tr[1].iter("AudioClip"))
+    L = float(man["beats"])
+    assert (float(m.get("Time")), float(m.find("CurrentEnd").get("Value"))) == tuple(man["midi"])
+    assert (float(a.get("Time")), float(a.find("CurrentEnd").get("Value"))) == tuple(man["audio"])
+    assert man["midi"][1] - man["midi"][0] == man["audio"][1] - man["audio"][0] and man["audio"][0] % L == 0 and man["midi"][0] % L == 0
+    assert [d.tag for d in tr[0].find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Delay"]
+    assert [d.tag for d in tr[1].find("DeviceChain/DeviceChain/Devices")] == ["Delay"]
+    assert abs(float(a.find("SampleVolume").get("Value")) - float(tr[0].find(".//StereoGain/Gain/Manual").get("Value"))) < 1e-5
+    # analyze_rack on a bounce made here: the rendered loop in both stretches, the first 1 dB louder
+    import soundfile as sf
+    loop, sr = sf.read(str(f.parent / "Parts" / "Rack loop.wav"), dtype="float64", always_2d=True)
+    spb = 60 / man["bpm"] * sr
+    y = np.zeros((int(man["total_beats"] * spb), 2))
+    for (s0, s1), g in ((man["midi"], 10 ** (1 / 20)), (man["audio"], 1.0)):
+        for k in range(int((s1 - s0) / L)):
+            at = int(round((s0 + k * L) * spb))
+            y[at:at + len(loop)] += g * loop
+    sf.write(str(tmp_path / "bounce.wav"), y, sr, subtype="FLOAT")
+    R = livecal.analyze_rack(tmp_path / "bounce.wav", f.parent / "manifest rack.json")
+    assert abs(R["difference_db"] - 1) < 0.01 and R["lag_samples"] == 0 and R["likeness"] > 0.999 and len(R["per_16th_db"]) == 16
 
 
 def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
@@ -2434,3 +2646,85 @@ def test_the_drag_window_carries_a_real_file(tmp_path):
     r = subprocess.run([str(exe), "--check", str(f)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0 and "public.file-url" in r.stdout
     assert r.stdout.strip().splitlines()[-1].endswith("a sample.wav")
+
+
+def test_a_drum_rack_loop_plays_what_the_page_plays(tmp_path, monkeypatch):
+    """The rack's loop has the drum lane's features as the page plays them (stems.rack_hits is rkPlan): swing moves
+    every other 16th late, a flam adds a soft grace hit 20 ms before (ringing round from the end when it falls before
+    the start), takes go round hit by hit with the loop made long enough for them to line up, humanize is seeded (the
+    same file every time, every hit within 12 ms), a pad's tune, trim, decay and choke group are heard, and none of
+    swing, humanize and flams changes the loop's length."""
+    import soundfile as sf
+    from digitalcrate import stems
+    lib = tmp_path / "lib"
+    (lib / "Percussion").mkdir(parents=True)
+    monkeypatch.setattr(stems.C, "LIB_ROOT", lib)
+    n = int(0.2 * SR)
+    def write(name, amp, length=n):
+        y = np.zeros(length, np.float32)
+        y[:] = amp * np.sin(2 * np.pi * 200 * np.arange(length) / SR)
+        y[0] = amp  # a sharp start, to find it by
+        sf.write(lib / "Percussion" / f"{name}.wav", np.stack([y, y]).T, SR, subtype="FLOAT")
+    write("a", 0.5); write("b", 0.25); write("long", 0.4, SR); write("c", 0.5, int(0.005 * SR))
+    bpm, step = 120, 60 / 120 / 4
+    N = int(round(4 * 60 / bpm * SR))
+
+    def render(**kw):
+        out = tmp_path / "r.wav"
+        beats = stems.rack_loop(dict(dict(stem="rack", n=1, every=1), **kw), bpm, out)
+        return beats, sf.read(str(out), dtype="float32")[0][:, 0]
+
+    def onsets(y, thr=0.02):
+        on = np.flatnonzero(np.abs(y) > thr)
+        return [int(on[0])] + [int(b) for a, b in zip(on, on[1:]) if b - a > int(0.01 * SR)] if len(on) else []
+
+    pad = lambda name, steps, **kw: dict(dict(sample=f"Percussion/{name}.wav", kind="hat", steps=steps), **kw)
+    beats, y = render(pads=[pad("a", [0, 3])])
+    assert beats == 4 and len(y) == N and onsets(y) == [0, int(round(3 * step * SR))]
+    beats, y = render(pads=[pad("a", [0, 3])], swing=0.5)                  # swing: the odd 16th half a step late
+    assert beats == 4 and len(y) == N and onsets(y) == [0, int(round(3.5 * step * SR))]
+    beats, y = render(pads=[pad("c", [4], flam=[4], vel={"4": 0.5})])     # a flam: the grace hit 20 ms before, softer
+    on = onsets(y, 0.01)
+    assert beats == 4 and on == [int(round((4 * step - 0.02) * SR)), int(round(4 * step * SR))]
+    assert abs(np.abs(y[on[0]:on[0] + 200]).max() - 0.5 * 0.5 * 0.45) < 0.01 and abs(np.abs(y[on[1]:on[1] + 200]).max() - 0.25) < 0.01
+    beats, y = render(pads=[pad("c", [0], flam=[0])])                      # (before the start: from the end of the loop)
+    assert onsets(y, 0.01)[-1] == N - int(round(0.02 * SR))
+    # takes: the pad's own sample, then its take, the loop twice as long so they line up
+    beats, y = render(pads=[pad("a", [0], takes=["Percussion/b.wav"])])
+    assert beats == 8 and len(y) == 2 * N
+    assert abs(np.abs(y[:n]).max() - 0.5) < 0.01 and abs(np.abs(y[N:N + n]).max() - 0.25) < 0.01
+    beats, y = render(pads=[pad("a", [0, 4, 8], takes=["Percussion/b.wav"])])   # three hits, two takes: a, b, a | b, a, b
+    lv = [round(float(np.abs(y[int(round(k * step * SR)):][:n]).max()), 2) for k in (0, 4, 8, 16, 20, 24)]
+    assert beats == 8 and lv == [0.5, 0.25, 0.5, 0.25, 0.5, 0.25]
+    lead = np.zeros((2, int(0.03 * SR) + n), np.float32)
+    lead[:, int(0.03 * SR):] = 0.25
+    sf.write(lib / "Percussion" / "lead.wav", lead.T, SR, subtype="FLOAT")
+    assert abs(stems.hit_start(lead, SR) - 0.029) < 0.0005
+    _, y = render(pads=[pad("c", [0], takes=["Percussion/lead.wav"])])      # a take plays from its own hit
+    assert abs(onsets(y)[-1] - N) < 0.0015 * SR
+    beats, y = render(pads=[pad("a", [0, 4], takes=["Percussion/b.wav"], pins={"4": 2})])   # pinned to take 2
+    assert beats == 4 and [round(float(np.abs(y[int(round(k * step * SR)):][:n]).max()), 2) for k in (0, 4)] == [0.5, 0.25]
+    # humanize: within 12 ms, the same every render, a different seed a different feel
+    rack = dict(pads=[pad("a", [0, 4, 8, 12])], human=1, seed=7)
+    beats, y1 = render(**rack)
+    _, y2 = render(**rack)
+    _, y3 = render(**dict(rack, seed=8))
+    on = onsets(y1)
+    assert beats == 4 and len(y1) == N and np.array_equal(y1, y2) and not np.array_equal(y1, y3)
+    assert len(on) == 4 and all(abs(((o - k * step * SR + N / 2) % N) - N / 2) <= 0.012 * SR + 1 for o, k in zip(sorted(on), (0, 4, 8, 12)))
+    assert [stems.rack_hits(dict(rack, n=1), k, step) for k in range(16)] == [stems.rack_hits(dict(rack, n=1), k, step) for k in range(16)]
+    # tune (tape: an octave up is half as long), trim, decay
+    _, y = render(pads=[pad("long", [0])])
+    _, yt = render(pads=[pad("long", [0], tune=12)])
+    ring = lambda z: int(np.flatnonzero(np.abs(z) > 0.01)[-1])
+    assert abs(ring(yt) - ring(y) / 2) < 0.01 * SR
+    _, yc = render(pads=[pad("long", [0], start=0.1, end=0.3)])
+    assert abs(ring(yc) - 0.2 * SR) < 0.005 * SR
+    _, yd = render(pads=[pad("long", [0], decay=0.2)])
+    assert ring(yd) < 0.3 * SR and np.abs(yd[int(0.25 * SR):]).max() < 0.02
+    # choke: the long hit is cut off by the next one in its group; without the group it rings on
+    _, y = render(pads=[pad("long", [0], choke=1), pad("a", [4], choke=1)])
+    cut = int(round(4 * step * SR))
+    late = lambda z: float(np.abs(z[cut + int(0.25 * SR):cut + int(0.4 * SR)]).max())
+    _, y0 = render(pads=[pad("long", [0]), pad("a", [4])])
+    assert late(y) < 1e-4 and late(y0) > 0.3

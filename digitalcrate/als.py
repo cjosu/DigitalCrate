@@ -658,6 +658,251 @@ def _group(gid, name, proto, n_scenes, color=0):
     return g
 
 
+# ---------------------------------------------------------------- drum racks: a Drum Rack on a MIDI track, MIDI clips
+# Every element from Live's own files, read at run time: the MIDI track from the empty template set (as the audio
+# track), the Drum Rack and its pad (chain) frame from a set Live ships that holds a plain Drum Rack (no return chains,
+# no macros in use: the demo song in its lessons), the pad's device from the Drum Sampler's default preset with the
+# sample reference as a factory Drum Rack's Drum Sampler holds one, Utility from its factory presets, the MIDI clip
+# from a set in the lessons. A pad's note: Live writes ReceivingNote as 128 minus the note (a set's Drum Rack: the pad
+# named Kick on 92 plays note 36, the first its clips use).
+BASE_NOTE = 36          # C1: the first pad
+
+
+def _lesson_sets():
+    return sorted((_core() / "Lessons").rglob("*.als"), key=lambda f: f.stat().st_size)
+
+
+def _drum_parts():
+    """(an empty Drum Rack as a set holds one, a pad's frame without its device): the plainest Drum Rack in Live's
+    lesson sets (no return chains, macros unnamed, every pad a single device with no sends)."""
+    def make():
+        for f in _lesson_sets():
+            if b"DrumGroupDevice" not in gzip.open(f).read():
+                continue
+            for r in ET.parse(gzip.open(f)).getroot().iter("DrumGroupDevice"):
+                rb, br = r.find("ReturnBranches"), r.find("Branches")
+                if rb is None or len(rb) or br is None or not len(br):
+                    continue
+                if any(not (e.get("Value") or "").startswith("Macro ") for e in r if e.tag.startswith("MacroDisplayNames.")):
+                    continue
+                frame = next((b for b in br if len(b.find("DeviceChain/MidiToAudioDeviceChain/Devices")) == 1
+                              and b.find("MixerDevice/SendInfos") is not None and not len(b.find("MixerDevice/SendInfos"))), None)
+                if frame is None:
+                    continue
+                frame = copy.deepcopy(frame)
+                devs = frame.find("DeviceChain/MidiToAudioDeviceChain/Devices")
+                for c in list(devs):
+                    devs.remove(c)
+                for e in frame.iter("BrowserContentPath"):
+                    e.set("Value", "")
+                rack = copy.deepcopy(r)
+                for c in list(rack.find("Branches")):
+                    rack.find("Branches").remove(c)
+                for e in rack.iter("LomId"):
+                    e.set("Value", "0")
+                _set(rack, "UserName", "")
+                return rack, frame
+        raise FileNotFoundError("no plain Drum Rack found in Live's lesson sets to build on")
+    return _cached(("drumparts",), make)
+
+
+def _drum_cell():
+    """Live's default Drum Sampler, and the sample reference a factory Drum Rack's Drum Sampler holds (the default
+    has none)."""
+    def make():
+        f = _core() / "Defaults" / "Instruments" / "Drum Sampler.adv"
+        if not f.exists():
+            raise FileNotFoundError("Live's Drum Sampler preset isn't where it is expected")
+        cell = ET.parse(gzip.open(f)).getroot()[0]
+        from .ableton import _template
+        ref = next((c.find("UserSample/Value/SampleRef") for c in ET.fromstring(_template()).iter("DrumCell")
+                    if c.find("UserSample/Value/SampleRef") is not None), None)
+        if ref is None or cell.find("UserSample/Value") is None:
+            raise FileNotFoundError("no Drum Sampler with a sample in Live's factory Drum Racks")
+        return cell, ref
+    return _cached(("drumcell",), make)
+
+
+def _midi_clip_template():
+    """An empty MIDI clip as Live writes one in a clip slot (from the smallest lesson set with one): its notes and
+    envelopes cleared."""
+    def make():
+        for f in _lesson_sets():
+            if b"<MidiClip " not in gzip.open(f).read():
+                continue
+            for s in ET.parse(gzip.open(f)).getroot().iter("ClipSlot"):
+                c = s.find("ClipSlot/Value/MidiClip")
+                if c is None or c.find("Notes/KeyTracks") is None or c.find("Notes/NoteIdGenerator/NextId") is None:
+                    continue
+                c = copy.deepcopy(c)
+                for path in ("Notes/KeyTracks", "Envelopes/Envelopes", "Notes/PerNoteEventStore/EventLists", "Notes/NoteProbabilityGroups"):
+                    e = c.find(path)
+                    if e is not None:
+                        for x in list(e):
+                            e.remove(x)
+                return c
+        raise FileNotFoundError("no MIDI clip found in Live's lesson sets to build on")
+    return _cached(("midiclip",), make)
+
+
+def drums_ok():
+    """Raises FileNotFoundError (or KeyError) when something a Drum Rack track needs can't be taken from the installed
+    Live: the MIDI track, the rack and its pad, the Drum Sampler, the MIDI clip, Utility."""
+    root = ET.parse(gzip.open(template())).getroot()
+    if root.find("LiveSet/Tracks/MidiTrack") is None:
+        raise FileNotFoundError("Live's empty set holds no MIDI track")
+    _drum_parts(); _drum_cell(); _midi_clip_template(); utility(1.0)
+
+
+def _sample_ref(ref, path, dest):
+    """Point a SampleRef at a WAV under dest, by a path relative to the set (as the audio clips are)."""
+    path = Path(path)
+    info = sf.info(str(path))
+    _set(ref, "FileRef/RelativePathType", 1)
+    _set(ref, "FileRef/RelativePath", str(path.relative_to(dest)))
+    _set(ref, "FileRef/Path", str(path))
+    _set(ref, "FileRef/LivePackName", ""); _set(ref, "FileRef/LivePackId", "")
+    _set(ref, "FileRef/OriginalFileSize", path.stat().st_size)
+    _set(ref, "FileRef/OriginalCrc", 0)
+    _set(ref, "LastModDate", int(path.stat().st_mtime))
+    _set(ref, "DefaultDuration", info.frames)
+    _set(ref, "DefaultSampleRate", info.samplerate)
+    return ref
+
+
+def drum_cell(path, dest, start=0.0, length=1.0, transpose=0.0, hold=None, decay=0.25, volume=0.0, velocity=1.0):
+    """A Drum Sampler playing a sample (a file under dest) in its trigger mode, nothing else on (no filter, no
+    effect, centered). start and length: shares of the whole sample; transpose: semitones (tape-style: the pitch and
+    the speed together), split into its whole and fine parts; hold and decay: its envelope in seconds (hold from the
+    note's start, then the decay); volume in dB; velocity: how much the note's velocity sets the level (1: fully)."""
+    cell, ref = _drum_cell()
+    v = cell.find("UserSample/Value")
+    v.append(_sample_ref(copy.deepcopy(ref), path, dest))
+    whole = int(round(float(transpose)))
+    _par(cell, "On", True)
+    _par(cell, "Voice_Transpose", max(-48, min(48, whole)))
+    _par(cell, "Voice_Detune", max(-0.5, min(0.5, float(transpose) - whole)))
+    _par(cell, "Voice_VelocityToVolume", max(0.0, min(1.0, float(velocity))))
+    _par(cell, "Voice_ModulationAmount", 0.0)
+    _par(cell, "Voice_Filter_On", False)
+    _par(cell, "Voice_Envelope_Mode", 0)
+    _par(cell, "Voice_Envelope_Attack", 0.0001)
+    _par(cell, "Voice_Envelope_Hold", max(0.001, min(60.0, float(hold if hold is not None else 60.0))))
+    _par(cell, "Voice_Envelope_Decay", max(0.001, min(60.0, float(decay))))
+    _par(cell, "Voice_PlaybackStart", max(0.0, min(1.0, float(start))))
+    _par(cell, "Voice_PlaybackLength", max(0.0, min(1.0, float(length))))
+    _par(cell, "Volume", max(-36.0, min(36.0, float(volume))))
+    _par(cell, "Pan", 0.0)
+    _par(cell, "Effect_On", False)
+    return cell
+
+
+CHAIN_MAX = 1.99526238   # a Drum Rack pad's (chain's) volume at its top: +6 dB
+
+
+def drum_rack(pads, dest):
+    """A Drum Rack whose pads play our samples. pads: [{name, file (a WAV under dest), note, gain (the pad's level,
+    linear: its chain's volume, the rest in the Drum Sampler past +6 dB), mute (the chain's speaker off), choke (0
+    none, 1 to 16), and drum_cell's start, length, transpose, hold, decay}]. Ids inside are set when the rack is put
+    on a track (_insert)."""
+    import math
+    rack, frame = _drum_parts()
+    br = rack.find("Branches")
+    for k, p in enumerate(pads):
+        g = max(1e-6, float(p.get("gain", 1.0)))
+        chain = min(CHAIN_MAX, max(0.0003162277571, g))
+        cell = drum_cell(p["file"], dest, p.get("start", 0.0), p.get("length", 1.0), p.get("transpose", 0.0), p.get("hold"),
+                         p.get("decay", 0.25), 20 * math.log10(g / chain))
+        b = copy.deepcopy(frame)
+        b.set("Id", str(k))
+        _set(b, "Name/EffectiveName", p["name"]); _set(b, "Name/UserName", p["name"])
+        _set(b, "IsSelected", "true" if k == 0 else "false")
+        cell.set("Id", "0")
+        b.find("DeviceChain/MidiToAudioDeviceChain/Devices").append(cell)
+        _set(b, "MixerDevice/Volume/Manual", f"{chain:.6f}")
+        _set(b, "MixerDevice/Speaker/Manual", "false" if p.get("mute") else "true")
+        _set(b, "MixerDevice/Panorama/Manual", "0")
+        _set(b, "BranchInfo/ReceivingNote", 128 - int(p["note"]))
+        _set(b, "BranchInfo/ChokeGroup", max(0, min(16, int(p.get("choke") or 0))))
+        br.append(b)
+    return rack
+
+
+def utility(gain=1.0):
+    """Utility as a plain gain (linear: Live 12 keeps it so, up to 35 dB): stereo, full width, centered, nothing else."""
+    d = device("Utility")
+    _par(d, "On", True)
+    for k in ("PhaseInvertL", "PhaseInvertR", "Mono", "BassMono", "Mute", "DcFilter"):
+        _par(d, k, False)
+    _par(d, "ChannelMode", 1); _par(d, "StereoWidth", 1.0); _par(d, "MidSideBalance", 1.0)
+    _par(d, "Balance", 0.0); _par(d, "Gain", max(0.0, min(56.2, float(gain))))
+    return d
+
+
+def _envelope(clip, target, events):
+    """A clip envelope on the parameter whose automation target is `target`, as Live writes one: events [(beat,
+    value)], the first at Live's far-before-the-start time holding the starting value."""
+    env = ET.SubElement(clip.find("Envelopes/Envelopes"), "ClipEnvelope", Id=str(len(clip.find("Envelopes/Envelopes"))))
+    ET.SubElement(ET.SubElement(env, "EnvelopeTarget"), "PointeeId", Value=str(target))
+    auto = ET.SubElement(env, "Automation")
+    ev = ET.SubElement(auto, "Events")
+    for k, (t, val) in enumerate(events):
+        ET.SubElement(ev, "FloatEvent", Id=str(k), Time=_num(t), Value=_num(val))
+    tv = ET.SubElement(auto, "AutomationTransformViewState")
+    ET.SubElement(tv, "IsTransformPending", Value="false")
+    ET.SubElement(tv, "TimeAndValueTransforms")
+    ET.SubElement(ET.SubElement(env, "LoopSlot"), "Value")
+    sp = ET.SubElement(env, "ScrollerTimePreserver")
+    ET.SubElement(sp, "LeftTime", Value="0")
+    ET.SubElement(sp, "RightTime", Value="0")
+
+
+def _num(x):
+    """A number as Live writes one: plain decimals (no exponent), up to 9 places."""
+    s = f"{float(x):.9f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
+
+
+def midi_clip(cid, c, color, a, b):
+    """A MidiClip looping c's notes (c["beats"] long) from a to b. c: {notes: [(beat, pitch, length in beats,
+    velocity)], beats, label}. Notes go in one key track per pitch (lowest first), each in time order, numbered from 1
+    with the clip's next note id after them, as Live writes them."""
+    clip = _midi_clip_template()
+    clip.set("Id", str(cid)); clip.set("Time", f"{a:g}")
+    L = float(c["beats"])
+    for tag, v in (("CurrentStart", a), ("CurrentEnd", b), ("Loop/LoopStart", 0), ("Loop/LoopEnd", L), ("Loop/StartRelative", 0),
+                   ("Loop/OutMarker", L), ("Loop/HiddenLoopStart", 0), ("Loop/HiddenLoopEnd", L)):
+        _set(clip, tag, f"{v:g}")
+    _set(clip, "Loop/LoopOn", "true")
+    _set(clip, "Name", c.get("label") or "")
+    _set(clip, "Color", color)
+    _set(clip, "LaunchMode", 0); _set(clip, "LaunchQuantisation", 0)
+    _set(clip, "ScrollerTimePreserver/LeftTime", 0); _set(clip, "ScrollerTimePreserver/RightTime", f"{L:g}")
+    _set(clip, "TimeSelection/AnchorTime", 0); _set(clip, "TimeSelection/OtherTime", 0)
+    _set(clip, "Legato", "false"); _set(clip, "Ram", "false"); _set(clip, "Disabled", "false")
+    _set(clip, "GrooveSettings/GrooveId", -1); _set(clip, "VelocityAmount", 0)
+    _set(clip, "FollowAction/FollowActionEnabled", "false")
+    for tag in ("FollowAction/JumpIndexA", "FollowAction/JumpIndexB"):
+        if clip.find(tag) is not None:
+            _set(clip, tag, 0)
+    _set(clip, "IsWarped", "true"); _set(clip, "TakeId", 0)
+    if clip.find("IsInKey") is not None:
+        _set(clip, "IsInKey", "false")
+    if clip.find("ScaleInformation/Root") is not None:
+        _set(clip, "ScaleInformation/Root", 0); _set(clip, "ScaleInformation/Name", 0)
+    kts = clip.find("Notes/KeyTracks")
+    nid = 1
+    for k, pitch in enumerate(sorted({int(n[1]) for n in c["notes"]})):
+        kt = ET.SubElement(kts, "KeyTrack", Id=str(k))
+        ns = ET.SubElement(kt, "Notes")
+        for t, _, dur, vel in sorted(n for n in c["notes"] if int(n[1]) == pitch):
+            ET.SubElement(ns, "MidiNoteEvent", Time=_num(t), Duration=_num(dur), Velocity=str(int(vel)), OffVelocity="64", NoteId=str(nid))
+            nid += 1
+        ET.SubElement(kt, "MidiKey", Value=str(pitch))
+    _set(clip, "Notes/NoteIdGenerator/NextId", nid)
+    return clip
+
+
 def _renumber(el, nxt):
     """Fresh set-wide ids for everything automation can point at inside el. -> the next free id"""
     for e in el.iter():
@@ -709,6 +954,10 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     another track; a track's group: the index into groups of the group track it plays into. groups: [{label,
     devices}], each written before its first member. main: {devices, volume} for the Main track. A clip's fade:
     False switches its Fade off.
+    A track with rack: {pads (as drum_rack takes them), gain (None: no Utility)} is a MIDI track playing a Drum Rack
+    of those pads, a Utility after it at that gain (where an audio track's clips have their gain), then the effects as
+    above; its clips are MIDI clips: {notes: [(beat, pitch, length, velocity)], beats, start, end, scene, label, level
+    (None, or the Utility's gain while that clip plays, as a clip envelope)}.
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -719,6 +968,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     ls = root.find("LiveSet")
     tr_el = ls.find("Tracks")
     proto = tr_el.find("AudioTrack")
+    mproto = tr_el.find("MidiTrack")
     for t in list(tr_el):
         if t.tag in ("AudioTrack", "MidiTrack", "GroupTrack"):
             tr_el.remove(t)
@@ -736,7 +986,10 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             nxt = _insert(g, [d(ids) if callable(d) else d for d in groups[gi].get("devices") or []], nxt)
             tr_el.insert(len(tr_el) - len(returns), g)
             made[gi] = 900 + int(gi)
-        t = copy.deepcopy(proto)
+        rk = tr.get("rack")
+        if rk is not None and mproto is None:
+            raise FileNotFoundError("Live's empty set holds no MIDI track")
+        t = copy.deepcopy(mproto if rk is not None else proto)
         t.set("Id", str(1000 + k))
         if gi is not None:
             _set(t, "TrackGroupId", made[gi])
@@ -754,7 +1007,12 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         if tr.get("solo"):
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
-        devs = []
+        devs, util = [], None
+        if rk is not None:  # a drum rack: the Drum Rack, then a Utility where an audio track has its clips' gain
+            devs.append(drum_rack(rk["pads"], dest))
+            if rk.get("gain") is not None:
+                util = utility(rk["gain"])
+                devs.append(util)
         if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
             h = tr["harm"]
             devs.append(harmonics_rack(h["kind"], h["amount"], eq=tr.get("eq") if tr.get("eq_on", True) else None, gain=h.get("gain", 1.0)))
@@ -767,8 +1025,13 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
+        level = util.find("Gain/AutomationTarget").get("Id") if util is not None else None
 
         def ref(clip, c):
+            if rk is not None:  # (a MIDI clip: its level, when the clips differ, as an envelope on the Utility's gain)
+                if c.get("level") is not None and level is not None:
+                    _envelope(clip, level, [(-63072000, float(c["level"]))])
+                return clip
             _set(clip, "Name", c.get("label") or tr["label"])
             _set(clip, "SampleRef/FileRef/RelativePath", str(Path(c["file"]).relative_to(dest)))
             _set(clip, "SampleRef/FileRef/Path", str(c["file"]))
@@ -780,10 +1043,12 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 _transpose(clip, tpose.get("Id"), c["pitch"])
             return clip
 
+        make = (lambda cid_, c, a, b: midi_clip(cid_, c, color, a, b)) if rk is not None else \
+            (lambda cid_, c, a, b: _clip(cid_, c, color, tr.get("drums"), a, b))
         if arrangement:
-            events = dc.find("MainSequencer/Sample/ArrangerAutomation/Events")
+            events = dc.find("MainSequencer/ClipTimeable/ArrangerAutomation/Events" if rk is not None else "MainSequencer/Sample/ArrangerAutomation/Events")
             for c in sorted(tr["clips"], key=lambda c: c["start"]):
-                events.append(ref(_clip(cid, c, color, tr.get("drums"), c["start"], c["end"]), c))
+                events.append(ref(make(cid, c, c["start"], c["end"]), c))
                 cid += 1
         if scenes is not None:
             for seq in ("MainSequencer", "FreezeSequencer"):  # Live keeps both lists as long as the scene list
@@ -793,7 +1058,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 v = slots[int(c["scene"])].find("ClipSlot/Value")
                 if len(v):
                     raise ValueError(f"two clips for scene {c['scene']} on track {tr['label']}")
-                v.append(ref(_clip(cid, c, color, tr.get("drums"), 0, c["beats"]), c))
+                v.append(ref(make(cid, c, 0, c["beats"]), c))
                 cid += 1
         tr_el.insert(len(tr_el) - len(returns), t)
     if scenes is not None:

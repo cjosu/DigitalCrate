@@ -4,7 +4,8 @@ Status: steps 1 and 2 (the Arrangement and Session View exports) built. Step 4: 
 octave, glue and master are written as Live's devices, their settings fitted to the mixer from two bounces of
 calibration sets in Live (or, for EQ, delay and reverb, rendered into the parts instead). The bass duck is built but
 left off: Live's devices don't match it well enough. The vocal and drum dips and the blends between snapshots are
-not carried. Step 3 is open.
+not carried. Step 3 is built for drum rack tracks (a Drum Rack with MIDI clips, written but not yet opened in Live);
+one-shot and pad tracks are still audio loops.
 
 ## How a mashup maps onto a Live set
 
@@ -18,6 +19,7 @@ The export has three layouts (`layout` in `api/stems/export`): **session** (the 
 | the strip of snapshots, in order | the scenes top to bottom · the sections end to end |
 | a part (n bars of a stem) | an audio clip of exactly n bars at the set's tempo. Session: in its track's slot of that scene, looping over its own n bars · Arrangement: looping for its section |
 | a one-shot or pad slot | step 1/2: its pattern as a looping audio clip, one cycle long (times 2 or 4 when it plays every 2nd or 4th pass, so the rests are in the clip) · step 3: a Simpler on a MIDI track, the hits as a MIDI clip |
+| a drum rack slot | a MIDI track with a Drum Rack, a pad per rack pad and per take, and a looping MIDI clip of the pattern per scene or section ([below](#drum-racks-as-a-drum-rack-with-midi)); or, with `racks="audio"`, the pattern as a looping audio clip |
 | a slot not in a snapshot, or muted in only some | Session: an empty slot with its stop button, so launching the scene stops that track, as recalling the snapshot silences it · Arrangement: no clip in that section |
 | a slot muted in every snapshot | its clips are written and the track's mute button (activator) is off |
 | solo | the same slots soloed in every snapshot: the tracks' solo buttons; otherwise a slot soloed away counts as muted in that snapshot |
@@ -38,7 +40,8 @@ Arrangement until a scene is launched.
 2. **Session scenes (built).** Each snapshot a scene, each part a clip in its track's slot, so snapshots can be
    launched. The clip slot and clip elements mirror Live's own sets (its lesson and demo sets), and the scene and
    slot lists are resized from the template's 8 to the number of snapshots.
-3. **One-shots as Simpler + MIDI**, so hits stay editable in Live (the Simpler preset and MIDI writers exist).
+3. **One-shots as Simpler + MIDI**, so hits stay editable in Live (the Simpler preset and MIDI writers exist). Built
+   for drum rack tracks (below); one-shot and pad tracks are still audio.
 4. **The effects, with Live's devices** (below).
 
 ## Step 4: recreating the effects in Live
@@ -220,6 +223,72 @@ output for a test signal can be compared with a bounce from Live that you make o
 **Risks:** device XML differs between Live versions (hence taking it from the installed Live); Hybrid Reverb needs
 Suite; a send's dB scale is not the mixer's linear amount (mapped as 20·log10 of the amount).
 
+## Drum racks as a Drum Rack with MIDI
+
+`export(..., racks="midi")`, the default (the page's **racks as Drum Racks**, beside the other export choices, shown
+only when the mashup has a rack); `racks="audio"` writes the rendered loop as before (`stems.rack_loop`), the same set
+byte for byte. A mashup without racks is written the same either way.
+
+| Rack | In Live |
+| --- | --- |
+| the track | a MIDI track (Live's empty template's MIDI track), named and colored as the audio form was, its fader at the slot's level, mute and solo and its place in the Glue group as for audio tracks |
+| the kit | a Drum Rack, the first device on the track, with no return chains and no macros in use |
+| a pad | a pad (chain) on note 36 + its place, named after the pad's name or its kind, playing a Drum Sampler with a copy of the pad's sample under the parts folder, referenced relative to the set |
+| a pad's takes | a pad each on the notes right after it, "<name> take 2", "take 3"…, the same settings; each hit goes to the note of the take the schedule (`rack_hits`) gives it, so the alternation is exact and editable |
+| the same pad set another way in another snapshot (another sample, level, trim, tune, decay or choke group) | a pad of its own, "<name> (2)" |
+| start and end | the Drum Sampler's Start and Length, as shares of the whole sample (a take: from its own hit, `hit_start`) |
+| tune | Transpose (whole semitones) and Detune (the rest), taken to be tape-style (pitch and speed together) as the page's |
+| decay | the envelope in its trigger mode: hold 5 ms, then Decay at the pad's decay. Without a decay: held for the trimmed length (less 4 ms, then a 4 ms decay, as the page fades a set end) |
+| level | the pad's chain volume (its dB as a gain; past +6 dB the rest on the Drum Sampler's Volume) |
+| mute | muted wherever it plays: the pad's chain muted, its notes in the clips (unmute it in Live to hear it). Muted in only some snapshots: its notes are left out of those clips |
+| choke group | the pad's Choke group (1 to 3, as in the page) |
+| velocity | velocity = round(strength x 127), a flam's grace hit at 0.45 of its hit, as `drumexport` writes the drum lane; the Drum Sampler's velocity-to-volume at 100% |
+| the pattern | a MIDI clip per scene (Session) and per section (Arrangement): every hit of `rack_hits` at its exact time in beats (swing, humanize and flams as timing; a grace hit before the start comes round from the end), notes 0.9 of a 16th long (a grace hit 15 ms); looping over cycle x every x `rack_passes` beats, as the audio form's loop |
+| EQ, Delay, Reverb, Harmonics | as on an audio track, after the Drum Rack |
+| the make-up gain (the delay's and the reverb's Dry/Wet turning the dry down) and a snapshot's own level | an audio track keeps these in its clips' gain, which a MIDI clip doesn't have. They go into a **Utility** right after the Drum Rack, before the effects: the same place in the signal as the clips' gain, and a plain linear gain (Live 12 keeps Utility's Gain so, up to +35 dB). When every clip has the same level, the Utility is set to it (and left out at 0 dB); when snapshots differ, each MIDI clip gets a clip envelope on the Utility's Gain holding its level. The Drum Rack's own chain volumes were not used for this: they top out at +6 dB and would have to be set on every pad |
+
+**Where each element comes from (read at run time, never stored here):** the MIDI track from Live's empty template
+set (`DefaultLiveSet.als`, as the audio track); the Drum Rack and the frame of a pad (its chain with its mixer, sends
+and note settings) from the plainest Drum Rack in the sets under Core Library/Lessons (no return chains, macros
+unnamed, each pad one device with no sends: today the one in the demo song, Live 12.2); the pad's device from the Drum
+Sampler's default preset (Core Library/Defaults/Instruments), with the sample reference a factory Drum Rack's Drum
+Sampler holds (the default has none); Utility from its factory presets; the MIDI clip from the smallest lesson set
+with one in a clip slot, its notes and envelopes cleared. Structure compared element by element with Live's own: the
+written Drum Rack, pad and MIDI clip have exactly the element paths of the demo song's (the MIDI track: those of the
+template's, a subset of the demo's 12.2 track); the Drum Sampler those of a factory kit's plus the default preset's
+reference to itself. A pad's note is written as Live writes it (ReceivingNote = 128 minus the note: the demo's Kick
+on 92 plays the clips' note 36). Notes go in one key track per pitch, numbered from 1, the clip's next note id after
+them; all automation and modulation ids are renumbered set-wide and stay below NextPointeeId.
+
+**What Live can't express (or we don't know yet):**
+
+- The decay's shape: the page's is exponential (-40 dB at the decay, cut at 1.5 x); the Drum Sampler's is its own.
+- Velocity: the page plays a hit's strength as a plain gain; how the Drum Sampler's velocity-to-volume at 100% maps
+  velocity to level is not measured.
+- Start and Length are taken to be shares of the whole sample (not of what is left after Start).
+- Choke: in the page a flam's grace hit doesn't choke; in Live every note of the group does. The page's choke fades
+  over 4 ms; Live's at its own speed.
+- A pad's retriggers: the page lets a hit ring under the next one of the same pad; whether the Drum Sampler does is
+  not known.
+- Humanize is in the notes' timing and velocity, fixed: Live's own groove and velocity randomness are not used.
+- The 4 ms fade at a set end comes after the end in Live, within it in the page.
+- More than 92 pads and takes in one rack (past note 127): the rest are left out.
+
+**Not checked in Live yet:** that the set opens with the Drum Rack and the MIDI clips; the pad names, notes, trims and
+choke groups as shown; the Utility's clip envelopes; and the sound against the rendered loop. If Live refuses the set,
+the page's **racks as audio** writes the rack as before.
+
+**The check (`python -m digitalcrate.livecal --rack`):** writes `Mashups/_Calibration3/Calibration 3.als` in the
+Ableton samples folder: one small rack (4 pads: a trimmed and tuned snare with a flam, a hat with a decay and a take,
+softer hits, a choke group, swing, a delay) twice at 120 BPM, first as the export writes it (track "Rack as MIDI": the
+Drum Rack, a Utility at the make-up, the Delay) and, after a gap, rendered as audio (track "Rack as audio": the same
+Delay, the make-up in the clip's gain), each 8 times round, both starting on a multiple of the pattern's length.
+`manifest rack.json` beside it lists both stretches, every note and the pads' settings. To check: open the set in Live
+(does it open; does the Drum Rack show the four pads and the take with their names, the MIDI clip its notes), then
+export the loop brace from the Main output as WAV (44.1 kHz, 32 bit, no normalizing, no dither) and run
+`python -m digitalcrate.livecal --rack-analyze <bounce.wav>`: it compares the two stretches from their second time
+round (overall level, the level of each 16th, the time offset, how alike they are).
+
 ## What carries over
 
 Baked: rendered into the part's audio file. Clip / track: a setting on the Live clip or track.
@@ -249,6 +318,8 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
 | Master, Glue | carried over (devices on Main; a group track with a Compressor), a fair approximation | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
-| Drum rack tracks | carried over (baked) | the pattern is rendered as one loop (`stems.rack_loop`: the pads summed as they are, each hit's strength and each pad's level in it) on an audio track, with the track's effects as on any other. A Drum Rack with a MIDI clip is the next step: `drumexport.drum_export` already writes exactly that for the sketchpad's drum lane (pads as a Drum Rack preset, the pattern as MIDI) |
+| Drum rack tracks | carried over (a Drum Rack with MIDI clips; or baked) | by default a MIDI track with a Drum Rack, a pad per pad and per take, a MIDI clip of the pattern per scene or section, the make-up in a Utility ([above](#drum-racks-as-a-drum-rack-with-midi)); not yet opened in Live. **racks as audio**, or with effects rendered: the pattern rendered as one loop (`stems.rack_loop`) on an audio track. Either way the track's effects as on any other |
+| Drum rack pads: steps, velocity, swing, humanize, flams, takes | carried over (MIDI notes) | every hit at its time and velocity; takes on their own pads' notes |
+| Drum rack pads: start, end, tune, decay, level, mute, choke group | carried over (Drum Sampler and pad settings), close | the decay's shape and the velocity curve are Live's own (above) |
 | Pan | nothing to carry | the mixer has no pan |
 | Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

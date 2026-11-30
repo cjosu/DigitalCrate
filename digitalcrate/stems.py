@@ -2723,42 +2723,298 @@ def oneshot_warp(path, key, trim, beats, bpm, semis=0):
     return out
 
 
-def rack_loop(p, bpm, out):
-    """A drum rack slot's pattern as a loop: each pad's sample as it is (drums are never shifted to the key), at its
-    steps, at its level and each hit's own strength, in a file exactly as long as the pattern takes to come round
-    (cycle x every). Muted pads are left out; a hit rings on past the end into the start. -> beats"""
-    import soundfile as sf
+def _rk_rand(seed, ps, j, s, salt):
+    """A number in [0, 1) fixed by the rack's seed, the pass, the pad and the step (rkRand in studio.js): humanize
+    that sounds the same every time round and in the export."""
+    from .drumexport import _hash
+    return _hash((int(seed) * 7919 + ps * 100003 + j * 1009 + s * 31 + salt * 7) & 0xFFFFFFFF) / 4294967296.0
+
+
+def _rk_steps(x, cyc):
+    return sorted({int(v) for v in x.get("steps") or [] if 0 <= int(v) < cyc})
+
+
+def rack_passes(p):
+    """How many times round the pattern goes before every pad's takes line up again (rkPasses in studio.js): 1
+    without takes; a shuffled pad four times; at most 6."""
+    from math import gcd
+    cyc, P = 16 * max(1, int(p.get("n") or 1)), 1
+    for x in p.get("pads") or ():
+        nt, act = 1 + len(x.get("takes") or []), len(_rk_steps(x, cyc))
+        if nt < 2 or not act:
+            continue
+        m = nt // gcd(act, nt)
+        P = P * m // gcd(P, m)
+        if x.get("order") == "shuffle":
+            P = P * 4 // gcd(P, 4)
+    return min(P, 6)
+
+
+def rack_hits(p, k, step):
+    """The hits of a rack slot on its k-th 16th from the start (rkPlan in studio.js, which plays them):
+    [(pad index, seconds from the step, strength, take (0: the pad's own sample), grace)]. Swing delays every other
+    16th by a share of a step; humanize moves a hit up to 12 ms and its strength up to 15% (seeded: the same every
+    time); a flam adds a soft grace hit 20 ms before; takes go round hit by hit (drumexport.take_idx)."""
+    from .drumexport import take_idx
     n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
-    beats = n * every * 4
+    cyc = 16 * n
+    c, s = divmod(int(k), cyc)
+    if c % every:
+        return []
+    ps = (c // every) % rack_passes(p)
+    swing, human, seed = float(p.get("swing") or 0), float(p.get("human") or 0), int(p.get("seed") or 1)
+    out = []
+    for j, x in enumerate(p.get("pads") or ()):
+        if x.get("mute"):
+            continue
+        steps = _rk_steps(x, cyc)
+        if s not in steps:
+            continue
+        vel = {int(a): float(b) for a, b in (x.get("vel") or {}).items()}
+        v = vel.get(s, 1.0)
+        nt, w = 1 + len(x.get("takes") or []), 0
+        if nt > 1:
+            pins = [0] * cyc
+            for a, b in (x.get("pins") or {}).items():
+                if 0 <= int(a) < cyc:
+                    pins[int(a)] = int(b)
+            w = take_idx(dict(pins=pins, order=x.get("order"), seed=x.get("seed")), ps * len(steps) + steps.index(s), s, nt)
+        dt = swing * step if s % 2 else 0.0
+        if human:
+            dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
+            v = max(0.05, min(1.0, v * (1 + (2 * _rk_rand(seed, ps, j, s, 2) - 1) * 0.15 * human)))
+        if s in {int(q) for q in x.get("flam") or []}:
+            out.append((j, dt - 0.02, v * 0.45, w, True))
+        out.append((j, dt, v, w, False))
+    return out
+
+
+def hit_start(y, sr):
+    """Where a drum hit really starts (padAttack in studio.js): the first sample above a quarter of the peak, backed
+    up to where it rises from quiet (at most 20 ms), less a millisecond. -> seconds"""
+    d = np.abs(y[0, :min(y.shape[1], sr * 3)])
+    if not d.size or d.max() <= 0:
+        return 0.0
+    pk = float(d.max())
+    a = int(np.argmax(d >= 0.25 * pk))
+    b, lim = a, max(0, a - int(0.02 * sr))
+    while b > lim and d[b] > 0.03 * pk:
+        b -= 1
+    return max(0.0, b / sr - 0.001)
+
+
+def _rk_voice(x, y, take, v):
+    """One hit of a pad as the page plays it (rkHit): from its start (a take from its own hit) for its length,
+    tape-tuned, its decay or a 4 ms fade at a set end, at its level and the hit's strength."""
+    dur = y.shape[1] / C.SR
+    rate = 2 ** (float(x.get("tune") or 0) / 12)
+    a = hit_start(y, C.SR) if take else min(float(x.get("start") or 0), dur)
+    end = x.get("end")
+    span = float(end) - float(x.get("start") or 0) if end else dur - a
+    seg = y[:, int(round(a * C.SR)):int(round((a + max(0.0, min(span, dur - a))) * C.SR))]
+    if rate != 1 and seg.shape[1] > 1:
+        L = max(1, int(seg.shape[1] / rate))
+        at = np.arange(L) * rate
+        seg = np.stack([np.interp(at, np.arange(seg.shape[1]), ch) for ch in seg]).astype(np.float32)
+    seg = seg * (v * 10 ** (float(x.get("db") or 0) / 20))
+    t = np.arange(seg.shape[1]) / C.SR
+    decay = float(x.get("decay") or 0)
+    if decay:
+        seg = seg[:, :int(decay * 1.5 * C.SR)] * np.where(t < 0.005, 1.0, np.exp(-(t - 0.005) / (decay / 4.6)))[None, :int(decay * 1.5 * C.SR)]
+    elif end and seg.shape[1]:
+        f = max(1, int(0.004 * C.SR))
+        seg[:, -f:] *= np.linspace(1, 0, min(f, seg.shape[1]))[None]
+    return seg.astype(np.float32)
+
+
+def rack_loop(p, bpm, out, root=None):
+    """A drum rack slot's pattern as a loop, played as the page plays it (rack_hits): each pad's sample as it is
+    (drums are never shifted to the key), trimmed, tuned and decayed as set, its takes in turn, at its level and each
+    hit's own strength, swing, humanize and flams included, choke groups cutting each other off. The file is exactly
+    as long as the pattern takes to come round (cycle x every x rack_passes). Muted pads are left out; a hit rings on
+    past the end into the start. -> beats"""
+    import soundfile as sf
+    n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
+    beats = n * every * 4 * P
     N = int(round(beats * 60.0 / float(bpm) * C.SR))
     loop = np.zeros((2, N), np.float32)
-    step = 60.0 / float(bpm) / 4 * C.SR
-    root = C.LIB_ROOT.resolve()
-    for pad in p.get("pads") or ():
-        if pad.get("mute") or not pad.get("sample"):
-            continue
-        f = (C.LIB_ROOT / str(pad["sample"])).resolve()
-        if root not in f.parents or not f.exists():
-            continue
-        y, sr = sf.read(str(f), dtype="float32", always_2d=True)
-        y = y.T
-        if y.shape[0] == 1:
-            y = np.repeat(y, 2, 0)
-        if sr != C.SR:
-            from scipy.signal import resample_poly
-            y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
-        y = y[:2] * 10 ** (float(pad.get("db") or 0) / 20)
-        vel = {int(k): float(v) for k, v in (pad.get("vel") or {}).items()}
-        for st in sorted({int(v) for v in pad.get("steps") or [] if 0 <= int(v) < 16 * n}):
-            a = int(round(st * step))
-            h = y * vel.get(st, 1.0)
-            seg = h[:, :max(0, N - a)]
+    step = 60.0 / float(bpm) / 4
+    base = Path(root or C.LIB_ROOT)
+    root = base.resolve()
+    sounds = {}
+
+    def sound(path):
+        if path in sounds:
+            return sounds[path]
+        f = (base / str(path)).resolve()
+        y = None
+        if path and root in f.parents and f.exists():
+            y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+            y = y.T
+            if y.shape[0] == 1:
+                y = np.repeat(y, 2, 0)
+            if sr != C.SR:
+                from scipy.signal import resample_poly
+                y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+            y = np.ascontiguousarray(y[:2])
+        sounds[path] = y
+        return y
+
+    pads = p.get("pads") or []
+    events = []
+    for k in range(16 * n * every * P):
+        for j, dt, v, w, grace in rack_hits(p, k, step):
+            x = pads[j]
+            takes = x.get("takes") or []
+            y = sound(takes[w - 1] if w and w - 1 < len(takes) else x.get("sample"))
+            if y is not None:
+                events.append([k * step + dt, len(events), j, _rk_voice(x, y, bool(w), v), grace])
+    events.sort(key=lambda e: (e[0], e[1]))
+    groups = {}
+    for e in events:  # choke groups: a hit cuts off the one before it in its group (grace hits stay out of it)
+        g = int(pads[e[2]].get("choke") or 0)
+        if g and not e[4]:
+            groups.setdefault(g, []).append(e)
+    for G in groups.values():
+        for a_, b_ in zip(G, G[1:] + G[:1]):
+            cut = b_[0] - a_[0] + (N / C.SR if b_ is G[0] else 0)
+            if cut <= 0 and b_ is not G[0]:
+                cut = 0.0
+            c0 = int(round(cut * C.SR))
+            y = a_[3]
+            if c0 < y.shape[1]:
+                tt = np.arange(y.shape[1] - c0) / C.SR
+                y[:, c0:] *= np.where(tt < 0.06, np.exp(-tt / 0.004), 0.0)[None]
+    for t, _, _, y, _ in events:
+        a = int(round(t * C.SR)) % N
+        while y.shape[1]:  # it rings past the end: into the start of the next time round
+            seg = y[:, :N - a]
             loop[:, a:a + seg.shape[1]] += seg
-            if h.shape[1] > N - a:  # it rings past the end: into the start of the next time round
-                tail = h[:, N - a:N - a + N]
-                loop[:, :tail.shape[1]] += tail
+            y, a = y[:, seg.shape[1]:], 0
     sf.write(str(out), np.clip(loop, -1, 1).T, C.SR, subtype="PCM_24")
     return beats
+
+
+RACK_KEYS = ("n", "every", "swing", "human", "seed", "pads")
+
+
+def rack_render(p, bpm):
+    """A rack slot's pattern as one loop at bpm (rack_loop), cached by what it plays: the play strip plays it, as it
+    plays the other parts' rendered loops. -> the WAV"""
+    q = {k: p.get(k) for k in RACK_KEYS}
+    files = sorted({str(x.get("sample")) for x in q.get("pads") or ()} | {str(t) for x in q.get("pads") or () for t in x.get("takes") or ()})
+    when = [(_rack_file(f).stat().st_mtime if _rack_file(f) else 0) for f in files]
+    h = hashlib.sha1(json.dumps([q, float(bpm), files, when], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = CACHE / f"rk-{h}.wav"
+    if out.exists():
+        return out
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with _cache_output(out) as tmp:
+        rack_loop(q, bpm, tmp)
+    return out
+
+def rack_notes(p, bpm, note_of):
+    """A rack slot's pattern as MIDI notes for a Drum Rack, once round (cycle x every x rack_passes beats, as long as
+    rack_loop's file): every hit of rack_hits at its exact time (swing, humanize and a flam's grace hit as timing; one
+    before the start comes round from the end), its strength as the velocity (x 127, as drumexport writes the drum
+    lane), on the note note_of(pad index, take) gives (None: left out). Muted pads are in it too (the caller decides).
+    Notes last 0.9 of a 16th, a grace hit 15 ms. -> ([(beat, pitch, length in beats, velocity, pad index)], beats)"""
+    n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
+    beats = n * every * 4 * P
+    step, bps = 60.0 / float(bpm) / 4, float(bpm) / 60.0
+    q = dict(p, pads=[dict(x, mute=False) for x in p.get("pads") or ()])
+    out = []
+    for k in range(16 * n * every * P):
+        for j, dt, v, w, grace in rack_hits(q, k, step):
+            pitch = note_of(j, w)
+            if pitch is None:
+                continue
+            t = (k / 4 + dt * bps) % beats
+            out.append((t, int(pitch), 0.015 * bps if grace else 0.225, max(1, min(127, round(v * 127))), j))
+    return sorted(out), beats
+
+
+def _rack_file(path, root=None):
+    """A rack pad's sample in the library (None when the path is not a library file there)."""
+    root = Path(root or C.LIB_ROOT).resolve()
+    f = (root / str(path)).resolve() if path else None
+    return f if f is not None and root in f.parents and f.exists() else None
+
+
+def rack_pad_cell(x, f, take=False):
+    """How the Drum Sampler is set to play a pad as the page plays it (rkHit): from its start (a take from its own hit)
+    for its length (start and length as shares of the whole sample), tape-tuned, and its decay (held 5 ms, then the
+    decay) or, with an end set, held until the end less 4 ms and faded over 4 ms, as the page fades it.
+    -> drum_cell's {start, length, transpose, hold, decay}"""
+    import soundfile as sf
+    info = sf.info(str(f))
+    dur = info.frames / info.samplerate
+    tune = float(x.get("tune") or 0)
+    rate = 2 ** (tune / 12)
+    if take:
+        y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+        a = hit_start(y.T, sr)
+    else:
+        a = min(float(x.get("start") or 0), dur)
+    end = x.get("end")
+    span = max(0.0, min(float(end) - float(x.get("start") or 0) if end else dur - a, dur - a))
+    decay = float(x.get("decay") or 0)
+    if decay:
+        hold, dec = 0.005, decay
+    elif end:
+        hold, dec = max(0.001, span / rate - 0.004), 0.004
+    else:
+        hold, dec = span / rate + 0.05, 0.25
+    return dict(start=a / dur if dur else 0.0, length=span / dur if dur else 1.0, transpose=tune, hold=hold, decay=dec)
+
+
+def _rack_pads_midi(p, reg, parts, root=None):
+    """Put a rack slot's pads into its Drum Rack (reg: the track's {pads, keys, names}, shared by every section it plays
+    in: a pad set the same way in two sections is one pad), its sample and takes copied into parts. A pad's takes get
+    pads of their own on the notes after it, named "<name> take 2"... -> {(pad index, take): note}"""
+    import hashlib
+    import shutil
+    from .ableton import BASE_NOTE
+    from .export import _safe
+    out = {}
+
+    def copy(path):
+        src = _rack_file(path, root)
+        if src is None:
+            return None
+        h = hashlib.sha1(str(path).encode()).hexdigest()[:6]
+        g = parts / (_safe(f"Rack - {Path(str(path)).stem}")[:60] + f" {h}{src.suffix.lower()}")
+        if not g.exists():
+            shutil.copy2(src, g)
+        return g
+
+    for j, x in enumerate(p.get("pads") or ()):
+        key = json.dumps([x.get("sample"), list(x.get("takes") or []), x.get("start") or 0, x.get("end"), x.get("tune") or 0,
+                          x.get("decay") or 0, float(x.get("db") or 0), int(x.get("choke") or 0), x.get("label") or x.get("kind") or ""])
+        if key not in reg["keys"]:
+            f = copy(x.get("sample"))
+            notes = []
+            if f is not None:
+                base = str(x.get("label") or x.get("kind") or Path(str(x.get("sample"))).stem).strip() or "pad"
+                name, k = base, 2
+                while name in reg["names"]:  # (the same name for a pad set another way in another snapshot)
+                    name = f"{base} ({k})"; k += 1
+                reg["names"].add(name)
+                common = dict(gain=10 ** (float(x.get("db") or 0) / 20), choke=int(x.get("choke") or 0), variant=key)
+                for w, (path, take) in enumerate([(x.get("sample"), False)] + [(t, True) for t in x.get("takes") or []]):
+                    g = f if w == 0 else copy(path)
+                    note = BASE_NOTE + len(reg["pads"])
+                    if g is None or note > 127:
+                        notes.append(None)
+                        continue
+                    reg["pads"].append(dict(common, name=name if w == 0 else f"{name} take {w + 1}", file=g, note=note,
+                                            **rack_pad_cell(x, g, take)))
+                    notes.append(note)
+            reg["keys"][key] = notes
+        for w, note in enumerate(reg["keys"][key]):
+            if note is not None:
+                out[j, w] = note
+    return out
 
 
 def oneshot_loop(p, bpm, key, out, areas=True):
@@ -3010,7 +3266,7 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi"):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -3027,8 +3283,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     calibration set showed close enough; the duck is not). harmonics: a rack on each track that has some (the part
     beside its driven or octave copy), the part's level compensation on the rack's chains; duck: a compressor on each
     bass track keyed from the drums track (a section's duck: {slot id: {on, db}} can switch it off); glue: a group
-    track round the drums and tops with a compressor, when `glue`; master: the master chain on the Main track, its
-    fader at 0.9, when `master`. The result's effects["extras"] counts what was written.
+    track round the drums, tops and drum racks with a compressor, when `glue`; master: the master chain on the Main
+    track, its fader at 0.9, when `master`. The result's effects["extras"] counts what was written.
     areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
     "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
     changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
@@ -3041,11 +3297,21 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     to: where to write the set instead (a path ending in .als): the set goes there under that name, its parts in
     "<name> Parts" beside it.
 
+    racks: what a drum rack slot becomes. "midi" (the default): a MIDI track with a Drum Rack, a pad per rack pad (and
+    per take, on the notes after it) playing its sample (copied into the parts) as the page plays it, as far as Live's
+    Drum Sampler can (_rack_pads_midi), and a MIDI clip per scene or section with every hit of the pattern
+    (rack_notes); the make-up an audio track puts in its clips' gain goes into a Utility after the Drum Rack. A pad
+    muted wherever it plays is a muted pad with its notes; muted in only some sections, its notes are left out there.
+    "audio": the pattern rendered as a looping audio clip (rack_loop), the safe choice. With effects "rendered", or a
+    Live without what the MIDI form needs, racks are audio and the result's racks["note"] says why.
+
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     import shutil
     from .als import write_mashup
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
+    if racks not in ("midi", "audio"):
+        raise ValueError(f"unknown racks {racks!r}: midi or audio")
     live = areas == "live"
     mode = {True: "live", False: "dry", None: "dry"}[effects] if isinstance(effects, (bool, type(None))) else effects
     if mode not in ("rendered", "live", "dry"):
@@ -3076,6 +3342,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 _als.device("Compressor")
         except (FileNotFoundError, KeyError, OSError) as e:
             extras, fx_note = set(), f"extras left out: {e}"
+    has_rack = any(((sec.get("roles") or {}).get(sid) or (p or {}).get("stem")) == "rack"
+                   for sec in sections for sid, p in (sec.get("slots") or {}).items() if p)
+    rk_note = None
+    if has_rack and racks == "midi" and mode == "rendered":
+        racks, rk_note = "audio", "as audio: the effects are rendered into it"
+    elif has_rack and racks == "midi":
+        from . import als as _als_rk
+        try:
+            _als_rk.drums_ok()
+        except (FileNotFoundError, KeyError, OSError) as e:
+            racks, rk_note = "audio", f"as audio: {e}"
+    rack_reg = {}
     roles_of = {}
     rev_kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
     rev_decay = (reverb or {}).get("decay")
@@ -3145,6 +3423,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
                 ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
+            elif role == "rack" and racks == "midi":  # a drum rack: a Drum Rack of its pads, its pattern as notes
+                if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
+                    continue
+                reg = rack_reg.setdefault(sid, dict(pads=[], keys={}, names=set(), seen={}))
+                note_of = _rack_pads_midi(p, reg, parts)
+                notes, beats = rack_notes(p, bpm, lambda j, w: note_of.get((j, w)))
+                pads_ = p.get("pads") or []
+                key_of = {j: next(q["variant"] for q in reg["pads"] if q["note"] == nt) for (j, w), nt in note_of.items() if w == 0}
+                for j, v_ in key_of.items():
+                    reg["seen"].setdefault(v_, []).append(bool(pads_[j].get("mute")))
+                f, ar = None, []
+                label = f"{p.get('artist', '')} — {p.get('title', '')} (drum rack)"
             elif role == "rack":  # a drum rack: its pattern as one loop (the pads summed, as they are)
                 if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
                     continue
@@ -3193,7 +3483,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     import soundfile as sf
                     from . import mixfx
                     kind = "oct" if p.get("hk") == "oct" else "drive"
-                    y, ysr = sf.read(str(f), dtype="float64", always_2d=True)
+                    if f is None:  # (a MIDI drum rack: the pattern as audio only to measure it, as the mixer does)
+                        import tempfile
+                        with tempfile.TemporaryDirectory() as td:
+                            rack_loop(p, bpm, Path(td) / "rack.wav")
+                            y, ysr = sf.read(str(Path(td) / "rack.wav"), dtype="float64", always_2d=True)
+                    else:
+                        y, ysr = sf.read(str(f), dtype="float64", always_2d=True)
                     comp = 1.0 if p.get("hup") else mixfx.harm_comp(y.T, mixfx.harm_path(y.T, ysr, kind), amount)
                     tracks[sid]["harm"] = dict(kind=kind, amount=amount, gain=float(comp))
                 d = (sec.get("duck") or {}).get(sid) or {}
@@ -3212,10 +3508,26 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 makeup = 1
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
+            if f is None:  # (its notes, each with its pad's kind of pad and whether that pad is muted here: settled below)
+                tr["clips"][-1]["raw"] = [(t_, pt_, d_, v_, key_of.get(j_), bool(pads_[j_].get("mute"))) for t_, pt_, d_, v_, j_ in notes]
             n_areas += len(ar)
             n_clips += 1
     if not n_clips:
         raise ValueError("nothing to export: the mashup has no parts playing")
+    rk_out = dict(pads=0, notes=0)
+    for sid, reg in rack_reg.items():  # the Drum Racks, now that every section's pads are known
+        tr = tracks[sid]
+        off = {v for v, seen in reg["seen"].items() if all(seen)}   # muted wherever it plays: a muted pad with its notes
+        for c in tr["clips"]:
+            c["notes"] = [(t_, pt_, d_, v_) for t_, pt_, d_, v_, var, m in c.pop("raw") if not m or var in off]
+            rk_out["notes"] += len(c["notes"])
+        gains = [c["gain"] for c in tr["clips"]]
+        same = all(abs(g - gains[0]) < 1e-6 for g in gains)
+        for c in tr["clips"]:   # (the make-up and a snapshot's own level: a MIDI clip has no gain, a Utility does)
+            c["level"] = None if same else c["gain"]
+        tr["rack"] = dict(pads=[dict({k_: v_ for k_, v_ in q.items() if k_ != "variant"}, mute=q["variant"] in off) for q in reg["pads"]],
+                          gain=None if same and abs(gains[0] - 1) < 1e-6 else gains[0])
+        rk_out["pads"] += len(reg["pads"])
     out_tracks = []
     for sid in order:
         tr = tracks[sid]
@@ -3236,7 +3548,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     for t_ in out_tracks:
         (t_.get("harm") or {}).pop("made_up", None)
     if "glue" in extras and glue:
-        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops")]
+        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops", "rack") and sid in tracks]
         if members:  # a group's tracks sit together, after their group track: the tops move up beside the drums
             at = order.index(members[0])
             order[:] = [s_ for s_ in order[:at] if s_ not in members] + members + [s_ for s_ in order[at:] if s_ not in members]
@@ -3262,13 +3574,17 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
               reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
     if fx_note:
         fx["note"] = fx_note
+    n_rk = sum(1 for sid in order if roles_of.get(sid) == "rack")
     if extras:
         fx["extras"] = dict({k_: 0 for k_ in sorted(extras)}, **written)
     if reveal:
         import subprocess
         subprocess.run(["open", "-R", str(als)])
-    return dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
-                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
+    res = dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
+               layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
+    if n_rk:
+        res["racks"] = dict(form=racks, tracks=n_rk, **(rk_out if racks == "midi" else {}), **({"note": rk_note} if rk_note else {}))
+    return res
 
 
 def export_default(name):

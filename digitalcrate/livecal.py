@@ -10,6 +10,8 @@ bounce by test and reports the gains, times and frequency responses.
     plan() -> the tests            write(dest=None) -> the .als (signal, impulse response and manifest.json beside it)
     analyze(wav, manifest) -> {test name: what was measured}
     python -m digitalcrate.livecal [folder]              python -m digitalcrate.livecal --analyze bounce.wav [manifest.json]
+    python -m digitalcrate.livecal --rack [folder]       the drum rack check (write_rack): a Drum Rack with MIDI beside
+    python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]     the same rack rendered as audio
 """
 import json
 import sys
@@ -818,6 +820,116 @@ def analyze2(wav, man):
                 notes="distances are in dB (see analyze2); a grid's first entry is the setting closest to the mixer")
 
 
+# ---------------------------------------------------------------- the drum rack check: MIDI against rendered audio
+# The export writes a drum rack as a Drum Rack with MIDI clips (stems.export racks="midi"); nothing here can open it in
+# Live. This set holds one small rack twice, phase-aligned: first as the export writes it (a MIDI track with the Drum
+# Rack, a Utility for the make-up and a Delay), then, after a gap, as the rendered loop the audio form writes (the same
+# Delay, the make-up in the clip's gain). Bounced from Live, the two stretches should sound alike; analyze_rack says
+# how far apart they are.
+
+RACK_LEAD = 4      # beats before the MIDI stretch
+RACK_REPS = 8      # times round the pattern in each stretch
+RACK_GAP = 8       # beats between them (for the echoes to die away)
+
+
+def rack_signals(sr=None, seed=7):
+    """Four synthetic drum hits and a second take of the hat (its hit 10 ms in). -> {file name: stereo float32 (2, n)}"""
+    sr = int(sr or C.SR)
+    rng = np.random.default_rng(seed)
+    t = lambda s: np.arange(int(s * sr)) / sr
+    k = t(0.35); kick = 0.8 * np.sin(2 * np.pi * (50 + 80 * np.exp(-k / 0.03)) * k) * np.exp(-k / 0.12)
+    s_ = t(0.25); snare = (0.4 * np.sin(2 * np.pi * 190 * s_) + 0.35 * rng.standard_normal(len(s_))) * np.exp(-s_ / 0.06)
+    h = t(0.12); hat = 0.3 * np.diff(rng.standard_normal(len(h) + 1)) * np.exp(-h / 0.025)
+    h2 = np.concatenate([np.zeros(int(0.01 * sr)), 0.25 * np.diff(rng.standard_normal(len(h) + 1)) * np.exp(-h / 0.04)])
+    c = t(0.2); clap = 0.3 * rng.standard_normal(len(c)) * (np.exp(-c / 0.05) + 0.6 * np.exp(-np.abs(c - 0.012) / 0.003))
+    out = {}
+    for name, y in (("kick", kick), ("snare", snare), ("hat", hat), ("hat take", h2), ("clap", clap)):
+        y = y.astype(np.float32)
+        y[:int(0.002 * sr)] *= np.linspace(0, 1, int(0.002 * sr), dtype=np.float32)
+        out[f"{name}.wav"] = np.stack([y, y])
+    return out
+
+
+def rack_plan():
+    """The rack: 4 pads (a trim and a tune on the snare, a decay and a take on the hat, a choke group, softer hits),
+    swing, a flam, and a delay as its effect."""
+    return dict(stem="rack", n=1, every=1, swing=0.25, human=0, seed=1, db=0, dly=0.25, dt="1/8", fb=0.35, pads=[
+        dict(sample="kick.wav", kind="kick", steps=[0, 6, 8], vel={"6": 0.6}, db=0),
+        dict(sample="snare.wav", kind="snare", steps=[4, 12], flam=[12], tune=-2, start=0.002, end=0.2, db=-2),
+        dict(sample="hat.wav", kind="hat", steps=[2, 6, 10, 14], vel={"6": 0.5}, takes=["hat take.wav"], decay=0.06, choke=1, db=-4),
+        dict(sample="clap.wav", kind="clap", steps=[3, 11], choke=1, db=-6)])
+
+
+def default_dest3():
+    return C.ABLETON_SAMPLES / "Mashups" / "_Calibration3"
+
+
+def write_rack(dest=None):
+    """Write the drum rack check: "Calibration 3.als" with the rack as a Drum Rack with MIDI (track 1), then the same
+    rack rendered as audio (track 2), each RACK_REPS times round, both starting on a multiple of the pattern's length;
+    the samples under Samples/ (the Drum Rack plays copies under Parts/, as the export does), "manifest rack.json"
+    with where each stretch is and every note. -> the set's path"""
+    import soundfile as sf
+    from . import als, stems
+    dest = Path(dest) if dest else default_dest3()
+    samples, parts = dest / "Samples", dest / "Parts"
+    samples.mkdir(parents=True, exist_ok=True); parts.mkdir(parents=True, exist_ok=True)
+    for name, y in rack_signals().items():
+        sf.write(str(samples / name), y.T, C.SR, subtype="FLOAT")
+    rack = rack_plan()
+    reg = dict(pads=[], keys={}, names=set(), seen={})
+    note_of = stems._rack_pads_midi(rack, reg, parts, root=samples)
+    notes, L = stems.rack_notes(rack, BPM, lambda j, w: note_of.get((j, w)))
+    loop = parts / "Rack loop.wav"
+    stems.rack_loop(rack, BPM, loop, root=samples)
+    makeup = 1 + rack["dly"]
+    span = L * RACK_REPS
+    lead = int(np.ceil(RACK_LEAD / L)) * L
+    m0 = lead
+    a0 = m0 + span + int(np.ceil(RACK_GAP / L)) * L
+    total = a0 + span + int(np.ceil(RACK_GAP / L)) * L
+    delay = dict(note=rack["dt"], feedback=rack["fb"], amount=rack["dly"])
+    pads = [{k: v for k, v in q.items() if k != "variant"} for q in reg["pads"]]
+    tracks = [dict(label="Rack as MIDI", category="Percussion", volume=1.0, mute=False, drums=True, delay=delay,
+                   rack=dict(pads=pads, gain=makeup),
+                   clips=[dict(notes=[n[:4] for n in notes], beats=L, start=m0, end=m0 + span, label="rack as MIDI")]),
+              dict(label="Rack as audio", category="Percussion", volume=1.0, mute=False, drums=True, delay=delay,
+                   clips=[dict(file=loop, start=a0, end=a0 + span, beats=L, gain=makeup, label="rack as audio", fade=False)])]
+    f = als.write_mashup(dest, "Calibration 3", tracks, BPM, total, [(m0, "MIDI"), (a0, "audio")], scenes=None, arrangement=True)
+    man = dict(version=3, bpm=BPM, sr=C.SR, beats=L, reps=RACK_REPS, total_beats=total, midi=[m0, m0 + span], audio=[a0, a0 + span],
+               makeup=makeup, rack=rack, notes=[list(n[:4]) for n in notes],
+               pads=[dict({k: v for k, v in q.items() if k != "file"}, file=str(Path(q["file"]).relative_to(dest))) for q in pads],
+               note="the first time round differs a little: the rendered loop has the last hits' tails (and echoes) wrapped "
+                    "into its start; compare from the second time round")
+    (dest / "manifest rack.json").write_text(json.dumps(man, indent=1))
+    return f
+
+
+def analyze_rack(wav, man):
+    """The two stretches of a bounce of the rack check, from the second time round: their levels, the level difference
+    per 16th (dB, the MIDI stretch against the audio one), how far apart their hits are in time, and how alike they
+    are. -> dict"""
+    import soundfile as sf
+    man = json.loads(Path(man).read_text()) if not isinstance(man, dict) else man
+    y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
+    y = y.mean(1)
+    spb = 60 / man["bpm"] * sr
+    L = man["beats"]
+    cut = lambda a, b: y[int(round((a + L) * spb)):int(round(b * spb))]
+    m, a = cut(*man["midi"]), cut(*man["audio"])
+    n = min(len(m), len(a))
+    m, a = m[:n], a[:n]
+    db = lambda x: float(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-12))
+    at = lambda i: int(round(i * spb / 4))
+    per = [round(db(m[at(i):at(i + 1)]) - db(a[at(i):at(i + 1)]), 2) for i in range(int(round(L * 4)))]
+    xc = np.fft.irfft(np.fft.rfft(m, 2 * n) * np.conj(np.fft.rfft(a, 2 * n)))
+    lag = int(np.argmax(np.concatenate([xc[-200:], xc[:201]]))) - 200
+    like = float(np.dot(m, a) / (np.linalg.norm(m) * np.linalg.norm(a) + 1e-12))
+    return dict(midi_db=round(db(m), 2), audio_db=round(db(a), 2), difference_db=round(db(m) - db(a), 2), per_16th_db=per,
+                lag_samples=lag, likeness=round(like, 4),
+                notes="per_16th_db: one pattern's 16ths (the first loop of each stretch skipped), MIDI minus audio")
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     if a and a[0] == "--analyze":
@@ -830,6 +942,15 @@ def main(argv=None):
                 for k in [k for k in r if k.endswith("gain_db") and isinstance(r[k], list) or k in ("gain_70_db", "gain_300_db")]:
                     r.pop(k)
         print(json.dumps(res, indent=1))
+        return
+    if a and a[0] == "--rack-analyze":
+        if len(a) < 2:
+            raise SystemExit("usage: python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]")
+        print(json.dumps(analyze_rack(a[1], a[2] if len(a) > 2 else default_dest3() / "manifest rack.json"), indent=1))
+        return
+    if a and a[0] == "--rack":
+        f = write_rack(a[1] if len(a) > 1 else None)
+        print(f"drum rack check: {f}\nmanifest and samples: {f.parent}")
         return
     if a and a[0] == "--v1":
         f = write(a[1] if len(a) > 1 else None)

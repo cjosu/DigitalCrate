@@ -134,18 +134,47 @@ Hover over the song for the full name and why that part was picked.
   longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
   of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
   length.
-- **Drum rack tracks.** **＋ add slot → drum rack** adds a step sequencer of drum hits. It is dealt a kit from one
-  song's hits (a kick, a snare or clap, a hat where the song has one, and up to three more) with a starter pattern,
-  and plays them as they are, on the mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay,
-  reverb). The row shows every pad's hits, a thin row a pad. **Edit** opens the grid below it: click a step for a
-  hit, Shift-click a hit for softer, softest and full again; each pad has a play button, its own die (another hit
-  of that kind, from the same song where it has one), level, mute and remove. **+ pad** searches your drum hits (by
-  kind, artist or song); a rack holds 12 pads. **from a sketch** copies in the drum lane of a saved sketch, pads
-  and pattern. The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th
-  time. The track's die deals another kit and keeps a pattern you have with its kind of drum; **all** leaves racks
-  alone. Snapshots, undo, duplicate and saving keep a rack. It has no harmony, so the fit and the best-fits lists
-  pass over it. In the Live set it is an audio track with the pattern as a loop. Not yet: racks in **▶ play
-  strip**, in Glue, swing, and a Drum Rack with MIDI in Live.
+- **Drum rack tracks.** **＋ add slot → drum rack** adds a step sequencer of drum hits with the drum lane's
+  features. It is dealt a kit from one song's hits (a kick, a snare or clap, a hat where the song has one, and up
+  to three more) with a starter pattern; when the song lacks a kick, a snare or a hat, the kit finder adds the one
+  that sounds most like the rest. Pads start on their hit and play as they are (never shifted to the key), on the
+  mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay, reverb), and through Glue with Drums
+  and Tops.
+  - **The lane** shows a row a pad, each named at its left in its kind's color (kick, snare, clap, hat, shaker,
+    cymbal, tom, perc; the same colors in the Edit grid). **↕** makes it taller: a row a pad big enough to click
+    its steps right there (the same clicks as in Edit), and a pad's name plays it. ↕ again goes back to the usual
+    height. Each track remembers its height.
+  - **Edit** opens the grid below the track. Steps: click for a hit, Shift-click for softer, softest and full again,
+    scroll for its strength a tenth at a time, Alt-click for a flam (a soft grace hit 20 ms before), ⌘-click to pin
+    a hit to one take. **swing** delays every other 16th; **humanize** loosens timing (up to ±12 ms) and strength
+    (up to ±15%), the same every time round and in the export. **×2** doubles the cycle (1, 2, 4 bars) with the
+    pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
+  - **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
+    is kept with the rack and is the pad's name when exported), its own die (another hit of that kind from the same
+    song, or the one that sounds most like the kit when the song has no more), level, mute and remove. Click the
+    pad's sample name (▸) for its settings: its kind, the start and end (drag the lines on its picture, **to the
+    hit**, **from 0**, **full length**), tune (tape-style), decay, choke group, **takes (round robin)** (in turn or
+    shuffled, ▶ each, ★ makes one the pad's own, unpin, takes off), **copy steps** and **paste steps** (onto any pad
+    of any rack), and **build a kit around this**.
+  - **The kit finder** (**build a kit around this** on a pad, **complete the kit** for the whole kit) lists hits for
+    each kind that sound recorded alike: ▶ hear, ≈ steer toward one, ✕ the next one, ＋ add it, ‹ and **↻ more** to
+    page, **also kinds you have** for alternatives, **take the first of each** to put them in (in place of the pad
+    of that kind, its steps kept, or as new pads).
+  - **+ pad** searches your drum hits (by kind, artist or song); a rack holds 16 pads. A drum loop in the results
+    (search "loop") **slices into pads**: the loop cut at its hits, a pad a hit on its step. **from a sketch**
+    copies in the drum lane of a saved sketch: pads, pattern, swing, humanize, flams, trims, tune, decay, choke
+    groups and takes.
+  - The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time. The
+    track's die and **all** deal another kit and keep your pattern, names and flams with each kind of drum (**Keep on
+    "all"** keeps the rack). Snapshots, undo, ↶ ↷, duplicate and saving keep everything. It has no harmony, so the
+    fit and the best-fits lists pass over it. In **▶ play strip** it comes in, changes and goes out with its layer's
+    transition like any other layer, playing its pattern as one loop rendered on the server. In the Live set it is,
+    by default, a MIDI track with Live's Drum Rack: a pad for each of yours, named after it, playing a copy of its
+    sample with its start and end, tune, decay, level, mute and choke group, and a pad for each take on the notes
+    after it; each snapshot's pattern is a MIDI clip with every hit at its exact time (swing, humanize, flams) and
+    its strength as the velocity, so you can edit both in Live. **racks as audio** (beside the other export
+    choices, with a **?**) writes the pattern instead as an audio loop rendered as the mixer plays it, the safe
+    choice if Live refuses the set; with takes either kind of clip runs until they line up again (up to 6 cycles).
 - **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
@@ -251,7 +280,11 @@ Hover over the song for the full name and why that part was picked.
   the devices are set as each track first plays. **effects rendered** writes EQ, delay and reverb into each part's
   audio exactly as you hear them here, the echoes and reverb wrapped round the loop, each snapshot with its own
   settings; nothing to change in Live, and no harmonics, glue or master. **dry**, or FX switched off, leaves them
-  out. The ducks and the blends between snapshots are not exported.
+  out. The ducks and the blends between snapshots are not exported. A drum rack track becomes a Drum Rack with
+  MIDI clips (**racks as Drum Racks**, shown only when the mashup has one) or its pattern as an audio loop (**racks
+  as audio**). With MIDI the level an audio track keeps in its clips' gain (the make-up for the delay's and
+  reverb's Dry/Wet, a snapshot's own level) is a Utility right after the Drum Rack. With **effects rendered**, or a
+  Live without a factory Drum Rack, racks are audio, and the message says so.
   [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
