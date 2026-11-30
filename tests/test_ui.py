@@ -442,21 +442,30 @@ def test_new_samples_appear_without_a_rebuild(site, page):
 
 
 def test_rows_drag_out_as_files(page):
-    """Pulling a row asks the helper for a real file drag (what Live takes) and calls the page's own drag off; with ⌥
-    the page's drag stays: a file promise (Finder, the desktop) and the file's own path."""
+    """Pulling a row a few pixels asks the helper for a real file drag (what Live takes) at once, once, and the page's
+    own drag is called off; with \u2325 the page's drag stays: a file promise (Finder, the desktop) and the file's own
+    path. A file dropped on the page outside a place for it isn't opened by the browser."""
     page.wait_for_function("document.querySelector('#list .row[data-i][draggable]')", timeout=10000)
     asked = []
     page.route("**/api/dragpad", lambda route: (asked.append(json.loads(route.request.post_data)), route.fulfill(json={"alive": True})))
-    got = page.evaluate("""(()=>{const row=document.querySelector('#list .row[data-i]'),dt=new DataTransfer();
+    got = page.evaluate("""(()=>{const row=document.querySelector('#list .row[data-i] .name')||document.querySelector('#list .row[data-i]'),r=row.getBoundingClientRect(),x=r.left+5,y=r.top+5,dt=new DataTransfer();
+        row.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,buttons:1,clientX:x,clientY:y}));
+        row.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,buttons:1,clientX:x+2,clientY:y}));       // (not yet: a click)
+        const early=window.__early=1;
+        row.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,buttons:1,clientX:x+8,clientY:y}));
         const ev=new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:new DataTransfer()});row.dispatchEvent(ev);
+        row.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,buttons:0,clientX:x+8,clientY:y}));
         row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,altKey:true,dataTransfer:dt}));
-        return {off:ev.defaultPrevented,promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list')}})()""")
+        const f=new DataTransfer();f.items.add(new File(['x'],'a.wav',{type:'audio/wav'}));
+        const over=new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:f}),drop=new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:f});
+        document.body.dispatchEvent(over);document.body.dispatchEvent(drop);
+        return {off:ev.defaultPrevented,promise:dt.getData('DownloadURL'),uri:dt.getData('text/uri-list'),over:over.defaultPrevented,drop:drop.defaultPrevented}})()""")
     assert got["off"] is True
     assert got["promise"].startswith("audio/wav:") and "/" in got["promise"]
     assert got["uri"].startswith("file://") and got["uri"].endswith(".wav")
+    assert got["over"] is True and got["drop"] is True                              # not opened in a tab
     page.wait_for_timeout(500)
     assert len(asked) == 1 and asked[0]["drag"] is True and asked[0]["path"].endswith(".wav")
-
 
 def test_to_live_opens_the_drag_window_and_follows_the_selection(page):
     """⇱ to Live asks for the drag window with the selected sample, then sends each newly selected one."""
@@ -5377,3 +5386,26 @@ def test_snapshots_can_be_duplicated_and_reordered(site, page):
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===3", timeout=30000)
     assert drums() == [903, 901, 902]
+
+
+def test_a_splice_piece_is_dragged_by_its_waveform_too(site, page):
+    """In the strip of what plays, a piece's whole column (its waveform as well as its name) can be pulled to another
+    place, with the mouse as a person does it."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1400, "height": 900})
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="vocals"]')
+    page.select_option('[data-mxpcl="vocals:0"]', "1")
+    page.wait_for_function("(p=>p.cut&&p.cut.length===1&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.click('[data-mxpcadd="vocals"]'); page.wait_for_function("CRATE.MX.slots.vocals.cut.length===2")
+    page.fill('[data-mxpcb="vocals:1"]', "3"); page.dispatch_event('[data-mxpcb="vocals:1"]', "change")
+    page.wait_for_function("(p=>p.cut[1][0]===2&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.wait_for_timeout(800)
+    s = page.locator('[data-mxpcstrip="vocals"]').bounding_box()
+    before = page.evaluate("JSON.stringify(CRATE.MX.slots.vocals.cut)")
+    y = s["y"] + s["height"] * 0.7                                  # the waveform part, below the names
+    page.mouse.move(s["x"] + s["width"] * 0.75, y); page.mouse.down()
+    page.mouse.move(s["x"] + s["width"] * 0.7, y, steps=5)
+    page.mouse.move(s["x"] + s["width"] * 0.2, y, steps=12); page.wait_for_timeout(200); page.mouse.up()
+    page.wait_for_timeout(800)
+    assert page.evaluate("JSON.stringify(CRATE.MX.slots.vocals.cut)") == "[[2,1],[12,1]]" != before

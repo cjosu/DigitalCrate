@@ -267,18 +267,29 @@ if(typeof loadTaste==='function'&&!String(loadTaste).includes('api/reco/served')
  let tries=0;const first=setInterval(()=>{if(TASTE.loaded||++tries>60){clearInterval(first);if(TASTE.loaded&&SERVED)servedNow()}},1000)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveCheck()});
 
-var NODRAGPAD=false,DRAGPAD=false,DRAGPAD_AT=null;  // the drag window is open, and the sample it holds (var: the panel can render before this line runs)
+var DRAGPAD=false,DRAGPAD_AT=null;  // the drag window is open, and the sample it holds (var: the panel can render before this line runs)
 // ---------- drag samples out (into Live, Finder, anywhere that takes files) and ↗ show in Finder
 let LIBROOT=null;if(SERVED)api('api/libroot').then(r=>LIBROOT=r.root).catch(()=>{});
 // A page can only offer a dragged file as a download promise, which Live refuses. So pulling a row starts a real file
 // drag in the helper instead (dragpad.swift), under the pointer, and the page's own drag is called off. ⌥-drag keeps
 // the page's drag (a file promise: Finder and the desktop take it), for when the helper can't be used.
+// The helper's drag starts as soon as a row is pulled a few pixels (not on the browser's own dragstart, which comes later
+// and is then called off): what Live takes. A failure falls back to nothing for good: the next pull tries again.
+let PULL=null;
+document.addEventListener('pointerdown',e=>{PULL=null;if(e.button!==0||e.altKey||!SERVED||!e.target.closest)return;const row=e.target.closest('.row[data-i]');
+ if(!row||e.target.closest('button,input,select,textarea,a,canvas'))return;PULL={x:e.clientX,y:e.clientY,i:+row.dataset.i,sent:false}},true);
+document.addEventListener('pointermove',e=>{const P=PULL;if(!P||P.sent||!(e.buttons&1))return;if(Math.hypot(e.clientX-P.x,e.clientY-P.y)<4)return;P.sent=true;
+ api('api/dragpad',{path:S[P.i][F.path],drag:true}).catch(err=>toast('couldn’t start a file drag ('+err.message+'): try again, or ⌥-drag for a plain one, or ⇱ to Live'))},true);
+document.addEventListener('pointerup',()=>{PULL=null},true);
 document.addEventListener('dragstart',e=>{const row=e.target.closest&&e.target.closest('.row[data-i]');if(!row||!SERVED)return;const s=S[+row.dataset.i],p=s[F.path],name=p.split('/').pop();
- if(!e.altKey&&!NODRAGPAD){e.preventDefault();api('api/dragpad',{path:p,drag:true}).catch(err=>{NODRAGPAD=true;toast('couldn’t start a file drag ('+err.message+'): drag again for a plain one, or use ⇱ to Live')});return}
+ if(!e.altKey){e.preventDefault();if(PULL&&!PULL.sent){PULL.sent=true;api('api/dragpad',{path:p,drag:true}).catch(()=>{})}return}  // (the helper has it)
  const dt=e.dataTransfer;dt.effectAllowed='copy';
  dt.setData('DownloadURL',`audio/wav:${name}:${location.origin}/${p.split('/').map(encodeURIComponent).join('/')}`);  // a file promise: Finder, the desktop, most apps
  if(LIBROOT){const abs=LIBROOT+'/'+p;dt.setData('text/uri-list','file://'+abs.split('/').map(encodeURIComponent).join('/'));dt.setData('text/plain',abs)}  // the real file, for apps that take a path
  toast('a plain drag: Finder and the desktop take it, Live doesn’t (use ⇱ to Live)')});
+// a file dropped anywhere on the page that isn't a place for it does nothing (the browser would open it in a tab)
+window.addEventListener('dragover',e=>{if(!e.defaultPrevented&&[...(e.dataTransfer?.types||[])].includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='none'}});
+window.addEventListener('drop',e=>{if(!e.defaultPrevented&&[...(e.dataTransfer?.types||[])].includes('Files'))e.preventDefault()});
 // rows are draggable (but not their buttons, sliders or text you select)
 new MutationObserver(()=>document.querySelectorAll('#list .row[data-i]:not([draggable])').forEach(r=>r.setAttribute('draggable','true'))).observe($('list'),{subtree:true,childList:true});
 // the drag window (dragpad.swift): a page can only offer Live a download promise, which it refuses
@@ -4523,7 +4534,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="mxpclen" data-mxpclen="${id}"><b>${Number(total.toFixed(2))} bar${total===1?'':'s'}</b> ${(()=>{const o=MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].buf&&!isOS(x)).map(x=>+(MX.slots[x].buf.duration/barLenM()).toFixed(2));if(!o.length)return'';
       const u=[...new Set(o)].sort((a,b)=>a-b),fits=u.every(v=>Number.isInteger(total/v)||Number.isInteger(v/total));
       return `<span class="${fits?'ok':'off'}">${fits?'lines up with':'does not line up with'} the other tracks (${u.join(', ')} bar${u.length===1&&u[0]===1?'':'s'})</span>`})()}</span></div>
-   <div class="mxpcstrip" data-mxpcstrip="${id}"><canvas></canvas><i></i>${cut.map((c,i)=>{const x=at/T*100,w=TR.pieceBars(c)/T*100;at+=TR.pieceBars(c);return `<span draggable="true" data-mxpci="${id}:${i}" class="${c[0]==null?'rest':''}" data-mxpchi="${i}" style="left:${x.toFixed(2)}%;width:${w.toFixed(2)}%;--pc:${col(i)}" title="drag to change the order · Shift-drag across the strip: a pitch area"><b>${i+1}</b> ${name(c)}</span>`}).join('')}${stripBands(id,p)}</div>
+   <div class="mxpcstrip" data-mxpcstrip="${id}" draggable="true"><canvas></canvas><i></i>${cut.map((c,i)=>{const x=at/T*100,w=TR.pieceBars(c)/T*100;at+=TR.pieceBars(c);return `<span draggable="true" data-mxpci="${id}:${i}" class="${c[0]==null?'rest':''}" data-mxpchi="${i}" style="left:${x.toFixed(2)}%;width:${w.toFixed(2)}%;--pc:${col(i)}" title="drag to change the order · Shift-drag across the strip: a pitch area"><b>${i+1}</b> ${name(c)}</span>`}).join('')}${stripBands(id,p)}</div>
    <div class="mxpcruler">${total<=48?Array.from({length:Math.ceil(total)},(_,b)=>`<span style="left:${(b/total*100).toFixed(2)}%">${b+1}</span>`).join(''):''}</div>
    <div class="mxpcs"><div class="mxpch"><span></span><span>from</span><span>length</span><span>speed</span><span>plays</span><span></span><span></span></div>
    ${cut.map(([b,l,rv,st,reps],i)=>`<div class="mxpc" data-mxpci="${id}:${i}" style="--pc:${col(i)}"><i draggable="true" title="drag to change the order"><u>⋮⋮</u>${i+1}</i>
@@ -5394,11 +5405,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // drag to rearrange: a splice's pieces (its blocks, or the numbers of its rows), and the tracks (by their names)
  let dragged=null;
  document.addEventListener('dragstart',e=>{if(st.tab!=='M'||!e.target.closest)return;if(e.shiftKey&&e.target.closest('[data-mxpcstrip]')){e.preventDefault();return}  // (Shift: choosing a pitch area there)
- const pc=e.target.closest('[data-mxpci]'),tr=e.target.closest('[data-mxtrdrag]');
+ const pc=e.target.closest('[data-mxpci]')||pieceAt(e),tr=e.target.closest('[data-mxtrdrag]');
   if(pc){const [id,i]=pc.dataset.mxpci.split(':');dragged={kind:'piece',id,i:+i}}else if(tr)dragged={kind:'track',id:tr.dataset.mxtrdrag};else return;
   e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain','')}catch(err){}});
+ // anywhere in a piece's column of the strip of what plays (its waveform as well as its name) is that piece
+ function pieceAt(e){const box=e.target.closest&&e.target.closest('[data-mxpcstrip]');if(!box)return null;const id=box.dataset.mxpcstrip,p=MX.slots[id];if(!p)return null;
+  const cut=cutOf(p),T=cutTotal(cut),r=box.getBoundingClientRect(),f=(e.clientX-r.left)/r.width*T;let at=0;
+  for(let i=0;i<cut.length;i++){at+=TR.pieceBars(cut[i]);if(f<at)return {dataset:{mxpci:id+':'+i}}}return cut.length?{dataset:{mxpci:id+':'+(cut.length-1)}}:null}
  const dropAt=e=>{if(!dragged||!e.target.closest)return null;
-  if(dragged.kind==='piece'){const pc=e.target.closest('[data-mxpci]');if(!pc)return null;const [id,i]=pc.dataset.mxpci.split(':');return id===dragged.id?{i:+i}:null}
+  if(dragged.kind==='piece'){const pc=e.target.closest('[data-mxpci]')||pieceAt(e);if(!pc)return null;const [id,i]=pc.dataset.mxpci.split(':');return id===dragged.id?{i:+i}:null}
   const row=e.target.closest('[data-mxrow]');return row&&MX.order.includes(row.dataset.mxrow)?{id:row.dataset.mxrow,row}:null};
  const dropMarks=()=>document.querySelectorAll('.dropbefore,.dropafter,.dragging').forEach(x=>x.classList.remove('dropbefore','dropafter','dragging'));
  document.addEventListener('dragover',e=>{if(st.tab!=='M')return;const to=dropAt(e);if(!to)return;e.preventDefault();e.dataTransfer.dropEffect='move';

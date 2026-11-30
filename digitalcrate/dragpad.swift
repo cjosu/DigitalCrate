@@ -53,8 +53,29 @@ final class Carrier: NSView, NSDraggingSource {
     static var win: NSWindow?
     static var view: Carrier?
 
+    // the app the drag was pulled from (the browser): a drop back onto it would open the file there, so over its
+    // windows the drag offers nothing and a release there does nothing
+    static var avoid: pid_t = 0
+
+    static func ownerUnderPointer() -> pid_t? {
+        let at = NSEvent.mouseLocation
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let p = CGPoint(x: at.x, y: top - at.y)
+        let me = getpid()
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for w in list {  // front to back
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  (w[kCGWindowLayer as String] as? Int ?? 0) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0).contains(p) else { continue }
+            return pid
+        }
+        return nil
+    }
+
     static func start(_ url: URL) {
         guard NSEvent.pressedMouseButtons & 1 == 1, FileManager.default.fileExists(atPath: url.path) else { return }
+        avoid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         let at = NSEvent.mouseLocation
         if win == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 48), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -103,7 +124,10 @@ final class Carrier: NSView, NSDraggingSource {
         watch = t
     }
 
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        if context == .outsideApplication, Carrier.avoid != 0, Carrier.ownerUnderPointer() == Carrier.avoid { return [] }
+        return .copy
+    }
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         Carrier.watch?.invalidate(); Carrier.watch = nil
         Carrier.win?.orderOut(nil)
