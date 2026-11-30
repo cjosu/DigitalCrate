@@ -134,6 +134,18 @@ Hover over the song for the full name and why that part was picked.
   longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
   of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
   length.
+- **Drum rack tracks.** **＋ add slot → drum rack** adds a step sequencer of drum hits. It is dealt a kit from one
+  song's hits (a kick, a snare or clap, a hat where the song has one, and up to three more) with a starter pattern,
+  and plays them as they are, on the mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay,
+  reverb). The row shows every pad's hits, a thin row a pad. **Edit** opens the grid below it: click a step for a
+  hit, Shift-click a hit for softer, softest and full again; each pad has a play button, its own die (another hit
+  of that kind, from the same song where it has one), level, mute and remove. **+ pad** searches your drum hits (by
+  kind, artist or song); a rack holds 12 pads. **from a sketch** copies in the drum lane of a saved sketch, pads
+  and pattern. The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th
+  time. The track's die deals another kit and keeps a pattern you have with its kind of drum; **all** leaves racks
+  alone. Snapshots, undo, duplicate and saving keep a rack. It has no harmony, so the fit and the best-fits lists
+  pass over it. In the Live set it is an audio track with the pattern as a loop. Not yet: racks in **▶ play
+  strip**, in Glue, swing, and a Drum Rack with MIDI in Live.
 - **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks

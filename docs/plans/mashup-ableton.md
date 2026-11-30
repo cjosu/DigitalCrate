@@ -249,5 +249,6 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
 | Master, Glue | carried over (devices on Main; a group track with a Compressor), a fair approximation | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
+| Drum rack tracks | carried over (baked) | the pattern is rendered as one loop (`stems.rack_loop`: the pads summed as they are, each hit's strength and each pad's level in it) on an audio track, with the track's effects as on any other. A Drum Rack with a MIDI clip is the next step: `drumexport.drum_export` already writes exactly that for the sketchpad's drum lane (pads as a Drum Rack preset, the pattern as MIDI) |
 | Pan | nothing to carry | the mixer has no pan |
 | Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

@@ -1626,6 +1626,55 @@ def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
     assert not (tmp_path / "ableton" / "Mashups").exists()
 
 
+def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch):
+    """A drum rack slot (pads of library drum hits with steps): its loop has each pad's hits where its steps are, at
+    the pad's level and each hit's own strength, muted pads left out, as long as the cycle (times "every"); the Live
+    export writes it as a track of its own; and the functions that read the mixer's state pass over it."""
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    lib = tmp_path / "lib"
+    (lib / "Percussion").mkdir(parents=True)
+    monkeypatch.setattr(stems.C, "LIB_ROOT", lib)
+    n = int(0.05 * SR)
+    for name, hz in (("kick", 80), ("hat", 6000), ("muted", 1000)):
+        t = np.arange(n) / SR
+        y = (0.5 * np.sin(2 * np.pi * hz * t) * np.linspace(1, 0, n)).astype(np.float32)
+        sf.write(lib / "Percussion" / f"{name}.wav", np.stack([y, y]).T, SR, subtype="FLOAT")
+    rack = dict(stem="rack", n=1, every=1, db=-2, artist="Kit", title="Song", pads=[
+        dict(sample="Percussion/kick.wav", kind="kick", steps=[0, 8], vel={"8": 0.5}, db=0),
+        dict(sample="Percussion/hat.wav", kind="hat", steps=[4], db=-6),
+        dict(sample="Percussion/muted.wav", kind="perc", steps=[2], mute=True),
+        dict(sample="../outside.wav", kind="perc", steps=[1])])                # (not a library file: left out)
+    out = tmp_path / "rack.wav"
+    assert stems.rack_loop(rack, 120, out) == 4
+    y, sr = sf.read(str(out), dtype="float32")
+    step = 60 / 120 / 4 * SR
+    assert sr == SR and len(y) == int(round(4 * 60 / 120 * SR))
+    peak = lambda k: float(np.abs(y[int(k * step):int(k * step) + n, 0]).max())
+    raw = lambda name: float(np.abs(sf.read(str(lib / "Percussion" / f"{name}.wav"), dtype="float32")[0]).max())
+    assert abs(peak(0) - raw("kick")) < 0.01 and abs(peak(8) - 0.5 * raw("kick")) < 0.01   # the second kick at half strength
+    assert abs(peak(4) - raw("hat") * 10 ** (-6 / 20)) < 0.01                  # the hat at its pad's level
+    assert peak(2) < 1e-4 and peak(1) < 1e-4 and peak(12) < 1e-4               # the muted pad, the stray path, silence
+    assert stems.rack_loop(dict(rack, every=2, n=2), 120, out) == 16
+    y2, _ = sf.read(str(out), dtype="float32")
+    assert len(y2) == 4 * len(y) and float(np.abs(y2[len(y2) // 2:]).max()) < 1e-4   # the rest: the other time round
+
+    A["order"].append("rk1"); A["slots"]["rk1"] = rack
+    state = dict(bpm=100, key="C", slots=A["slots"])
+    assert "rk1" not in stems.info(state)["slots"] and "rk1" not in stems.sample_fits(state)   # nothing to fit
+    r = stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry")
+    ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit rack" / r["als"])
+    names = [t.find("Name/EffectiveName").get("Value") for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+    assert r["tracks"] == 5 and any(nm.startswith("Drum rack") for nm in names)
+    (clip,) = [c for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Drum rack")
+               for c in t.iter("AudioClip")]
+    f = clip.find("SampleRef/FileRef/Path").get("Value")
+    assert clip.find("Loop/LoopEnd").get("Value") == "4" and abs(sf.info(f).frames / SR - 4 * 60 / 100) < 1e-3
+    assert "(drum rack)" in clip.find("Name").get("Value")
+    A["slots"]["rk1"] = dict(rack, pads=[])                                     # an empty rack: no track
+    assert stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry")["tracks"] == 4
+
+
 def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
     """export(to=...): the set is written at that path under that name, its parts in "<name> Parts" beside it, the
     clips pointing there; nothing goes to the default Mashups folder. Without it, the default place (export_default)."""

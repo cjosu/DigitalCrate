@@ -2676,7 +2676,7 @@ def _sustain(y, frames, path):
 
 # ---------------------------------------------------------------- to Ableton Live (docs/plans/mashup-ableton.md)
 
-ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
+ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", rack="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
 
 
 def shot_source(sample, key, bpm):
@@ -2721,6 +2721,44 @@ def oneshot_warp(path, key, trim, beats, bpm, semis=0):
     with _cache_output(out) as tmp:
         sf.write(str(tmp), y.T, sr, subtype="PCM_24")
     return out
+
+
+def rack_loop(p, bpm, out):
+    """A drum rack slot's pattern as a loop: each pad's sample as it is (drums are never shifted to the key), at its
+    steps, at its level and each hit's own strength, in a file exactly as long as the pattern takes to come round
+    (cycle x every). Muted pads are left out; a hit rings on past the end into the start. -> beats"""
+    import soundfile as sf
+    n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
+    beats = n * every * 4
+    N = int(round(beats * 60.0 / float(bpm) * C.SR))
+    loop = np.zeros((2, N), np.float32)
+    step = 60.0 / float(bpm) / 4 * C.SR
+    root = C.LIB_ROOT.resolve()
+    for pad in p.get("pads") or ():
+        if pad.get("mute") or not pad.get("sample"):
+            continue
+        f = (C.LIB_ROOT / str(pad["sample"])).resolve()
+        if root not in f.parents or not f.exists():
+            continue
+        y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+        y = y.T
+        if y.shape[0] == 1:
+            y = np.repeat(y, 2, 0)
+        if sr != C.SR:
+            from scipy.signal import resample_poly
+            y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+        y = y[:2] * 10 ** (float(pad.get("db") or 0) / 20)
+        vel = {int(k): float(v) for k, v in (pad.get("vel") or {}).items()}
+        for st in sorted({int(v) for v in pad.get("steps") or [] if 0 <= int(v) < 16 * n}):
+            a = int(round(st * step))
+            h = y * vel.get(st, 1.0)
+            seg = h[:, :max(0, N - a)]
+            loop[:, a:a + seg.shape[1]] += seg
+            if h.shape[1] > N - a:  # it rings past the end: into the start of the next time round
+                tail = h[:, N - a:N - a + N]
+                loop[:, :tail.shape[1]] += tail
+    sf.write(str(out), np.clip(loop, -1, 1).T, C.SR, subtype="PCM_24")
+    return beats
 
 
 def oneshot_loop(p, bpm, key, out, areas=True):
@@ -3107,6 +3145,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
                 ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
+            elif role == "rack":  # a drum rack: its pattern as one loop (the pads summed, as they are)
+                if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
+                    continue
+                f = parts / (_safe(f"Drum rack - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
+                beats = rack_loop(p, bpm, f)
+                if mode == "rendered":
+                    g = baked(f, p, sid)
+                    if g != f:
+                        f.unlink(missing_ok=True)
+                        f = g
+                ar = []
+                label = f"{p.get('artist', '')} — {p.get('title', '')} (drum rack)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
                 k, n = float(p.get("k") or 1), int(p.get("n") or 4)
@@ -3134,7 +3184,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             db = float(p.get("db") or 0)
             if sid not in tracks:
                 order.append(sid)
-                tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
+                tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
                 roles_of[sid] = role
