@@ -4525,6 +4525,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(gl&&gl.textContent!==reduction)gl.textContent=reduction;
  }
  let phRaf=0;function playheads(){phRaf=0;if(MX.mast.on||MX.glue.on)mxMeter();if(!MX.on||st.tab!=='M')return;MX.order.forEach(id=>{
+  if(role(id)==='rack'){rackPlayhead(id);return}
   const p=MX.slots[id],el=document.querySelector(`[data-mxwave="${id}"] i`);if(!p?.buf||!el)return;
   // a one-shot's grid is one pass of its cycle: the playhead crosses it every pass, faint on the passes "every 2nd / 4th" sits out
   const os=isOS(id),d=os?(p.n||1)*barLenM():p.buf.duration,el2=AC.currentTime-MX.t0;
@@ -4533,6 +4534,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   el.style.opacity=os&&(p.every||1)>1&&Math.floor(el2/d)%(p.every||1)?'.25':'';
   if(MX.splice===id){const sl=document.querySelector('.mxpcstrip i');if(sl)sl.style.left=(phase*100).toFixed(2)+'%'}
  });phRaf=requestAnimationFrame(playheads)}
+ // a rack's play line, in its lane and in each pad's row of its Edit grid: one pass of its cycle (n bars), faint on the
+ // passes "every 2nd / 4th" sits out, as a one-shot's
+ function rackPlayhead(id){const p=MX.slots[id],L=document.querySelectorAll(`[data-rkph="${CSS.escape(id)}"]`);if(!p||!L.length)return;
+  const d=(p.n||1)*barLenM(),t=AC.currentTime-MX.t0,x=((t%d)+d)%d/d,rest=(p.every||1)>1&&Math.floor(t/d)%(p.every||1);
+  L.forEach(e=>{e.style.setProperty('--x',x.toFixed(4));e.style.display=t<0?'none':'block';e.style.opacity=rest?'.25':''})}
  // open a saved combination (also: back to it as saved, dropping what you changed since)
  function clearAll(){MX.loose=null;MX.order.forEach(retire);MX.slots={};MX.snaps=[];MX.trans=[];MX.snapSel=null;MX.snapsOf=null;MX.duck={};MX.info=null;MX.name='';MX.savedSig=null}
  async function openSaved(m){
@@ -4979,7 +4985,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // the lane: a row a pad, its name at the left in its kind's color. Taller (↕), a row is big enough to click its steps
   const lane=`<div class="mxrklane${tall?' tall':''}" ${tall?'':`data-rkedit="${id}"`} style="--rows:${Math.max(1,p.pads.length)}" title="${tall?'click a step: a hit · Shift-click: softer · Alt-click: a flam · scroll: its strength · click a name to hear it':"the rack's hits, a row a pad · click to edit"}">${p.pads.length?p.pads.map((x,j)=>{const on=new Set(x.steps);
     return `<div class="mxrkr${x.mute?' muted':''}" style="--n:${n*16};--kc:${rkCol(x.kind)}"><b class="mxrkl"${tall?` data-rkplay="${id}:${j}"`:''} title="${esc(rkLab(x))} · ${esc(x.name)}">${esc(rkLab(x))}</b>${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));
-     return `<i class="${on.has(k)?L.cls.slice(1):k%16===0?'b':k%4===0?'q':''}"${L.attrs}${tall?` data-rkstep="${id}:${j}:${k}" title="${rkTip(x,k,on.has(k))}"`:''}></i>`}).join('')}</div>`}).join(''):'<span class="sub">no pads yet: Edit adds them</span>'}</div>`;
+     return `<i class="${on.has(k)?L.cls.slice(1):k%16===0?'b':k%4===0?'q':''}"${L.attrs}${tall?` data-rkstep="${id}:${j}:${k}" title="${rkTip(x,k,on.has(k))}"`:''}></i>`}).join('')}</div>`}).join(''):'<span class="sub">no pads yet: Edit adds them</span>'}${p.pads.length?`<i class="mxrkph" data-rkph="${id}" style="--o:53px"></i>`:''}</div>`;
   return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}<div class="trbars">${cycle}</div>
     <span class="trgroup"><button type="button" class="tbtn trfine" data-rkedit="${id}" aria-expanded="${MX.rkOpen===id}" title="the pads and their steps, swing, takes, the kit finder">Edit</button><button type="button" class="tbtn trfine" data-rktall="${id}" aria-pressed="${!!p.tall}" title="${p.tall?'shorter: the lane back to its usual height':'taller: a row a pad, its name and its steps to click right here'}">↕</button></span><span class="trgroup">${mix}</span>${more}${shut}</div>
     ${lane}${TR.fxHTML(id)}</div>${rackHTML(id)}`}
@@ -5017,7 +5023,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      <input class="mxrklab" data-rklabel="${id}:${j}" value="${esc(x.label||'')}" placeholder="${esc(x.kind)}" maxlength="24" aria-label="Pad name" title="this pad's name: shown in the lane, and its name when exported (empty: its kind)">
      <button type="button" class="mxrkname${pe?' on':''}" data-rkpe="${id}:${j}" aria-expanded="${pe}" title="${esc(x.name)}${x._err?' · '+esc(x._err):''} · this pad's settings: trim, tune, decay, choke, takes, copy, a kit around it">${pe?'▾':'▸'} ${esc(x.name)}${x.tune||x.decay||x.end||x.choke?' ✎':''}${(x.takes||[]).length?` · ${x.takes.length+1} takes`:''}</button>
      <button class="tbtn" data-rkswap="${id}:${j}" title="another ${esc(x.kind)} from the same song (or the one that sounds most like this kit when it has no more)">${TR.DIE}</button>
-     <div class="mxrksteps" style="--n:${n*16}">${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));return `<button class="mxst${L.cls}${k%16===0?' bar':k%4===0?' beat':''}" data-rkstep="${id}:${j}:${k}"${L.attrs} title="${rkTip(x,k,on.has(k))}"></button>`}).join('')}</div>
+     <div class="mxrksteps" style="--n:${n*16}">${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));return `<button class="mxst${L.cls}${k%16===0?' bar':k%4===0?' beat':''}" data-rkstep="${id}:${j}:${k}"${L.attrs} title="${rkTip(x,k,on.has(k))}"></button>`}).join('')}<i class="mxrkph" data-rkph="${id}"></i></div>
      <input type="range" min="-24" max="6" step="0.5" value="${x.db||0}" data-rkdb="${id}:${j}" aria-label="Pad volume" title="${dbv(x.db)}"><button class="tbtn${x.mute?' on':''}" data-rkmute="${id}:${j}" title="mute this pad">M</button><button class="tbtn" data-rkrm="${id}:${j}" title="take this pad out">×</button></div>${pe?rkPadHTML(id,p,x,j):''}`}).join('')}
    <div class="mxrkadd">${p.pads.length<RK_MAX?`<input id="rkq" data-rkq="${id}" placeholder="+ pad: search your drum hits (kick, snare, hat, an artist, a song…) · a drum loop: slice it into pads" value="${esc(MX.rkQ||'')}">${found.map(i=>`<button class="tbtn" data-rkadd="${id}:${i}" title="${esc(rkName(i))}"><b>${esc(rkKind(S[i][F_.sub]))}</b> ${esc(rkName(i))}</button>`).join('')}${loops.map(i=>`<button class="tbtn" data-rkslice="${id}:${i}" title="cut ${esc(rkName(i))} at its hits: a pad a hit, each on its step (in place of these pads)"><b>loop</b> ${esc(rkName(i))} · slice into pads</button>`).join('')}${q&&!found.length&&!loops.length?'<span class="sub">no drum hit like that</span>':''}`:`<span class="sub">a rack holds ${RK_MAX} pads</span>`}</div>${rkFindHTML(id)}</div>`}
  // the kit finder for a rack: around one pad (build a kit around this) or the whole kit (complete the kit)

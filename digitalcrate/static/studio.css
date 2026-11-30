@@ -265,3 +265,5 @@ body.mash .projbar{display:none}
 .mxrkpe canvas{width:100%;height:56px;display:block;cursor:ew-resize;background:#101317;border-radius:4px}.mxrkpe input[type=range]{width:90px;vertical-align:middle}
 .mxrkctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.mxrkctl .dtkb{display:inline-flex;gap:1px}
 .mxrkfind{margin-top:8px;padding-top:6px;border-top:1px solid #2a2f37}
+.mxrklane,.mxrksteps{position:relative}
+.mxrkph{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;pointer-events:none;display:none;z-index:1;left:calc(var(--o,0px) + var(--x,0) * (100% - var(--o,0px)))}

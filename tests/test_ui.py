@@ -4871,6 +4871,34 @@ def _rack(page):
 RACK_READY = "(p=>p&&p.pads&&p.pads.length&&p._ready&&!p._loading&&p.pads.every(x=>x._buf&&(x._tkk||'')===(x.takes||[]).join('|')))"
 
 
+def test_a_drum_rack_shows_where_it_is_playing(site, page):
+    """While the mashup plays, a white line crosses a rack's lane over its steps (not its pad names) once a pass of its
+    cycle, and the same line runs through each pad's row of the Edit grid; stopped, it is gone."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    rid, row, slot = _rack(page)
+    page.click(f"{row} button[data-rkedit]")
+    line = f"{row} .mxrklane .mxrkph"
+    page.evaluate("CRATE.mxPlay(false)")                                       # (a new rack starts the mashup playing)
+    assert page.locator(line).count() == 1 and not page.locator(line).is_visible()
+    page.evaluate("CRATE.mxPlay(true)")
+    page.wait_for_function(f"getComputedStyle(document.querySelector('{line}')).display==='block'", timeout=10000)
+    where = lambda: page.evaluate(f"""(()=>{{const l=document.querySelector('{row} .mxrklane').getBoundingClientRect(),
+        i=document.querySelector('{line}').getBoundingClientRect(),c=document.querySelector('{row} .mxrkr i').getBoundingClientRect();
+        return [i.left+1,c.left,l.right,+getComputedStyle(document.querySelector('{line}')).getPropertyValue('--x')]}})()""")
+    x0, first, right, f0 = where()
+    assert first - 2 <= x0 <= right + 1                                       # over the steps, never the names
+    page.wait_for_timeout(400)
+    x1, _, _, f1 = where()
+    assert f1 != f0                                                           # it moves
+    t = page.evaluate(f"(()=>{{const MX=CRATE.MX,d=(MX.slots['{rid}'].n||1)*240/MX.bpm,e=AC.currentTime-MX.t0;return ((e%d)+d)%d/d}})()")
+    assert abs(t - page.evaluate(f"+getComputedStyle(document.querySelector('{line}')).getPropertyValue('--x')")) < 0.08   # where the clock is
+    grid = page.locator(f'[data-rkbox="{rid}"] .mxrksteps .mxrkph')
+    assert grid.count() == page.evaluate(f"{slot}.pads.length") and grid.first.is_visible()   # in the Edit grid too
+    page.evaluate("CRATE.mxPlay(false)")
+    page.wait_for_function(f"!document.querySelector('{line}')||getComputedStyle(document.querySelector('{line}')).display==='none'")
+
+
 def test_a_drum_rack_names_its_pads_and_grows_taller(site, page):
     """Each pad's row in the lane is named at its left (its kind, or the name you give it in Edit) in its kind's color,
     the same in the Edit grid. ↕ makes the lane taller: a row a pad big enough to click its steps there (and a name to
