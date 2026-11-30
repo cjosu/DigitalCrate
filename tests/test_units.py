@@ -702,6 +702,10 @@ def _mash_env(tmp_path, monkeypatch):
         als.template()
     except FileNotFoundError:
         pytest.skip("needs Ableton Live installed (its empty set is the starting point)")
+    if not hasattr(als, "_shipped_extras"):
+        als._shipped_extras = als.DEFAULT_EXTRAS
+    monkeypatch.setattr(als, "DEFAULT_EXTRAS", ())   # (these tests look at the set without the harmonics, glue and master devices,
+    #                                                   which have their own test: test_mashup_export_extras)
     monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
     monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
     monkeypatch.setattr(stems.C, "ABLETON_SAMPLES", tmp_path / "ableton")
@@ -896,10 +900,18 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 2 / np.pi * np.arctan(0.5)) < 1e-5   # amount 0.25: cos^2 / sin^2, as measured in Live
     assert dl.find("DryWetMode").get("Value") == "0"
     clip = lambda t: next(t.iter("AudioClip"))
-    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 * 2 ** 0.5) < 1e-3   # the dry at its level again: delay 1 + amount, reverb 1 / 0.707
+    rw = lambda amount: als.reverb_wet(0.9 * amount)                           # (Dry/Wet, what it leaves of the dry)
+    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 / rw(0.4)[1]) < 1e-3   # the dry at its level again: delay 1 + amount, the reverb's knob
     assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
-    assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 2 ** 0.5) < 1e-3
-    assert abs(float(man(hy, "DryWet")) - 0.5) < 1e-6 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - 0.5) < 1e-6   # the level is in the file
+    assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 1 / rw(0.1)[1]) < 1e-3
+    assert abs(float(man(hy, "DryWet")) - rw(0.4)[0]) < 1e-5 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - rw(0.1)[0]) < 1e-5
+    # the knob's curve as measured in Live: at w the dry is cos(pi/2 s), the reverb sin(pi/2 s) x 0.708, s = sin^2(w pi/2)
+    for amount in (0.1, 0.4, 1.0):
+        w, dry = rw(amount)
+        s_ = np.sin(w * np.pi / 2) ** 2
+        assert abs(dry - np.cos(np.pi / 2 * s_)) < 1e-9 and abs(np.sin(np.pi / 2 * s_) * 0.708 / dry - 0.9 * amount) < 1e-9
+    assert abs(als.reverb_wet(0.708)[0] - 2 / np.pi * np.arcsin(np.sqrt(0.5))) < 1e-9 and als.reverb_wet(0)[0] == 0
+    assert (float(man(dl, "Filter_Frequency")), float(man(dl, "Filter_Bandwidth"))) == (221, 9)
     tracks = lambda l: ET.tostring(l.find("Tracks"))
     rets = [t for t in ls.find("Tracks") if t.tag == "ReturnTrack"]
     for t in ls.find("Tracks"):
@@ -916,8 +928,8 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert ref.find("FileRef/RelativePathType").get("Value") == "1" and not len(hy.find("ImpulseResponseHandler/SampleSlotTrueStereo/Value"))
     y, sr = sf.read(str(ir), dtype="float32")
     assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
-    g = 0.9 * 0.4 / 0.708                                                    # the reverb's level is in the file (als.HR_WET)
-    assert np.allclose(y.T, stems.reverb_ir("hall", 2.0) * g, atol=1e-7) and abs(float((y ** 2).sum()) / 2 - g * g) < 1e-3
+    assert np.array_equal(y.T, stems.reverb_ir("hall", 2.0))                 # the response as it is: one file for every track
+    assert len(list((dest / "Parts").glob("Reverb*.wav"))) == 1
     ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     ET.tostring(ls)
@@ -1413,7 +1425,7 @@ def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
             wet = [d.tag for d in r.find("Branches")[1].find("DeviceChain")[0].find("Devices")]
             assert wet == (["Saturator", "Eq8"] if names[1] == "Harmonics" else ["Eq8", "Roar", "Eq8"])
         r60 = by[next(n for n in by if "harmonics rack 60" in n)].find("DeviceChain/DeviceChain/Devices/AudioEffectGroupDevice")
-        assert [float(b.find("MixerDevice/Volume/Manual").get("Value")) for b in r60.find("Branches")] == [1.0, 0.6]
+        assert [float(b.find("MixerDevice/Volume/Manual").get("Value")) for b in r60.find("Branches")] == [1.0, 0.21]   # 0.35 x 60%
         key = by["Duck key"]
         assert len(list(key.iter("AudioClip"))) == 15 and float(key.find("DeviceChain/Mixer/Volume/Manual").get("Value")) < 0.001
         assert {e.find("SideChain/RoutedInput/Routable/Target").get("Value") for e in chained} == {f"AudioIn/Track.{key.get('Id')}/PostFxOut"}
@@ -1432,12 +1444,13 @@ def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
         ET.tostring(ls)
 
 
-def test_mashup_export_extras_are_off_until_asked_for(tmp_path, monkeypatch):
-    """The rest of the mixer as Live devices (harmonics, duck, glue, master) is written only with extras: without it
-    the set is today's. With it: a track with harmonics gets a rack (its EQ on the dry chain, the shaper and filters on
-    the other, both turned down by the part's level compensation times the delay's make-up, which then isn't in the
-    clip's gain); the bass gets a device keyed from the drums track; drums and tops play into a group track with a
-    compressor, the tops moved up beside the drums; Main gets the master chain and its fader at 0.9."""
+def test_mashup_export_extras(tmp_path, monkeypatch):
+    """The rest of the mixer as Live devices. By default harmonics, glue and master (the duck only when asked for);
+    extras=False leaves them all out. A track with harmonics gets a rack (its EQ on the dry chain, the shaper and
+    filters on the other at the mixer's gain for that path, both turned down by the part's level compensation times
+    the delay's make-up, which then isn't in the clip's gain); with the duck the bass gets a compressor keyed from the
+    drums track; drums and tops play into a group track with a compressor, the tops moved up beside the drums; Main
+    gets the master chain and its fader at 0.9."""
     import xml.etree.ElementTree as ET
     from digitalcrate import als, mixfx
     stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
@@ -1450,10 +1463,17 @@ def test_mashup_export_extras_are_off_until_asked_for(tmp_path, monkeypatch):
     dest = tmp_path / "ableton" / "Mashups" / "Unit extras"
     A["slots"]["other"].update(eq=[3, 0, 0], harm=0.5, dly=0.25)
     A["slots"]["bass"].update(harm=0.8, hk="oct")
-    plain = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False)
+    plain = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, extras=False)
     lp = _live_set(dest / plain["als"])
     assert "extras" not in plain["effects"] and not list(lp.iter("AudioEffectGroupDevice")) and not list(lp.iter("GroupTrack"))
     assert not len(lp.find("MainTrack/DeviceChain/DeviceChain/Devices"))
+    assert als._shipped_extras == ("harmonics", "glue", "master") and als.EXTRAS["measured"]
+    monkeypatch.setattr(als, "DEFAULT_EXTRAS", als._shipped_extras)
+    d0 = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False)
+    l0 = _live_set(dest / d0["als"])
+    assert d0["effects"]["extras"] == dict(glue=2, harmonics=2, master=1) and not list(l0.iter("MultibandDynamics"))
+    assert len(list(l0.iter("GroupTrack"))) == 1 and len(l0.find("MainTrack/DeviceChain/DeviceChain/Devices")) == 3
+    assert not [e for e in l0.iter("Compressor2") if e.find("SideChain/OnOff/Manual").get("Value") == "true"]   # no duck
     r = stems.export("Unit extras", 100, "C", [dict(A, duck=dict(bass=dict(on=True, db=6))), B, C], reveal=False, extras=True)
     assert r["effects"]["extras"] == dict(duck=1, glue=2, harmonics=2, master=1)
     ls = _live_set(dest / r["als"])
@@ -1464,7 +1484,7 @@ def test_mashup_export_extras_are_off_until_asked_for(tmp_path, monkeypatch):
     assert drums.find("TrackGroupId").get("Value") == tops.find("TrackGroupId").get("Value") == grp.get("Id")
     assert other.find("TrackGroupId").get("Value") == "-1" and [d.tag for d in grp.find("DeviceChain/DeviceChain/Devices")] == ["Compressor2"]
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
-    assert [d.tag for d in devs(other)] == ["AudioEffectGroupDevice", "Delay"] and [d.tag for d in devs(bass)] == ["AudioEffectGroupDevice", "MultibandDynamics"]
+    assert [d.tag for d in devs(other)] == ["AudioEffectGroupDevice", "Delay"] and [d.tag for d in devs(bass)] == ["AudioEffectGroupDevice", "Compressor2"]
     rk = devs(other)[0]
     chains = [(b.find("Name/EffectiveName").get("Value"), [d.tag for d in b.find("DeviceChain")[0].find("Devices")],
                float(b.find("MixerDevice/Volume/Manual").get("Value"))) for b in rk.find("Branches")]
@@ -1472,15 +1492,32 @@ def test_mashup_export_extras_are_off_until_asked_for(tmp_path, monkeypatch):
     x, sr = sf.read(next(other.iter("AudioClip")).find("SampleRef/FileRef/Path").get("Value"), dtype="float64", always_2d=True)
     comp = mixfx.harm_comp(x.T, mixfx.harm_path(x.T, sr, "drive"), 0.5)
     assert [c[:2] for c in chains] == [("Dry", ["Eq8"]), ("Harmonics", ["Saturator", "Eq8"])]
-    assert abs(chains[0][2] - comp * 1.25) < 1e-4 and abs(chains[1][2] - 0.5 * comp * 1.25) < 1e-4
+    assert abs(chains[0][2] - comp * 1.25) < 1e-4 and abs(chains[1][2] - 0.35 * 0.5 * comp * 1.25) < 1e-4
+    assert all(float(b.find("MixerDevice/Panorama/Manual").get("Value")) == 0 for b in rk.find("Branches"))
+    sat = rk.find("Branches")[1].find("DeviceChain")[0].find("Devices")[0]
+    assert (sat.find("Type/Manual").get("Value"), float(sat.find("PreDrive/Manual").get("Value"))) == ("1", 23)
     assert abs(float(next(other.iter("AudioClip")).find("SampleVolume").get("Value")) - 1) < 1e-4       # the make-up is on the rack
-    assert [d.tag for d in devs(bass)[0].find("Branches")[1].find("DeviceChain")[0].find("Devices")] == ["Eq8", "Roar", "Eq8"]
-    assert devs(bass)[1].find("SideChain/RoutedInput/Routable/Target").get("Value") == f"AudioIn/Track.{drums.get('Id')}/PostFxOut"
+    owet = devs(bass)[0].find("Branches")[1]
+    pre, ro, post = owet.find("DeviceChain")[0].find("Devices")
+    assert (pre.tag, ro.tag, post.tag) == ("Eq8", "Roar", "Eq8")
+    assert (ro.find("Stage1_Shaper_Type/Manual").get("Value"), float(ro.find("Stage1_Shaper_Amount/Manual").get("Value"))) == ("6", 0.25)
+    pad = lambda e, i: (e.find(f"Bands.{i}/ParameterA/Mode/Manual").get("Value"), float(e.find(f"Bands.{i}/ParameterA/Freq/Manual").get("Value")),
+                        float(e.find(f"Bands.{i}/ParameterA/Gain/Manual").get("Value")))
+    assert pad(pre, 2) == ("2", 22000, -12) and pad(post, 3) == ("2", 22000, 12)     # 12 dB off before the Roar, back after it
+    xb, sb = sf.read(next(bass.iter("AudioClip")).find("SampleRef/FileRef/Path").get("Value"), dtype="float64", always_2d=True)
+    cb = mixfx.harm_comp(xb.T, mixfx.harm_path(xb.T, sb, "oct"), 0.8)
+    assert abs(float(owet.find("MixerDevice/Volume/Manual").get("Value")) - 1.35 * 0.8 * 10 ** (-8.23 / 20) * cb) < 1e-4
+    dk = devs(bass)[1]
+    assert dk.find("SideChain/RoutedInput/Routable/Target").get("Value") == f"AudioIn/Track.{drums.get('Id')}/PostFxOut"
+    assert abs(20 * np.log10(float(dk.find("Threshold/Manual").get("Value"))) + 30) < 0.01 and float(dk.find("Ratio/Manual").get("Value")) == 2   # (6 dB asked: the deep setting)
+    gc = grp.find("DeviceChain/DeviceChain/Devices/Compressor2")
+    assert abs(20 * np.log10(float(gc.find("Threshold/Manual").get("Value"))) + 12) < 0.01
+    assert (float(gc.find("Attack/Manual").get("Value")), float(gc.find("Release/Manual").get("Value")), float(gc.find("Knee/Manual").get("Value"))) == (10, 60, 12)
     main = ls.find("MainTrack")
     assert [d.tag for d in main.find("DeviceChain/DeviceChain/Devices")] == ["Eq8", "Compressor2", "Compressor2"]
     assert abs(float(main.find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 0.9) < 1e-6
     thr = [20 * np.log10(float(d.find("Threshold/Manual").get("Value"))) for d in main.find("DeviceChain/DeviceChain/Devices") if d.tag == "Compressor2"]
-    assert abs(thr[0] - (-18 + 0.915)) < 0.01 and abs(thr[1] - (-3 + 0.915)) < 0.01
+    assert abs(thr[0] - (-12 + 0.915)) < 0.01 and abs(thr[1] - (-3 + 0.915)) < 0.01
     ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     assert len(grp.find("Slots")) == len(ls.find("Scenes")) == 3

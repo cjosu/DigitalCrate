@@ -473,16 +473,6 @@ def expected(t, sig, sr, ir=None):
     return None
 
 
-def mixfx_glue():
-    from . import mixfx
-    return mixfx.GLUE
-
-
-def mixfx_limiter():
-    from . import mixfx
-    return mixfx.LIMITER
-
-
 def _build2(t, ir, dest, key_index):
     """A test's devices for its track: a list of elements or functions of the tracks' ids (write_mashup's devices)."""
     from . import als
@@ -493,17 +483,17 @@ def _build2(t, ir, dest, key_index):
         als._par(d, "DryWet", 1.0)
         return [d]
     if t["kind"] == "hybrid":
-        d = als.convolver(ir, dest)
+        d = als.convolver(ir, dest, 1.0)
         als._par(d, "DryWet", float(P["wet"])); als._par(d, "ConvoAlgoBlend", float(P["blend"]))
         return [d]
     shaper = lambda: als.saturator(P["type"], P["drive"]) if P.get("harm", "drive") == "drive" and P["device"] != "roar" \
         else als.roar(P["type"], P.get("shaper_amount", P.get("amount", 0.5)))
     if t["kind"] == "shaper":
-        return [als.harmonics_rack(P["harm"], P["amount"], shaper())] if P["device"] == "rack" else [shaper()]
+        return [als.harmonics_rack(P["harm"], P["amount"], shaper(), level=1.0)] if P["device"] == "rack" else [shaper()]
     comp = lambda **kw: als.compressor(P["threshold"], P["ratio"], P["attack"], P["release"], P["knee"], P.get("model", 0), **kw)
     if t["kind"] == "dyn":
         if P["device"] == "master":
-            return als.master_chain(mixfx_glue(), mixfx_limiter())
+            return als.master_chain()
         if P["device"] == "limiter":
             return [als.limiter(P["ceiling"], P["release"])]
         return [] if P["device"] == "group" else [comp()]
@@ -779,10 +769,11 @@ def analyze2(wav, man):
                 wetsig = np.convolve(sig["sweep"], g)[:n0]
                 ir_exp = _deconv(wetsig, sig["sweep"], sr)
             k = int(0.005 * sr)
-            body, want = h[k:len(h) // 2], ir_exp[k:len(h) // 2]
+            m = int(1.5 * sr)
             r["dry_gain"] = round(float(h[int(np.argmax(np.abs(h[:k])))] / p_ref * (1 if np.abs(h[:k]).max() > 0.02 * p_ref else 0)), 4)
-            r["wet_gain"] = round(float(body @ want) / max(1e-12, float(want @ want)), 4)
-            r["likeness"] = round(float(body @ want) / max(1e-12, float(np.sqrt((body @ body) * (want @ want)))), 4)
+            lag, gain, like = _fit(h[k:], ir_exp[k:k + m], int(0.05 * sr))   # (a noise-like response only matches at its exact place)
+            r["wet_gain"], r["likeness"], r["wet_lag_ms"] = round(gain, 4), round(like, 4), round(lag / sr * 1000, 2)
+            r["wet_rms_db"] = round(float(10 * np.log10(max(1e-12, float((h[k:k + m] ** 2).sum())) / max(1e-12, float((ir_exp[k:k + m] ** 2).sum())))), 2)
         elif t["kind"] == "shaper":
             r["harmonics_db"] = harmonic_table(s, sr)
             if exp:

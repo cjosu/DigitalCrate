@@ -285,18 +285,37 @@ def delay_wet(amount):
     return 2 / math.pi * math.atan(math.sqrt(max(0.0, float(amount))))
 
 
-# Hybrid Reverb as convolver() sets it, measured the same way: at Dry/Wet 50% the dry plays at 0.707, and the reverb is
-# our impulse response at 0.707 x HR_WET (at 100% wet it came out 3.0 dB under the response in every band, its shape
-# and decay kept). Its Dry/Wet law away from 50% isn't measured, so the knob stays at 50% and the reverb's level is put
-# into the impulse response file itself (the exporter writes it scaled); the dry is made up in the clips' gain.
-HR_WET, HR_HALF = 0.708, 0.7071
+# Hybrid Reverb as convolver() sets it, measured the same way (two bounces). All wet, it plays our impulse response
+# 3.0 dB down (HR_WET) in every band, its shape and decay kept, 3 samples late; ConvoAlgoBlend changes nothing in
+# convolution-only routing. Its Dry/Wet knob at w plays the dry at cos(pi/2 s) and the reverb at sin(pi/2 s) x HR_WET,
+# with s = sin^2(w pi/2) (measured dry 0.9993, 0.9737, 0.228, 0.0384 at 10, 25, 75, 90%, and the reverb 0.038, 0.228,
+# 0.9735, 0.999 of its all-wet level: the formula's own numbers to three places).
+HR_WET = 0.708
+
+
+def reverb_wet(ratio):
+    """Hybrid Reverb's Dry/Wet for a reverb `ratio` times as loud as the dry sound (the mixer's 0.9 x amount), from
+    the curve above, and what the knob leaves of the dry (the exporter makes that up after it).
+    -> (Dry/Wet 0..1, the dry's gain)"""
+    import math
+    x = math.atan(max(0.0, float(ratio)) / HR_WET)                       # pi/2 s: tan of it is the wanted wet over dry
+    s_ = min(1.0, x / (math.pi / 2))
+    return 2 / math.pi * math.asin(math.sqrt(s_)), math.cos(x)
+
+
+DELAY_FILTER = (221.0, 9.0)   # Hz, width: Live's band-pass standing in for the mixer's 4.5 kHz low-pass, as below
 
 
 def mixer_delay(note, feedback, amount):
-    """The mixer's delay on its own track: one synced note value on both sides, its feedback, the echoes filtered
-    (Live's filter is a band-pass, set wide for the mixer's 4.5 kHz low-pass. Measured on the first echo: flat from 100 Hz to 2 kHz,
-    -2 dB at 4 kHz, -4 at 5 kHz, -12 at 8 kHz, and -5 dB at 50 Hz; the mixer's has +2 dB at 4 kHz, 0 at 5 kHz, -10 at 8 kHz and
-    no low cut, so Live's echoes are a little duller and thinner. The time index and the feedback measured exact)."""
+    """The mixer's delay on its own track: one synced note value on both sides, its feedback, the echoes filtered.
+    Live's filter is a band-pass; measured (second calibration bounce, 18 settings), its upper edge sits at
+    frequency x 2^(width / 2): 200 Hz width 9, 280/8 and 400/7 (all 4.5 kHz) measure alike. The mixer's low-pass has
+    a small peak before it falls (+0.9 dB at 2 kHz, +1.7 at 4 kHz, -0.3 at 5 kHz, -10 at 8 kHz, -21 at 12 kHz), which
+    a band-pass edge can't follow. Closest measured: the 4.5 kHz edge, 1.87 dB RMS off over ten frequencies (-1.0,
+    -3.8, -3.8, -1.5, -0.5 dB at 2, 4, 5, 8, 12 kHz). Between that row and the 6.3 kHz one, an edge at 5 kHz comes to
+    1.60 dB (-1.0, -3.3, -3.0, +0.2, +1.4): worked out from the two rows, not measured itself, and a small gain. So
+    DELAY_FILTER: 221 Hz at the full width of 9 (the low edge then 10 Hz). Each echo is 3 dB short around 4 to 5 kHz,
+    and each repeat again. The time index and the feedback measured exact."""
     d = device("Delay")
     k = SIXTEENTHS.get(note, 1)
     _par(d, "DelayLine_Link", True); _par(d, "DelayLine_PingPong", False)
@@ -304,7 +323,7 @@ def mixer_delay(note, feedback, amount):
         _par(d, f"DelayLine_Sync{side}", True); _par(d, f"DelayLine_SyncedSixteenth{side}", k)
         _par(d, f"DelayLine_Offset{side}", 0.0)
     _par(d, "Feedback", max(0.0, min(0.95, float(feedback))))
-    _par(d, "Filter_On", True); _par(d, "Filter_Frequency", 280.0); _par(d, "Filter_Bandwidth", 8.0)
+    _par(d, "Filter_On", True); _par(d, "Filter_Frequency", DELAY_FILTER[0]); _par(d, "Filter_Bandwidth", DELAY_FILTER[1])
     _par(d, "Modulation_AmountTime", 0.0); _par(d, "Modulation_AmountFilter", 0.0)
     _par(d, "DryWet", delay_wet(amount))
     d.find("DryWetMode").set("Value", "0")
@@ -316,8 +335,8 @@ def convolver(ir, dest, wet=1.0):
     pre-delay, no shaping of the response. Its own EQ, which filters the reverb and not the dry sound, stands in for
     the mixer's filters round the convolver: a 180 Hz low cut and a 9 kHz high cut (band type 0 is the cut, as the
     factory presets use it; slope 1 is taken to be 12 dB per octave).
-    Dry/Wet is 50%, the one setting measured in Live (HR_WET, HR_HALF): the reverb's level is in the file (the
-    exporter scales the response), and the exporter makes up the dry in the clips' gain. wet: unused, kept for callers."""
+    wet: how loud the reverb is to be beside the dry sound (the mixer's 0.9 x amount); the Dry/Wet knob is set for
+    it from the curve measured in Live (reverb_wet), and the exporter makes up the dry after it."""
     ir = Path(ir)
     info = sf.info(str(ir))
     d = device("Hybrid Reverb")
@@ -345,7 +364,7 @@ def convolver(ir, dest, wet=1.0):
     _par(d, "Eq_HighBandType", 0); _par(d, "Eq_HighBandFrequency", 9000.0); _par(d, "Eq_HighBandGain", 1.0); _par(d, "Eq_HighBandSlope", 1)
     _par(d, "Eq_Peak1Gain", 1.0); _par(d, "Eq_Peak2Gain", 1.0)
     _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
-    _par(d, "Send", 1.0); _par(d, "DryWet", 0.5)
+    _par(d, "Send", 1.0); _par(d, "DryWet", reverb_wet(wet)[0])
     return d
 
 
@@ -441,15 +460,18 @@ def limiter(ceiling=-3.0, release=100.0):
     return d
 
 
-def harm_filters(kind="drive", stage="post"):
+def harm_filters(kind="drive", stage="post", pad=0.0):
     """The filters round a harmonics shaper, as EQ Eights. drive: after it, two 110 Hz low cuts. oct: before it
     ("pre") two 100 Hz high cuts; after it two 50 Hz low cuts and a 240 Hz high cut. (12 dB each: the mixer's
-    are pairs of 12 dB filters; Q as theirs.)"""
+    are pairs of 12 dB filters; Q as theirs.) pad: dB taken off everything before the shaper and put back after
+    it, as a low shelf up at 22 kHz (a band whose gain measured exact): it keeps the shaper in the range of levels
+    where it measured clean."""
     if kind != "oct":
         return eq8([(1, 110, 0, 1.122), (1, 110, 0, 1.122)])
+    shelf = [(2, 22000, -pad if stage == "pre" else pad, 0.7071)] if pad else []
     if stage == "pre":
-        return eq8([(6, 100, 0, 0.7071), (6, 100, 0, 0.7071)])
-    return eq8([(1, 50, 0, 0.7071), (1, 50, 0, 0.7071), (6, 240, 0, 0.7071)])
+        return eq8([(6, 100, 0, 0.7071), (6, 100, 0, 0.7071)] + shelf)
+    return eq8([(1, 50, 0, 0.7071), (1, 50, 0, 0.7071), (6, 240, 0, 0.7071)] + shelf)
 
 
 def _rack_template():
@@ -505,6 +527,7 @@ def rack(chains, name=""):
         _set(b, "IsSelected", "true" if k == 0 else "false")
         _set(b, "MixerDevice/Volume/Manual", f"{max(0.0003162277571, min(1.99, float(vol))):.6f}")
         _set(b, "MixerDevice/Speaker/Manual", "true")
+        _set(b, "MixerDevice/Panorama/Manual", "0")  # (the chain borrowed from Live's lesson set is panned: found in the bounce as -3.1 dB on the left)
         inner = b.find("DeviceChain")[0].find("Devices")
         for i, d in enumerate(devs):
             d.set("Id", str(i))
@@ -513,49 +536,84 @@ def rack(chains, name=""):
     return r
 
 
-def harmonics_rack(kind, amount, shaper, eq=None, level=1.0, gain=1.0):
-    """The mixer's harmonics as a rack of two chains: "Dry" (the part, with the mixer's EQ on it when eq is given:
-    the harmonics are taken before the EQ) and "Harmonics" (the shaper between its filters) at amount x level.
-    shaper: the device element standing in for the mixer's shaper (a Saturator for the driven sound, a Roar for
-    the octave); level: what that device needs on top to sit as loud as the mixer's path (from the calibration);
-    gain: a level for the whole rack (both chains), where the mixer turns the part down to make room."""
-    wet = ([harm_filters("oct", "pre")] if kind == "oct" else []) + [shaper, harm_filters(kind)]
-    return rack([("Dry", [mixer_eq(eq)] if eq and any(eq) else [], float(gain)),
-                 ("Octave" if kind == "oct" else "Harmonics", wet, float(amount) * float(level) * float(gain))], name="Harmonics")
+HARM_GAIN = {"drive": 0.35, "oct": 1.35}     # the mixer's own gain on each harmonics path (mixfx.HARM)
 
-
-# The settings the export's extras use until the second calibration set has been bounced and read (livecal): first
-# guesses, NOT measured. shaper types are indexes into the devices' lists; level is the wet chain's trim.
-EXTRAS = dict(drive=dict(type=1, drive=24.0, level=1.0), oct=dict(type=6, amount=0.5, level=1.0),
-              duck=dict(device="multiband", threshold=-24.0, ratio=-0.75, attack=10.0, release=100.0),
-              glue=dict(model=0, knee=12.0), measured=False)
+# The settings of the mixer's harmonics, glue, master and duck as Live devices, from the second calibration bounce
+# (livecal, Live 12.2; distances are RMS dB as livecal.analyze2 defines them).
+#
+# drive: Saturator's Soft Sine (type 1). Its drive is a plain gain before the curve (drive 18 at a level measures
+#   exactly as drive 24 at 6 dB less), and its ceiling is the mixer's (+0.1 dB when clipped flat). Of the measured
+#   drives 24 dB came closest to tanh(18x): 2.65 dB over the first five harmonics, but 2.2 dB too loud below the
+#   clip. Between the measured tables, 23 dB needs no trim (0.5 dB) at 2.67 dB: once the tone clips (above about
+#   -24 dB in) the fundamental, 3rd and 5th are within 0.5 dB; below that Live's weak harmonics differ by 2 to 6 dB.
+# oct: Roar's shaper type 6 turns the signal the same way up as the mixer's |x|: at amount 25% the 2nd and 4th
+#   harmonics are 8.2 dB up, within 0.1 dB of each other, for inputs up to -24 dB (1.25 dB over the whole test; by
+#   -6 dB in it squashes: 2nd -4 dB, 4th +1 dB). So the chain is padded by 12 dB round the Roar (harm_filters) and
+#   trimmed by -8.23 dB. Types 5 and the rest are not rectifiers (25 dB off). The padded chain itself is not measured.
+# glue: the Compressor in peak mode with the knee at 12 comes closest at threshold -12, not the mixer's -18 (its
+#   knee starts at the threshold, Live's is centered): 0.81 dB over time; held tones at -12, -6 and -1 dB are turned
+#   down 1.2, 2.9 and 4.8 dB against the mixer's 0.6, 2.6 and 4.9. At the mixer's 30 ms and 250 ms Live was about 3
+#   times slower to grab and 4 to 8 times slower to let go (the mixer's compressor speeds up by itself), so attack
+#   and release are shortened to 10 and 60 ms: scaled from the curves, not measured themselves.
+# limiter: a Compressor at -3 dB, ratio 20, 1 ms, 100 ms: 0.15 dB (-1.75 dB against the mixer's -1.79 on a tone
+#   at -1 dB); the Limiter device 0.18 dB.
+# duck: a full-band Compressor keyed from the drums' lows comes closest, and only for the default depth: threshold
+#   -24, ratio 4 takes 2.8 dB off the bass's 70 Hz against the mixer's 2.7 (0.64 dB over time), but takes the same
+#   off 300 Hz, where the mixer takes 0.8; its depth follows how loud the drums are, where the mixer's is fixed once
+#   they are loud enough (a kick 6 dB quieter than the test's would not duck at all). No measured setting reaches
+#   the deeper depths (most: 4.2 dB at -30, ratio 2). Multiband Dynamics took 14 to 23 dB off. Not good enough to
+#   be on by default.
+EXTRAS = dict(drive=dict(type=1, drive=23.0, level=1.0), oct=dict(type=6, amount=0.25, pad=12.0, level=10 ** (-8.23 / 20)),
+              glue=dict(threshold=-12.0, knee=12.0, model=0, attack=10.0, release=60.0),
+              limiter=dict(threshold=-3.0, ratio=20.0, attack=1.0, release=100.0, knee=0.0),
+              duck=dict(threshold=-24.0, ratio=4.0, attack=10.0, release=100.0, knee=6.0, lowpass=100.0,
+                        deep=dict(threshold=-30.0, ratio=2.0)), measured=True)
+DEFAULT_EXTRAS = ("harmonics", "glue", "master")   # what the export writes unless told otherwise: the duck is left out
 MASTER_LEVEL = 0.9          # the mixer's own level before its master chain (mixfx.MASTER_LEVEL)
 
 
-def master_chain(glue=None, limiter=None):
+def harmonics_rack(kind, amount, shaper=None, eq=None, level=None, gain=1.0):
+    """The mixer's harmonics as a rack of two chains: "Dry" (the part, with the mixer's EQ on it when eq is given:
+    the harmonics are taken before the EQ) and "Harmonics" or "Octave" (the shaper between its filters) at the
+    mixer's own gain for that path x amount x level.
+    shaper: the device standing in for the mixer's shaper, and level: what it needs on top to sit as loud as the
+    mixer's (both from EXTRAS unless given: the calibration set gives its own); gain: a level for the whole rack
+    (both chains), where the mixer turns the part down to make room."""
+    kind = "oct" if kind == "oct" else "drive"
+    K = EXTRAS[kind]
+    pad = K.get("pad", 0.0) if shaper is None else 0.0
+    if shaper is None:
+        shaper = roar(K["type"], K["amount"]) if kind == "oct" else saturator(K["type"], K["drive"])
+    level = K["level"] if level is None else level
+    wet = ([harm_filters("oct", "pre", pad)] if kind == "oct" else []) + [shaper, harm_filters(kind, "post", pad)]
+    return rack([("Dry", [mixer_eq(eq)] if eq and any(eq) else [], float(gain)),
+                 ("Octave" if kind == "oct" else "Harmonics", wet, HARM_GAIN[kind] * float(amount) * float(level) * float(gain))],
+                name="Harmonics")
+
+
+def glue_device(up=0.0):
+    """The mixer's glue (Web Audio's compressor at -18 dB, knee 12, ratio 2) as the Compressor that measured
+    closest to it (EXTRAS). up: dB added to its threshold."""
+    g = EXTRAS["glue"]
+    return compressor(g["threshold"] + up, 2.0, g["attack"], g["release"], g["knee"], g["model"])
+
+
+def master_chain():
     """The mixer's master as devices for the Main track: a 30 Hz low cut and the 12 kHz shelf, the glue, the limiter
-    (both as Compressors: what the calibration is to confirm or correct). The mixer turns the mix down to 0.9 before
-    this chain; on Main the fader comes after the devices, so the thresholds are raised by that much and the fader
-    is to be set to 0.9. glue, limiter: the mixer's {threshold, knee, ratio, attack, release (seconds)}."""
+    (EXTRAS). The mixer turns the mix down to 0.9 before this chain; on Main the fader comes after the devices, so
+    the thresholds are raised by that much (0.92 dB) and the fader is to be set to 0.9."""
     import math
-    g = glue or dict(threshold=-18.0, knee=12.0, ratio=2.0, attack=0.03, release=0.25)
-    l = limiter or dict(threshold=-3.0, knee=0.0, ratio=20.0, attack=0.001, release=0.1)
     up = -20 * math.log10(MASTER_LEVEL)
-    return [eq8([(1, 30, 0, 0.707), (5, 12000, -1.5, 0.7071)]),
-            compressor(g["threshold"] + up, g["ratio"], g["attack"] * 1000, g["release"] * 1000, g["knee"], EXTRAS["glue"]["model"]),
-            compressor(l["threshold"] + up, l["ratio"], l["attack"] * 1000, l["release"] * 1000, l["knee"])]
-
-
-def glue_device():
-    """The mixer's glue for a group of the drums and tops: a Compressor at its settings."""
-    return compressor(-18.0, 2.0, 30.0, 250.0, EXTRAS["glue"]["knee"], EXTRAS["glue"]["model"])
+    l = EXTRAS["limiter"]
+    return [eq8([(1, 30, 0, 0.707), (5, 12000, -1.5, 0.7071)]), glue_device(up),
+            compressor(l["threshold"] + up, l["ratio"], l["attack"], l["release"], l["knee"])]
 
 
 def duck_device(source, depth=3.0):
-    """The bass duck as a device keyed from the drums track. source: (track Id, name). depth: the mixer's dB (not
-    yet mapped: the calibration is to say what threshold and ratio give which depth)."""
-    K = EXTRAS["duck"]
-    return multiband_low(120.0, K["threshold"], K["ratio"], K["attack"], K["release"], sidechain=source)
+    """The bass duck as a Compressor keyed from the drums track's lows. source: (track Id, name). depth: the mixer's
+    dB; only the default 3 dB has a measured setting close to it, deeper ones get the deepest measured (EXTRAS)."""
+    K = dict(EXTRAS["duck"], **(EXTRAS["duck"]["deep"] if float(depth) > 4.5 else {}))
+    return compressor(K["threshold"], K["ratio"], K["attack"], K["release"], K["knee"], 0, sidechain=source, sc_lowpass=K["lowpass"])
 
 
 def _group_template():
@@ -699,10 +757,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         devs = []
         if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
             h = tr["harm"]
-            K = EXTRAS["oct" if h["kind"] == "oct" else "drive"]
-            shaper = roar(K["type"], K["amount"]) if h["kind"] == "oct" else saturator(K["type"], K["drive"])
-            devs.append(harmonics_rack(h["kind"], h["amount"], shaper, tr.get("eq") if tr.get("eq_on", True) else None,
-                                       K["level"], h.get("gain", 1.0)))
+            devs.append(harmonics_rack(h["kind"], h["amount"], eq=tr.get("eq") if tr.get("eq_on", True) else None, gain=h.get("gain", 1.0)))
         elif tr.get("eq") is not None:
             devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
         if tr.get("delay"):

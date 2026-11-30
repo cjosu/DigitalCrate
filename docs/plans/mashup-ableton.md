@@ -1,9 +1,10 @@
 # Plan: Mashup to Ableton Live
 
-Status: steps 1 and 2 (the Arrangement and Session View exports) built. Of step 4, the EQ, the delay and the reverb
-are written as Live's devices on each track (the default; fitted to a bounce of the first calibration set) or
-rendered into the parts. Harmonics, the bass duck, the glue and the master are built as devices too but switched off
-until a second calibration set has been bounced and read. The blends between snapshots are not built. Step 3 is open.
+Status: steps 1 and 2 (the Arrangement and Session View exports) built. Step 4: the EQ, delay, reverb, harmonics,
+octave, glue and master are written as Live's devices, their settings fitted to the mixer from two bounces of
+calibration sets in Live (or, for EQ, delay and reverb, rendered into the parts instead). The bass duck is built but
+left off: Live's devices don't match it well enough. The vocal and drum dips and the blends between snapshots are
+not carried. Step 3 is open.
 
 ## How a mashup maps onto a Live set
 
@@ -84,14 +85,15 @@ reverb is one shared unit after the drums' and tops' group, which makes no diffe
 - **EQ:** an EQ Eight on the track, bands 1 to 3 as the mixer's (low shelf 200 Hz, bell 1 kHz Q 0.8, high shelf 5 kHz),
   Adaptive Q off, the device switched off when the slot's EQ is. No device when all three gains are 0.
 - **Delay:** a Delay on the track itself, not a return, because the note value and feedback are per track: synced to
-  the note value on both sides, the feedback, the filter set wide (17 Hz to 4.5 kHz) for the mixer's low-pass, and
-  Dry/Wet at amount / (1 + amount) with the plain crossfade, so the echoes are `amount` of the dry. That crossfade
-  turns the dry down by 1 / (1 + amount); the track's clips are turned up by the same in their gain.
+  the note value on both sides, the feedback, the filter at 221 Hz, width 9 (its upper edge at 5 kHz) for the mixer's
+  low-pass, and Dry/Wet from the amount by the curve measured in Live. The knob turns the dry down by
+  1 / (1 + amount); the track's clips are turned up by the same in their gain.
 - **Reverb:** a Hybrid Reverb on each track with reverb on, after the EQ and the delay, in convolution-only routing
   playing the mixer's own impulse response, written as a WAV with the parts (`stems.reverb_ir`, the page's `makeIR`
   in Python). The mixer's filters round the convolver are the device's own EQ, which shapes the reverb and leaves the
-  dry sound alone: a 180 Hz low cut and a 9 kHz high cut. Dry/Wet is set so the reverb is 0.9 x amount of the dry,
-  and the clips' gain makes up the dry as for the delay (with both devices the two make-ups multiply). No return is
+  dry sound alone: a 180 Hz low cut and a 9 kHz high cut. Dry/Wet is set from the curve measured in Live so the reverb
+  is 0.9 x amount of the dry (`als.reverb_wet`); one impulse response file serves every track, and the clips' gain
+  makes up the dry as for the delay (with both devices the two make-ups multiply). No return is
   used: the template's returns and every send stay as they are. One difference from the mixer: there the delay and
   the reverb are fed side by side, so the echoes are not reverberated; in Live the reverb comes after the delay and
   takes the echoes too.
@@ -112,7 +114,19 @@ automatic clip fade-in removed the click at each clip's first sample):
 | Delay filter at 280 Hz, width 8 (first echo) | flat 100 Hz to 2 kHz, -2 dB at 4 kHz, -4 at 5 kHz, -12 at 8 kHz, -22 at 12 kHz, and -5 dB at 50 Hz; each repeat filtered again | kept. The mixer's low-pass is +2 dB at 4 kHz, 0 at 5 kHz, -10 at 8 kHz, with no low cut: Live's echoes are a little duller and thinner. Not yet fitted (a second set with a grid of filter settings would do it) |
 | EQ Eight, the three bands at ±6 dB | within 0.1 dB of the mixer's EQ at all ten frequencies | as written |
 | Hybrid Reverb, 100% wet, its EQ off | our impulse response 3.0 dB down in every band, same decay, no added delay | the reverb's level is put into the impulse response file (scaled by 0.9 × amount / 0.708) |
-| Hybrid Reverb, 50% | dry 0.707, wet 0.707 of the above | the knob stays at 50% (its law elsewhere isn't measured), clip gain × 1.414 |
+| Hybrid Reverb, 50% | dry 0.707, wet 0.707 of the above | first bounce; superseded by the curve below |
+| **Second bounce (2026-11-29, Calibration 2)** | | |
+| Hybrid Reverb Dry/Wet at 10, 25, 75, 90% | dry 0.9993, 0.9737, 0.228, 0.0384; the reverb 0.038, 0.228, 0.9735, 0.999 of its all-wet level: dry = cos(π/2·s), wet = sin(π/2·s) × 0.708 with s = sin²(w·π/2), to three places | the amount is on the knob (`als.reverb_wet`), the impulse response written unscaled |
+| Hybrid Reverb blend at 0, 25, 75, 100%, all wet | no change at all | left alone; the 3 dB is the device's own |
+| Delay filter, 18 settings | the upper edge is frequency × 2^(width/2): 200/9, 280/8 and 400/7 measure alike. Closest measured to the mixer's low-pass: the 4.5 kHz edge, 1.87 dB RMS over ten frequencies | 221 Hz, width 9 (a 5 kHz edge, between two measured rows: 1.60 dB; -1.0, -3.3, -3.0, +0.2, +1.4 dB at 2, 4, 5, 8, 12 kHz). The mixer's small peak at 4 kHz can't be had from a band-pass |
+| Saturator, 8 curve types | Soft Sine (type 1) is closest to tanh(18x); its drive is a plain gain before the curve (exact), its ceiling the mixer's. Drive 24: 2.65 dB over five harmonics, 2.2 dB loud below the clip | type 1, drive 23 dB (between measured tables: 2.67 dB with no trim; fundamental, 3rd and 5th within 0.5 dB once the tone clips, weak harmonics 2 to 6 dB off below that) |
+| Roar, 12 shaper types | type 6 rectifies: at amount 25% the 2nd and 4th harmonics +8.2 dB, flat to 0.1 dB for inputs up to -24 dB (1.25 dB over the test; squashed by 4 dB at -6 dB in). No other type does | type 6 at 25%, padded 12 dB round it, trimmed -8.23 dB |
+| Compressor as the glue, 7 settings | threshold -12, peak, knee 12 is closest (0.81 dB over time): tones at -12, -6, -1 dB turned down 1.2, 2.9, 4.8 dB, the mixer 0.6, 2.6, 4.9. Live grabs about 3 times slower and lets go 4 to 8 times slower than the mixer at the same times | threshold -12, knee 12, peak; attack 10 ms, release 60 ms (scaled from the curves, not measured themselves) |
+| The limiter | a Compressor at -3 dB, ratio 20: 0.15 dB (-1.75 against -1.79 dB); the Limiter device 0.18 dB | the Compressor |
+| The glue on a group track | the same curve, sample for sample, as on a plain track | group tracks work |
+| Racks | a rack's chains add as plain gains. The chain borrowed from Live's lesson set was panned 34% right, which showed as -3.1 dB on the left | pan set to center. The racks in that set also lacked the mixer's own gain on the harmonics path (0.35, 1.35): fixed |
+| Duck, 14 settings | Multiband Dynamics takes 14 to 23 dB off the 70 Hz tone. A Compressor keyed from the drums' lows (threshold -24, ratio 4) takes 2.8 dB off against the mixer's 2.7 at the default depth (0.64 dB over time), but 2.9 dB off 300 Hz where the mixer takes 0.8, and nothing reaches the deeper depths (most: 4.2 dB) | built, off by default |
+| The side-chain from another track, devices on Main | they play as written (the duck devices respond to the key track; the bounce is unchanged by the devices at rest on Main) | used |
 | Hybrid Reverb's own EQ (180 Hz and 9 kHz cuts) | about -11 dB in the 60 to 125 Hz band, -3 dB at 125 to 250 Hz, -5 dB at 8 to 14 kHz, the middle untouched | as written: close to the mixer's filters |
 
 **Still different from the mixer:** the Delay filter's shape (above); on a track with both, the reverb also acts on
@@ -131,20 +145,30 @@ each test's dry and wet gains, echo times in sixteenths, the gain per repeat, th
 frequencies, and how Live's reverb compares with our impulse response (gain, delay, likeness, length). The device
 mapping is then to be corrected from those numbers.
 
-**The rest of the mixer (built, switched off, waiting for a second bounce):** harmonics and octave, the bass duck,
-the glue and the master are written as Live devices only when `export(..., extras=...)` asks for them (True, or some
-of `harmonics`, `duck`, `glue`, `master`); the page doesn't ask yet. Their settings (`als.EXTRAS`) are first guesses,
-to be replaced from a bounce of the second calibration set, which also proves that Live opens the new structures.
+**The rest of the mixer:** harmonics and octave, the glue and the master are written as Live devices by default in
+the "live" mode (`export(..., extras=None)` takes `als.DEFAULT_EXTRAS`; True adds the duck, False leaves them all
+out, or name some of `harmonics`, `duck`, `glue`, `master`). The mixer's own switches decide: a track's harmonics
+amount, GLUE, MASTER, FX. Their settings are `als.EXTRAS`, from the second bounce.
+
+How close each is:
+
+| | Remaining difference | Verdict |
+| --- | --- | --- |
+| Harmonics (driven) | the harmonics a bass makes once it clips the shaper (most of the time) are within 0.5 dB; quiet passages have weaker upper harmonics. The mixer's shaper answers 4 ms late and Live's doesn't, so where the harmonics overlap the part (about 110 to 250 Hz) they add up a little differently, by up to about 2 dB | a fair approximation: on |
+| Octave | Roar's rectifier is clean at the levels the padded chain keeps it at (0.1 to 0.3 dB on the 2nd and 4th harmonics). The chain as now written (pad, trim, right gain) was not itself in the bounce | a fair approximation, the least proven: on. Needs Suite |
+| Glue | held levels within 0.6 dB; how fast it grabs and lets go is scaled, not measured | a fair approximation: on |
+| Master | the limiter within 0.05 dB; the glue as above; the two filters are EQ Eight bands (measured exact) | a fair approximation: on |
+| Duck | right depth on the test's kicks at the default 3 dB, but it turns the whole bass down instead of its lows, its depth follows the drums' level (a kick 6 dB quieter would not duck at all, the mixer's would fully), and deeper settings can't be reached | poor: off unless asked for |
 
 | Mixer | In Live | State |
 | --- | --- | --- |
-| Harmonics (the driven sound): the part x6 into tanh(3x), two 110 Hz high-passes, x 0.35 x amount, added to the part | an Audio Effect Rack on the track: chain "Dry" (the mixer's EQ on it, since the harmonics are taken before the EQ), chain "Harmonics" (Saturator, then an EQ Eight with two 110 Hz low cuts) at amount x a trim | which Saturator curve and drive is closest, and the trim: from the bounce |
-| Octave: the lows under 100 Hz turned the same way up, tidied by 50 Hz and 240 Hz filters, x 1.35 x amount | the same rack with EQ Eight (two 100 Hz high cuts), Roar as one shaper, EQ Eight (two 50 Hz low cuts, a 240 Hz high cut). Saturator has no rectifier (its "Rectifier" preset is a hard curve); Roar's shaper list is expected to | which Roar shaper type and amount rectifies: from the bounce. Needs Suite |
+| Harmonics (the driven sound): the part x6 into tanh(3x), two 110 Hz high-passes, x 0.35 x amount, added to the part | an Audio Effect Rack on the track: chain "Dry" (the mixer's EQ on it, since the harmonics are taken before the EQ), chain "Harmonics" (Saturator Soft Sine at 23 dB, then an EQ Eight with two 110 Hz low cuts) at 0.35 x amount | on |
+| Octave: the lows under 100 Hz turned the same way up, tidied by 50 Hz and 240 Hz filters, x 1.35 x amount | the same rack with EQ Eight (two 100 Hz high cuts, 12 dB off), Roar as one shaper (type 6 at 25%), EQ Eight (two 50 Hz low cuts, a 240 Hz high cut, 12 dB back) at 1.35 x amount, trimmed -8.23 dB. Saturator has no rectifier | on. Needs Suite |
 | The level compensation for harmonics (`harmComp`) | worked out from the part's audio (`mixfx.harm_comp`) and put on both chains of the rack, with the delay's and reverb's make-up, so the shaper gets the part at its own level | built |
-| Duck: the drums' lows (under 100 Hz, rectified, smoothed at 20 Hz, x13, held at 1) push the bass's 120 Hz shelf down by up to the depth | Multiband Dynamics on the bass, its band under 120 Hz compressed, keyed from the drums track (side-chain "Post FX") | threshold, ratio and times for each depth: from the bounce. A compressor can't hold its reduction at a fixed depth as the mixer does, so this stays an approximation |
+| Duck: the drums' lows (under 100 Hz, rectified, smoothed at 20 Hz, x13, held at 1) push the bass's 120 Hz shelf down by up to the depth | a Compressor on the bass keyed from the drums track through its side-chain's 100 Hz low-pass | off: poor match (above) |
 | Vocal and drum dips (a shelf and six or seven bands on Tops and Other, each band following the same band of the voice or drums) | no counterpart: it would take a side-chained device per band per track, and none of Live's follows a band of another track into an EQ band | not built |
-| Glue: Web Audio's compressor (-18 dB, knee 12, ratio 2, 30 ms, 250 ms) on Drums and Tops together | a group track round those tracks (the tops moved up beside the drums) with a Compressor | peak or RMS, threshold and knee: from the bounce |
-| Master: x 0.9, 30 Hz high-pass, 12 kHz shelf -1.5 dB, the glue's compressor, a limiter (-3 dB, ratio 20) | on the Main track: EQ Eight, a Compressor, a second Compressor as the limiter (or Limiter, whichever the bounce favors); the Main fader at 0.9 and the thresholds 0.92 dB higher, since Live's fader comes after its devices | from the bounce |
+| Glue: Web Audio's compressor (-18 dB, knee 12, ratio 2, 30 ms, 250 ms) on Drums and Tops together | a group track round those tracks (the tops moved up beside the drums) with a Compressor at -12 dB, knee 12, ratio 2, 10 ms, 60 ms | on, with GLUE |
+| Master: x 0.9, 30 Hz high-pass, 12 kHz shelf -1.5 dB, the glue's compressor, a limiter (-3 dB, ratio 20) | on the Main track: EQ Eight, the glue's Compressor, a second Compressor as the limiter; the Main fader at 0.9 and the thresholds 0.92 dB higher, since Live's fader comes after its devices | on, with MASTER |
 
 `mixfx.py` holds a Python version of each of these paths (`drive_path`, `octave_path`, `harm_comp`, `duck`,
 `compressor`, `glue`, `master`), checked against the page's own audio graph rendered in the browser
@@ -175,12 +199,14 @@ frequencies; for shapers the RMS difference in dB of the first five harmonics of
 taking out the overall level difference (reported as the trim); for dynamics and the duck the RMS difference in dB
 between the gain-over-time curves. The first set's analysis now also works without the click, from the sweep.
 
-**Steps:** run `.venv/bin/python -m digitalcrate.livecal`; open `Calibration 2.als` in Live (if Live refuses it, open
-`Calibration 2 safe.als` and say what the full one reported); export the loop brace from the Main output as WAV at
-44.1 kHz, 32 bit, no normalizing, no dither, not as a loop; then
-`.venv/bin/python -m digitalcrate.livecal --analyze <bounce.wav>` (for the safe set name `manifest safe.json` as the
-second argument). The chosen settings then go into `als.py` (`mixer_delay`, `convolver`, `EXTRAS`) with the
-measurement noted, and the extras are switched on.
+**Steps (done once, 2026-11-29; to repeat after a change to the devices):** run
+`.venv/bin/python -m digitalcrate.livecal`; open `Calibration 2.als` in Live (if Live refuses it, open
+`Calibration 2 safe.als`); export the loop brace from the Main output as WAV at 44.1 kHz, 32 bit, no normalizing, no
+dither, not as a loop; then `.venv/bin/python -m digitalcrate.livecal --analyze <bounce.wav> <manifest.json>`. The
+set written now differs from the one that was bounced: its racks are centered and carry the mixer's gains.
+
+**Not checked in Live yet:** the octave chain as now written; the glue's 10 ms and 60 ms; whether the group track
+and the side-chains looked right on screen (they play right); a whole mashup exported with these devices, by ear.
 
 **Order within step 4:** returns and sends (delay, reverb, harmonics) first: they are the most audible and share
 one mechanism (a return with devices, a send per track). Then EQ Eight per track. Then the duck. Blend automation
@@ -217,11 +243,11 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | EQ | carried over (track device, or baked) | EQ Eight with the same three bands; off when the slot's EQ is off. The first snapshot's settings |
 | Delay | carried over (track device, or baked) | a Delay on the track: note value, feedback, filter, and Dry/Wet from the amount (the clips' gain makes up the dry). Close, not identical: Live's filter is a band-pass. The first snapshot's settings |
 | Reverb | carried over (track device, or baked) | a Hybrid Reverb on the track playing the mixer's impulse response, Dry/Wet from the amount (the clips' gain makes up the dry). In Live it also reverberates the delay's echoes, which the mixer doesn't. The level against the mixer's is unconfirmed. The first snapshot's settings |
-| Harmonics, Octave | built, off until calibrated (`extras`) | a rack on the track: the part beside a Saturator (driven) or Roar (octave) between EQ Eights (step 4) |
-| Duck | built for the bass, off until calibrated (`extras`); the vocal and drum dips have no counterpart | Multiband Dynamics on the bass, keyed from the drums track (step 4) |
+| Harmonics, Octave | carried over (a rack on the track), a fair approximation | a rack on the track: the part beside a Saturator (driven) or Roar (octave) between EQ Eights (step 4) |
+| Duck | not carried by default (built for the bass, a poor match: `extras`); the vocal and drum dips have no counterpart | Multiband Dynamics on the bass, keyed from the drums track (step 4) |
 | FX switch | carried over | FX off: the set is written dry |
 | A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
-| Master, Glue | built, off until calibrated (`extras`) | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
+| Master, Glue | carried over (devices on Main; a group track with a Compressor), a fair approximation | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
 | Pan | nothing to carry | the mixer has no pan |
 | Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

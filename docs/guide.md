@@ -223,13 +223,17 @@ Hover over the song for the full name and why that part was picked.
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
   the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. By default parts and set go to `Mashups/<name>/` in your
-  Ableton samples folder. Your EQ, delay and reverb come along one of two ways (the **?** beside
-  the choice explains them). **effects as Live devices** (the default) puts Live's own devices on each track that
-  uses them: an EQ Eight, a Delay and a Hybrid Reverb playing the mixer's own impulse response. You can change them in
-  Live, but they are an approximation and sound different from the mixer; they are set as each track first plays.
-  **effects rendered** writes the effects into each part's audio exactly as you hear them here, the echoes and
-  reverb wrapped round the loop, each snapshot with its own settings; nothing to change in Live. **dry**, or FX
-  switched off, leaves them out. Harmonics, the ducks and the blends are not exported.
+  Ableton samples folder. Your effects come along one of two ways (the **?** beside
+  the choice explains them). **effects as Live devices** (the default) sets Live's own devices to match, fitted to the
+  mixer by measuring them in Live: on each track that uses them an EQ Eight, a Delay, a Hybrid Reverb playing the
+  mixer's own impulse response, and for harmonics a rack that plays the part beside a Saturator (the driven sound) or
+  a Roar (the octave). With **GLUE** on, Drums and Tops go into a group track with a Compressor; with **MASTER** on,
+  the Main track gets an EQ Eight and two Compressors, its fader at -0.9 dB. You can change all of it in Live. It is
+  close, not identical (the echoes are a little duller around 4 to 5 kHz; the compressors keep their own pace), and
+  the devices are set as each track first plays. **effects rendered** writes EQ, delay and reverb into each part's
+  audio exactly as you hear them here, the echoes and reverb wrapped round the loop, each snapshot with its own
+  settings; nothing to change in Live, and no harmonics, glue or master. **dry**, or FX switched off, leaves them
+  out. The ducks and the blends between snapshots are not exported.
   [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.

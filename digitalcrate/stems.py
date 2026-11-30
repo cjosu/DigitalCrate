@@ -2904,7 +2904,7 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=False, glue=True, master=True):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -2916,12 +2916,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     loop's end wrapped into its start; each section's clip has that section's own settings; no devices. "dry" (also
     False) leaves them out. reverb: the mixer's {type, decay}. Harmonics, the ducks, the master and the blends are
     never written. The result's effects: {mode, eq, delay, reverb: how many tracks, note: why a mode fell back}.
-    extras: with effects "live", the rest of the mixer as devices too: True, or some of "harmonics", "duck", "glue",
-    "master". Off by default: their settings (als.EXTRAS) are first guesses until the second calibration set
-    (livecal) has been bounced and read. harmonics: a rack on the track (the part beside its driven or octave copy),
-    the part's level compensation on the rack's chains; duck: a device on each bass track keyed from the drums track
-    (a section's duck: {slot id: {on, db}} can switch it off); glue: a group track round the drums and tops with a
-    compressor, when `glue`; master: the master chain on the Main track, its fader at 0.9, when `master`.
+    extras: with effects "live", the rest of the mixer as devices too: some of "harmonics", "duck", "glue", "master",
+    True for all, False for none; None is als.DEFAULT_EXTRAS (harmonics, glue, master: the ones a bounce of the
+    calibration set showed close enough; the duck is not). harmonics: a rack on each track that has some (the part
+    beside its driven or octave copy), the part's level compensation on the rack's chains; duck: a compressor on each
+    bass track keyed from the drums track (a section's duck: {slot id: {on, db}} can switch it off); glue: a group
+    track round the drums and tops with a compressor, when `glue`; master: the master chain on the Main track, its
+    fader at 0.9, when `master`. The result's effects["extras"] counts what was written.
     areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
     "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
     changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
@@ -2952,6 +2953,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             mode, fx_note = "dry", f"none: {e}"
     effects = mode == "live"
     ALL = ("harmonics", "duck", "glue", "master")
+    if extras is None and effects:
+        extras = _als.DEFAULT_EXTRAS
     extras = set(ALL if extras is True else () if not extras else [extras] if isinstance(extras, str) else extras) if effects else set()
     if extras - set(ALL):
         raise ValueError(f"unknown extras {sorted(extras - set(ALL))}: {', '.join(ALL)}")
@@ -3080,10 +3083,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     tracks[sid]["duck_db"] = max(0.0, min(12.0, float(d["db"]))) if d.get("db") is not None else 3.0
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
-            # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's, at its 50%, to 0.707
-            # (als.delay_wet, als.HR_HALF, both measured in Live); one after the other, the two make-ups multiply)
-            from .als import HR_HALF
-            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 / HR_HALF if tr.get("send") else 1)
+            # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
+            # (both curves measured in Live); one after the other, the two make-ups multiply)
+            from .als import reverb_wet
+            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 / reverb_wet(REVERB_WET * tr["send"])[1] if tr.get("send") else 1)
             if tr.get("harm"):  # a shaper must get the part at its own level: the make-up goes after it, on the rack's chains
                 if "made_up" not in tr["harm"]:
                     tr["harm"]["gain"] *= makeup
@@ -3106,13 +3109,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
         ir = reverb_ir(kind, (reverb or {}).get("decay"))
-        from .als import HR_WET
-        for t in out_tracks:  # (the reverb's level is in the file: Hybrid Reverb stays at the Dry/Wet measured in Live)
+        f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
+        sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
+        for t in out_tracks:  # (one response for every track: each reverb's level is its device's Dry/Wet, als.reverb_wet)
             if t.get("send"):
-                g = REVERB_WET * t["send"] / HR_WET
-                f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s x{g:.3f}.wav"
-                if not f.exists():
-                    sf.write(str(f), (ir * g).T, C.SR, subtype="FLOAT")
                 t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
     groups, main, written = [], None, {}
     for t_ in out_tracks:
