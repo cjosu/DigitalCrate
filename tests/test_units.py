@@ -893,13 +893,13 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert man(devs(tr["Bass"])[0], "On") == "false"                         # its EQ is switched off: the device too
     assert (man(dl, "DelayLine_SyncL"), man(dl, "DelayLine_SyncR"), man(dl, "DelayLine_SyncedSixteenthL"),
             man(dl, "DelayLine_SyncedSixteenthR"), man(dl, "DelayLine_Link"), man(dl, "Filter_On")) == ("true", "true", "2", "2", "true", "true")
-    assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 0.2) < 1e-6
+    assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 2 / np.pi * np.arctan(0.5)) < 1e-5   # amount 0.25: cos^2 / sin^2, as measured in Live
     assert dl.find("DryWetMode").get("Value") == "0"
     clip = lambda t: next(t.iter("AudioClip"))
-    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 * 1.36) < 1e-4   # the dry at its level again
+    assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 * 2 ** 0.5) < 1e-3   # the dry at its level again: delay 1 + amount, reverb 1 / 0.707
     assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
-    assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 1.09) < 1e-4
-    assert abs(float(man(hy, "DryWet")) - 0.36 / 1.36) < 1e-6 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - 0.09 / 1.09) < 1e-6
+    assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 2 ** 0.5) < 1e-3
+    assert abs(float(man(hy, "DryWet")) - 0.5) < 1e-6 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - 0.5) < 1e-6   # the level is in the file
     tracks = lambda l: ET.tostring(l.find("Tracks"))
     rets = [t for t in ls.find("Tracks") if t.tag == "ReturnTrack"]
     for t in ls.find("Tracks"):
@@ -916,7 +916,8 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert ref.find("FileRef/RelativePathType").get("Value") == "1" and not len(hy.find("ImpulseResponseHandler/SampleSlotTrueStereo/Value"))
     y, sr = sf.read(str(ir), dtype="float32")
     assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
-    assert np.array_equal(y.T, stems.reverb_ir("hall", 2.0)) and abs(float((y ** 2).sum()) / 2 - 1) < 1e-3
+    g = 0.9 * 0.4 / 0.708                                                    # the reverb's level is in the file (als.HR_WET)
+    assert np.allclose(y.T, stems.reverb_ir("hall", 2.0) * g, atol=1e-7) and abs(float((y ** 2).sum()) / 2 - g * g) < 1e-3
     ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     ET.tostring(ls)

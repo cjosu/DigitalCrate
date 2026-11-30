@@ -100,10 +100,24 @@ reverb is one shared unit after the drums' and tops' group, which makes no diffe
 
 **Checked in Live:** the set opens, and the Delay shows the values written.
 
-**Still to check in Live:** the Dry/Wet law of the Delay (assumed: with `DryWetMode` 0 the dry is 1 - w and the wet
-w) and of Hybrid Reverb (assumed the same), and so the level of a track with either; the level of the convolution
-against the mixer's (Live may scale an impulse response its own way); that Hybrid Reverb finds the impulse response
-file; its EQ's slope setting (1 is taken to be 12 dB per octave); the width of the Delay's filter.
+**Measured in Live 12** (one bounce of the calibration set below, 2026-11-29; read from the sweep, since Live's
+automatic clip fade-in removed the click at each clip's first sample):
+
+| What | Measured | What the exporter does with it |
+| --- | --- | --- |
+| Delay Dry/Wet, `DryWetMode` 0 | dry cos²(w·π/2), wet sin²(w·π/2): 0.854 and 0.145 at 25%, 0.5 and 0.5 at 50% | w = 2/π·atan(√amount), clip gain × (1 + amount). The first mapping assumed a plain crossfade, which left the echoes about 6.5 dB too quiet and the dry 1 dB too loud |
+| Delay Dry/Wet, `DryWetMode` 1 (equal loudness) | 0.974 and 0.225 at 25%, 0.707 and 0.707 at 50% | not used |
+| Delay synced time index 0 to 7 | 1, 2, 3, 4, 5, 6, 8, 16 sixteenths | as assumed |
+| Delay feedback | each repeat exactly the knob's share (50%: 0.5, 35%: 0.35) | as assumed |
+| Delay filter at 280 Hz, width 8 (first echo) | flat 100 Hz to 2 kHz, -2 dB at 4 kHz, -4 at 5 kHz, -12 at 8 kHz, -22 at 12 kHz, and -5 dB at 50 Hz; each repeat filtered again | kept. The mixer's low-pass is +2 dB at 4 kHz, 0 at 5 kHz, -10 at 8 kHz, with no low cut: Live's echoes are a little duller and thinner. Not yet fitted (a second set with a grid of filter settings would do it) |
+| EQ Eight, the three bands at ±6 dB | within 0.1 dB of the mixer's EQ at all ten frequencies | as written |
+| Hybrid Reverb, 100% wet, its EQ off | our impulse response 3.0 dB down in every band, same decay, no added delay | the reverb's level is put into the impulse response file (scaled by 0.9 × amount / 0.708) |
+| Hybrid Reverb, 50% | dry 0.707, wet 0.707 of the above | the knob stays at 50% (its law elsewhere isn't measured), clip gain × 1.414 |
+| Hybrid Reverb's own EQ (180 Hz and 9 kHz cuts) | about -11 dB in the 60 to 125 Hz band, -3 dB at 125 to 250 Hz, -5 dB at 8 to 14 kHz, the middle untouched | as written: close to the mixer's filters |
+
+**Still different from the mixer:** the Delay filter's shape (above); on a track with both, the reverb also acts on
+the echoes; the mixer's reverb noise is generated at the browser's sample rate, the export's at 44.1 kHz (the same
+recipe, not the same samples at 48 kHz).
 
 **Calibration set (`digitalcrate/livecal.py`):** to replace the assumptions above with measurements.
 `python -m digitalcrate.livecal` writes `Mashups/_Calibration/Calibration.als` in the Ableton samples folder: one track

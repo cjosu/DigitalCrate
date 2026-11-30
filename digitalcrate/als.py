@@ -253,16 +253,27 @@ def mixer_eq(gains, on=True):
 
 
 def delay_wet(amount):
-    """Delay's Dry/Wet for the mixer's delay amount (the echoes' level beside the untouched dry sound). With the
-    plain crossfade (DryWetMode 0: dry 1 - w, wet w) the echoes are `amount` of the dry at w = amount / (1 + amount);
-    the dry then plays at 1 / (1 + amount), which the exporter makes up in the clips' gain."""
-    a = max(0.0, float(amount))
-    return a / (1 + a)
+    """Delay's Dry/Wet for the mixer's delay amount (the echoes' level beside the untouched dry sound).
+    Measured in Live 12 (livecal, a bounce of the calibration set): with DryWetMode 0 the knob at w plays the dry at
+    cos^2(w pi/2) and the echoes at sin^2(w pi/2) (25%: 0.854 and 0.145; 50%: 0.5 and 0.5). So the echoes are `amount`
+    of the dry at w = 2/pi atan(sqrt(amount)); the dry then plays at 1 / (1 + amount), which the exporter makes up in
+    the clips' gain. (DryWetMode 1, Live's equal-loudness option, measured 0.974 and 0.225 at 25%: not used.)"""
+    import math
+    return 2 / math.pi * math.atan(math.sqrt(max(0.0, float(amount))))
+
+
+# Hybrid Reverb as convolver() sets it, measured the same way: at Dry/Wet 50% the dry plays at 0.707, and the reverb is
+# our impulse response at 0.707 x HR_WET (at 100% wet it came out 3.0 dB under the response in every band, its shape
+# and decay kept). Its Dry/Wet law away from 50% isn't measured, so the knob stays at 50% and the reverb's level is put
+# into the impulse response file itself (the exporter writes it scaled); the dry is made up in the clips' gain.
+HR_WET, HR_HALF = 0.708, 0.7071
 
 
 def mixer_delay(note, feedback, amount):
     """The mixer's delay on its own track: one synced note value on both sides, its feedback, the echoes filtered
-    (Live's filter is a band-pass: set wide, 17 Hz to 4.5 kHz, for the mixer's 4.5 kHz low-pass)."""
+    (Live's filter is a band-pass, set wide for the mixer's 4.5 kHz low-pass. Measured on the first echo: flat from 100 Hz to 2 kHz,
+    -2 dB at 4 kHz, -4 at 5 kHz, -12 at 8 kHz, and -5 dB at 50 Hz; the mixer's has +2 dB at 4 kHz, 0 at 5 kHz, -10 at 8 kHz and
+    no low cut, so Live's echoes are a little duller and thinner. The time index and the feedback measured exact)."""
     d = device("Delay")
     k = SIXTEENTHS.get(note, 1)
     _par(d, "DelayLine_Link", True); _par(d, "DelayLine_PingPong", False)
@@ -282,8 +293,8 @@ def convolver(ir, dest, wet=1.0):
     pre-delay, no shaping of the response. Its own EQ, which filters the reverb and not the dry sound, stands in for
     the mixer's filters round the convolver: a 180 Hz low cut and a 9 kHz high cut (band type 0 is the cut, as the
     factory presets use it; slope 1 is taken to be 12 dB per octave).
-    wet: the reverb's level beside the dry sound; Dry/Wet is set as for the delay (delay_wet: a plain crossfade is
-    assumed), and the exporter makes up the dry in the clips' gain."""
+    Dry/Wet is 50%, the one setting measured in Live (HR_WET, HR_HALF): the reverb's level is in the file (the
+    exporter scales the response), and the exporter makes up the dry in the clips' gain. wet: unused, kept for callers."""
     ir = Path(ir)
     info = sf.info(str(ir))
     d = device("Hybrid Reverb")
@@ -311,7 +322,7 @@ def convolver(ir, dest, wet=1.0):
     _par(d, "Eq_HighBandType", 0); _par(d, "Eq_HighBandFrequency", 9000.0); _par(d, "Eq_HighBandGain", 1.0); _par(d, "Eq_HighBandSlope", 1)
     _par(d, "Eq_Peak1Gain", 1.0); _par(d, "Eq_Peak2Gain", 1.0)
     _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
-    _par(d, "Send", 1.0); _par(d, "DryWet", delay_wet(wet))
+    _par(d, "Send", 1.0); _par(d, "DryWet", 0.5)
     return d
 
 

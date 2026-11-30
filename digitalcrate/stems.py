@@ -3045,8 +3045,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                                    mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
             tr = tracks[sid]
             tr["names"].add(label.split(" · ")[0])
-            # (a device's Dry/Wet turns the dry down, als.delay_wet; one after the other, the two make-ups multiply)
-            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 + REVERB_WET * tr["send"] if tr.get("send") else 1)
+            # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's, at its 50%, to 0.707
+            # (als.delay_wet, als.HR_HALF, both measured in Live); one after the other, the two make-ups multiply)
+            from .als import HR_HALF
+            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 / HR_HALF if tr.get("send") else 1)
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
             n_areas += len(ar)
@@ -3064,10 +3066,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
         ir = reverb_ir(kind, (reverb or {}).get("decay"))
-        f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
-        sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
-        for t in out_tracks:
+        from .als import HR_WET
+        for t in out_tracks:  # (the reverb's level is in the file: Hybrid Reverb stays at the Dry/Wet measured in Live)
             if t.get("send"):
+                g = REVERB_WET * t["send"] / HR_WET
+                f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s x{g:.3f}.wav"
+                if not f.exists():
+                    sf.write(str(f), (ir * g).T, C.SR, subtype="FLOAT")
                 t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
     als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
                        arrangement=layout != "session")
