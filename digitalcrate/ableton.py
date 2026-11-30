@@ -2,7 +2,9 @@
 
 Built from a factory Live 12 Drum Rack as a template (so the XML is exactly what this Live version expects):
 every pad is a clone of the template's first pad with the sample, name and note swapped and the Drum Sampler set
-to play the whole sample (trigger mode, no effect, full filter, 0 dB).
+to play the whole sample (trigger mode, no effect, full filter) at its own level at velocity 127 (its Volume set by
+the law measured in Calibration 4, als.drum_sampler_db). The template's own devices outside the pads (the factory
+kit's Saturator after the Drum Rack, a Delay on a return) are switched off: the pads play dry, as on the page.
 
     drum_rack([(abs_wav_path, "pad name"), ...], "Rack name", out_path)     -> .adg
     chops(rel, n=16) -> [(y, start_s)]                                        syllable/onset slices of a sample
@@ -44,8 +46,15 @@ def _esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def _pad(tpl, k, path, label, choke=0):
+def _pad(tpl, k, path, label, choke=0, vel_to_vol=None, db=0.0):
+    """One pad from the template's first: vel_to_vol (Vel > Vol, 0..1) as given, else the template's own (the factory
+    kits': 35%); the Drum Sampler's Volume so that velocity 127 plays the sample at its own level, db more."""
+    from .als import drum_sampler_db
     info = sf.info(str(path))
+    if vel_to_vol is None:
+        m = re.search(r'<Voice_VelocityToVolume>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', tpl)
+        vel_to_vol = float(m.group(1)) if m else 1.0
+    vel_to_vol = max(0.0, min(1.0, float(vel_to_vol)))
     b = re.sub(r'<DrumBranchPreset Id="\d+">', f'<DrumBranchPreset Id="{k}">', tpl, count=1)
     b = re.sub(r'(<DrumBranchPreset Id="\d+">\s*<Name Value=")[^"]*', lambda m: m.group(1) + _esc(label), b, count=1)
     fr = (f'<FileRef>\n<RelativePathType Value="0" />\n<RelativePath Value="" />\n<Path Value="{_esc(str(path))}" />\n'
@@ -60,7 +69,8 @@ def _pad(tpl, k, path, label, choke=0):
                    ("Voice_Envelope_Hold", round(min(60.0, info.duration + 0.05), 4)), ("Voice_Envelope_Decay", 0.25),
                    ("Voice_PlaybackStart", 0), ("Voice_PlaybackLength", 1), ("Voice_Transpose", 0),
                    ("Voice_Filter_Frequency", 21999.9902), ("Voice_Filter_On", "false"), ("Effect_On", "false"),
-                   ("Volume", 0), ("Pan", 0)]:
+                   ("Voice_VelocityToVolume", round(vel_to_vol, 6)), ("Volume", round(max(-36.0, min(36.0, float(db or 0) - drum_sampler_db(vel_to_vol, 127))), 4)),
+                   ("Pan", 0)]:
         b = _set(b, tag, v)
     b = re.sub(r'(<BrowserContentPath Value=")[^"]*', r"\1", b)
     b = re.sub(r'(<ReceivingNote Value=")\d+', lambda m: m.group(1) + str(128 - (BASE_NOTE + k)), b)
@@ -68,14 +78,56 @@ def _pad(tpl, k, path, label, choke=0):
     return b
 
 
-def drum_rack(pads, name, out):
-    """pads: [(Path to wav, label)] (max 128). Writes a gzipped .adg; returns its path."""
+GROUPS = ("InstrumentGroupDevice", "DrumGroupDevice", "AudioEffectGroupDevice", "MidiEffectGroupDevice")
+KEEP = GROUPS + ("AudioBranchMixerDevice", "MidiBranchMixerDevice")
+
+
+def _dry(x):
+    """The template with every device outside the pads switched off (the racks and their chain mixers kept). A device
+    whose On is mapped to a macro (Rattle Kit's Saturator: On and Dry/Wet on its "Dry/Wet" macro) gets that macro at 0
+    too, so the mapping can't switch it back on. (In a preset a rack is a GroupDevicePreset: its device, holding the
+    macros, then its chains' presets, so a device's macros are those of the innermost GroupDevicePreset round it.)"""
+    presets, stack = [], []
+    for m in re.finditer(r"<(/?)GroupDevicePreset\b[^>]*>", x):
+        if not m.group(1):
+            stack.append(m.start())
+        elif stack:
+            presets.append((stack.pop(), m.end()))
+    edits, macros = [], set()  # edits: (start, end, new text); macros: (rack device's start, end, macro index)
+    for m in re.finditer(r"<Device>\s*<(\w+) Id=\"\d+\">", x):
+        if m.group(1) in KEEP:
+            continue
+        on = re.compile(r"<On>.*?</On>", re.S).search(x, m.end())
+        if not on:
+            continue
+        blk = on.group(0)
+        edits.append((on.start(), on.end(), re.sub(r'(<Manual Value=")true(")', r"\1false\2", blk, count=1)))
+        ch, mc = re.search(r'<Channel Value="(\d+)"', blk), re.search(r'<NoteOrController Value="(\d+)"', blk)
+        round_ = [p_ for p_ in presets if p_[0] < m.start() < p_[1]]
+        if ch and mc and ch.group(1) == "16" and round_:
+            g = re.compile(r"<(%s) Id=\"\d+\">" % "|".join(GROUPS)).search(x, max(round_)[0])
+            if g:
+                macros.add((g.start(), x.index(f"</{g.group(1)}>", g.start()), int(mc.group(1))))
+    for a, b, n in macros:
+        for mm in re.finditer(r"<MacroControls\.%d>\s*<LomId Value=\"0\" />\s*<Manual Value=\"([^\"]*)" % n, x[a:b]):
+            edits.append((a + mm.start(1), a + mm.end(1), "0"))
+    for a, b, t in sorted(edits, reverse=True):
+        x = x[:a] + t + x[b:]
+    return x
+
+
+def drum_rack(pads, name, out, vel_to_vol=None):
+    """pads: [(Path to wav, label[, choke group[, level in dB]])] (max 128). vel_to_vol: the Drum Sampler's Vel > Vol
+    on every pad (None: the factory kit's own, 35%). At velocity 127 every pad plays its sample at its own level (its
+    level in dB more), and at a strength's velocity as als.drum_velocity(strength, vel_to_vol) gives it. Writes a
+    gzipped .adg; returns its path."""
     x = _template()
     spans = [m.span() for m in re.finditer(r"<DrumBranchPreset Id=\"\d+\">.*?</DrumBranchPreset>", x, re.S)]
     first, last = spans[0][0], spans[-1][1]
     tpl = x[spans[0][0]:spans[0][1]]
-    body = "\n".join(_pad(tpl, k, Path(pd[0]), pd[1], pd[2] if len(pd) > 2 else 0) for k, pd in enumerate(pads[:128]))
-    x = x[:first] + body + x[last:]
+    body = "\n".join(_pad(tpl, k, Path(pd[0]), pd[1], pd[2] if len(pd) > 2 else 0, vel_to_vol, pd[3] if len(pd) > 3 else 0.0)
+                     for k, pd in enumerate(pads[:128]))
+    x = _dry(x[:first] + "\0PADS\0" + x[last:]).replace("\0PADS\0", body)
     # rack names: every UserName that carried the factory kit's name
     kit = re.search(r'<UserName Value="([^"]+)"', x)
     if kit:

@@ -19,7 +19,7 @@ The export has three layouts (`layout` in `api/stems/export`): **session** (the 
 | the strip of snapshots, in order | the scenes top to bottom · the sections end to end |
 | a part (n bars of a stem) | an audio clip of exactly n bars at the set's tempo. Session: in its track's slot of that scene, looping over its own n bars · Arrangement: looping for its section |
 | a one-shot or pad slot | step 1/2: its pattern as a looping audio clip, one cycle long (times 2 or 4 when it plays every 2nd or 4th pass, so the rests are in the clip) · step 3: a Simpler on a MIDI track, the hits as a MIDI clip |
-| a drum rack slot | a MIDI track with a Drum Rack, a pad per rack pad and per take, and a looping MIDI clip of the pattern per scene or section ([below](#drum-racks-as-a-drum-rack-with-midi)); or, with `racks="audio"`, the pattern as a looping audio clip |
+| a drum rack slot | a MIDI track with a Drum Rack, a pad per rack pad and per take, and a looping MIDI clip of the pattern per scene or section ([below](#drum-racks-as-a-drum-rack-with-midi)), its swing and humanize in the notes or (`racks="groove"`) in a groove; or, with `racks="audio"`, the pattern as a looping audio clip |
 | a slot not in a snapshot, or muted in only some | Session: an empty slot with its stop button, so launching the scene stops that track, as recalling the snapshot silences it · Arrangement: no clip in that section |
 | a slot muted in every snapshot | its clips are written and the track's mute button (activator) is off |
 | solo | the same slots soloed in every snapshot: the tracks' solo buttons; otherwise a slot soloed away counts as muted in that snapshot |
@@ -225,9 +225,16 @@ Suite; a send's dB scale is not the mixer's linear amount (mapped as 20·log10 o
 
 ## Drum racks as a Drum Rack with MIDI
 
-`export(..., racks="midi")`, the default (the page's **racks as Drum Racks**, beside the other export choices, shown
-only when the mashup has a rack); `racks="audio"` writes the rendered loop as before (`stems.rack_loop`), the same set
-byte for byte. A mashup without racks is written the same either way.
+Three forms, chosen beside the other export choices (shown only when the mashup has a rack, with a `?`):
+
+| Form | `racks=` | Swing and humanize |
+| --- | --- | --- |
+| **racks as Drum Racks** (the default) | `"midi"` | in the notes' timing, exactly where the mixer plays each hit; fixed once in Live |
+| **racks as Drum Racks, groove editable** | `"groove"` | the notes on the grid; the swing a groove in the set's Groove Pool, humanize its Random ([below](#the-groove-form)) |
+| **racks as audio** | `"audio"` | rendered into the loop (`stems.rack_loop`), the same set byte for byte as before |
+
+The baked form stays the default until Calibration 3 is bounced. A mashup without racks is written the same in every
+form. The two MIDI forms differ only in the notes' timing and the grooves; everything below holds for both.
 
 | Rack | In Live |
 | --- | --- |
@@ -238,12 +245,12 @@ byte for byte. A mashup without racks is written the same either way.
 | the same pad set another way in another snapshot (another sample, level, trim, tune, decay or choke group) | a pad of its own, "<name> (2)" |
 | start and end | the Drum Sampler's Start and Length, as shares of the whole sample (a take: from its own hit, `hit_start`) |
 | tune | Transpose (whole semitones) and Detune (the rest), taken to be tape-style (pitch and speed together) as the page's |
-| decay | the envelope in its trigger mode: hold 5 ms, then Decay at the pad's decay. Without a decay: held for the trimmed length (less 4 ms, then a 4 ms decay, as the page fades a set end) |
-| level | the pad's chain volume (its dB as a gain; past +6 dB the rest on the Drum Sampler's Volume) |
+| decay | the envelope in its trigger mode: hold 5 ms, then Decay at the pad's decay x 2.1 (`als.DRUM_DECAY_RATIO`: the Drum Sampler falls 84 dB over its Decay where the page falls 40, Calibration 4). Without a decay: held for the trimmed length (less 4 ms, then a 4 ms fade, its Decay 8.4 ms, as the page fades a set end) |
+| level | the pad's chain volume (its dB as a gain; past +6 dB the rest on the Drum Sampler's Volume). The Drum Sampler's Volume sits 22.33 dB down (`als.DRUM_SAMPLER_DB`): at 0 dB, Vel > Vol 100% and velocity 127 it plays a sample 22.33 dB louder than it is (`als.drum_sampler_db`, the law measured in Calibration 4, below) |
 | mute | muted wherever it plays: the pad's chain muted, its notes in the clips (unmute it in Live to hear it). Muted in only some snapshots: its notes are left out of those clips |
 | choke group | the pad's Choke group (1 to 3, as in the page) |
-| velocity | velocity = round(strength x 127), a flam's grace hit at 0.45 of its hit, as `drumexport` writes the drum lane; the Drum Sampler's velocity-to-volume at 100% |
-| the pattern | a MIDI clip per scene (Session) and per section (Arrangement): every hit of `rack_hits` at its exact time in beats (swing, humanize and flams as timing; a grace hit before the start comes round from the end), notes 0.9 of a 16th long (a grace hit 15 ms); looping over cycle x every x `rack_passes` beats, as the audio form's loop |
+| velocity | the velocity at which the Drum Sampler, its Vel > Vol at 100%, plays the hit's strength (a gain; a flam's grace hit at 0.45 of its hit): 127 + 20·log10(strength) / 0.40 (`als.drum_velocity`), so 0.6 is 116, 0.45 is 110 and 0.3 is 101. Calibration 4: the Drum Sampler is straight in dB, 0.40 dB a velocity step at Vel > Vol 100%; the export's pad played strengths 1, 0.6 and 0.3 within 0.1 dB |
+| the pattern | a MIDI clip per scene (Session) and per section (Arrangement): every hit of `rack_hits` at its exact time in beats (swing, humanize and flams as timing; a grace hit before the start comes round from the end), notes 0.9 of a 16th long (a grace hit 15 ms), each ending 5 ms before the next on its key (a swung note that ran into the next 16th's note on its key silenced it in Calibration 3); looping over cycle x every x `rack_passes` beats, as the audio form's loop |
 | EQ, Delay, Reverb, Harmonics | as on an audio track, after the Drum Rack |
 | the make-up gain (the delay's and the reverb's Dry/Wet turning the dry down) and a snapshot's own level | an audio track keeps these in its clips' gain, which a MIDI clip doesn't have. They go into a **Utility** right after the Drum Rack, before the effects: the same place in the signal as the clips' gain, and a plain linear gain (Live 12 keeps Utility's Gain so, up to +35 dB). When every clip has the same level, the Utility is set to it (and left out at 0 dB); when snapshots differ, each MIDI clip gets a clip envelope on the Utility's Gain holding its level. The Drum Rack's own chain volumes were not used for this: they top out at +6 dB and would have to be set on every pad |
 
@@ -262,32 +269,165 @@ them; all automation and modulation ids are renumbered set-wide and stay below N
 
 **What Live can't express (or we don't know yet):**
 
-- The decay's shape: the page's is exponential (-40 dB at the decay, cut at 1.5 x); the Drum Sampler's is its own.
-- Velocity: the page plays a hit's strength as a plain gain; how the Drum Sampler's velocity-to-volume at 100% maps
-  velocity to level is not measured.
+- The decay: both are exponential, and Live's Decay is written at 2.1 x the page's so they fall alike (Calibration
+  4). Live's fall starts 0.4 to 1.5 ms after the 5 ms hold; the page cuts a hit at 1.5 x its decay (-60 dB), Live
+  goes quiet at its Decay (-84 dB).
+- Velocity: the page plays a hit's strength as a plain gain; the Drum Sampler at Vel > Vol 100% is straight in dB,
+  0.40 dB a velocity step (Calibration 4), so a velocity can play any strength down to -50 dB, within 0.2 dB (half a
+  step).
 - Start and Length are taken to be shares of the whole sample (not of what is left after Start).
 - Choke: in the page a flam's grace hit doesn't choke; in Live every note of the group does. The page's choke fades
   over 4 ms; Live's at its own speed.
 - A pad's retriggers: the page lets a hit ring under the next one of the same pad; whether the Drum Sampler does is
   not known.
-- Humanize is in the notes' timing and velocity, fixed: Live's own groove and velocity randomness are not used.
+- Humanize, baked: in the notes' timing and velocity, fixed. In the groove form its timing is the groove's Random,
+  which is Live's own randomness (below), and its velocity stays in the notes.
 - The 4 ms fade at a set end comes after the end in Live, within it in the page.
 - More than 92 pads and takes in one rack (past note 127): the rest are left out.
 
-**Not checked in Live yet:** that the set opens with the Drum Rack and the MIDI clips; the pad names, notes, trims and
-choke groups as shown; the Utility's clip envelopes; and the sound against the rendered loop. If Live refuses the set,
-the page's **racks as audio** writes the rack as before.
+**Checked in Live (Calibrations 3 and 4, below):** the set opens with its Drum Racks, MIDI clips and grooves; the
+baked timing is exact; the grooves put the 16ths where the mixer does up to their swing limit; the levels and
+velocities as written play the page's (the rack 0.32 dB under its audio form, every 16th within 0.8 dB). **Not
+checked yet:** the Utility's clip envelopes. If Live refuses a set, the
+page's **racks as audio** writes the rack as before.
+
+### The groove form
+
+`export(..., racks="groove")`. The same Drum Rack, pads, Utility and effects as the baked form; only the timing moves.
+
+| In the mixer | In Live |
+| --- | --- |
+| the hits | notes on the grid (`stems.rack_notes(..., straight=True)`: `rack_hits` without swing and humanize's timing). A flam's grace hit stays a note 20 ms before its hit: it is part of the pattern, not of the feel |
+| velocity, including humanize's ±15% | on the notes, as in the baked form; the groove's Velocity is 0 |
+| swing | a groove in the set's Groove Pool (`stems.rack_groove`, `als.groove`): base 1/16, one bar of reference notes with every other 16th swing x a 16th late (exactly where `rack_hits` puts it), Timing 100%, Quantize 0. Named after the page's amount: "DigitalCrate swing 25%" |
+| humanize's timing | the same groove's Random (`als.groove_random`), with " humanize 50%" in its name. Live's Random at 100% moves a note up to 0.41 of a 16th either way (Calibrations 3 and 4), the mixer's humanize up to 12 ms whatever the tempo, so Random = 100 x 12 ms x humanize / (0.41 x a 16th in ms): 23.4% x humanize at 120 BPM, 17.6% at 90 |
+| swing past 50% of a 16th | no groove for that rack: its timing goes in the notes, as the baked form, and the result's `racks["baked"]` names it and `racks["note"]` says why. A 16ths groove can't carry it: Live reads a 16th pushed past half a 16th as the next one (Calibration 3: swing 60% played straight; Calibration 4: 46 and 50% exact) |
+| two racks (or two snapshots) with different swing or humanize | a groove each; the same settings share one |
+| no swing and no humanize | no groove (the clip's groove stays None) |
+
+Every MIDI clip of the rack points at its groove (`GrooveSettings/GrooveId`), and the set's global groove amount is put
+at 100% (Live's empty set has it at 0, under which no groove plays; every lesson set has 100). In Live you can then:
+change the swing with the groove's **Timing** (100%: as in the mixer, 0%: straight, in between: taken to scale the
+offsets linearly, as Calibration 3 measured), swap the groove for another of Live's from the browser, change the humanize with
+**Random**, or commit the groove to the notes.
+
+**Where the structure comes from (read at run time):** the Groove element from the Groove Pool of Live's own empty set
+(`DefaultLiveSet.als`, which holds one, "Swing 16ths 66", with an empty source as a groove file has), else from the
+smallest lesson set whose pool holds one (Creating Manual Mappings, Quick Start Song). Its reference clip's notes,
+name, loop and amounts are replaced; Live's own groove stays in the pool. Groove Ids follow the pool's own; a groove
+holds no automation targets, so pointee ids are untouched. The grid value 3 (1/16) is the one Live's "Swing 16ths"
+grooves have (their 8ths 1, 32nds 5), and their reference bars confirm the reading: "Swing 16ths 54" has its offbeat
+16ths at 0.27 beats, 54% of an 8th.
+
+**Still open:**
+
+- Live's Random can never match the mixer's seeded nudges note for note; only the spread is matched (at any tempo:
+  Random is a share of the grid, measured at 120 and 90 BPM).
+- A grace hit: taken to move with the 16th it is nearest, so it keeps its 20 ms.
+- Swing between 50% and 60%: not measured; a groove is used up to 50%, the largest that played exactly.
 
 **The check (`python -m digitalcrate.livecal --rack`):** writes `Mashups/_Calibration3/Calibration 3.als` in the
-Ableton samples folder: one small rack (4 pads: a trimmed and tuned snare with a flam, a hat with a decay and a take,
-softer hits, a choke group, swing, a delay) twice at 120 BPM, first as the export writes it (track "Rack as MIDI": the
-Drum Rack, a Utility at the make-up, the Delay) and, after a gap, rendered as audio (track "Rack as audio": the same
-Delay, the make-up in the clip's gain), each 8 times round, both starting on a multiple of the pattern's length.
-`manifest rack.json` beside it lists both stretches, every note and the pads' settings. To check: open the set in Live
-(does it open; does the Drum Rack show the four pads and the take with their names, the MIDI clip its notes), then
-export the loop brace from the Main output as WAV (44.1 kHz, 32 bit, no normalizing, no dither) and run
-`python -m digitalcrate.livecal --rack-analyze <bounce.wav>`: it compares the two stretches from their second time
-round (overall level, the level of each 16th, the time offset, how alike they are).
+Ableton samples folder, one bounce of about 4 minutes (472 beats at 120 BPM) answering the baked form's questions and
+the groove form's. Six tracks: Click baked, Click groove, Click audio (a Drum Rack, or audio, playing one short click:
+a 9-sample half-sine, whose peak can be timed to a few microseconds), and Rack baked, Rack groove, Rack audio (the
+small rack: 4 pads, a trimmed and tuned snare with a flam, a hat with a decay and a take, softer hits, a choke group,
+swing 25%, a Delay; the make-up in a Utility or the clip's gain). Every test in its own stretch, starting on a bar
+with its pattern's first step, a locator at each:
+
+| Tests | What they answer |
+| --- | --- |
+| the click on every 16th of a bar, 2 bars, at swing 0, 30 and 60%, each as baked MIDI, groove MIDI at Timing 100%, and rendered audio (the reference) | the baked form's timing; whether the groove puts each 16th where the mixer does; the swing past 50% |
+| the same at swing 30 and 60% with the groove at Timing 50% | the Timing law |
+| the click on every 8th over 8 bars (64 hits): the groove's Random at 10, 20, 40%; the mixer's humanize at 25, 50, 100% (what those are taken to match) as audio | Random against the spread it gives, and the mapping from humanize |
+| the rack 8 times round as baked MIDI, groove MIDI and audio | velocity curve, decay shape, start and length, takes, choke, flams under a groove: levels and likeness against the audio |
+
+`manifest rack.json` beside it lists every test (track, stretch, groove, settings) and every hit: where the mixer puts
+it, its grid step, its 16th. To check: open the set in Live (does it open; does the Groove Pool show the DigitalCrate
+grooves; do the Drum Racks show their pads, the clips their notes on the grid or swung), then export the loop brace
+from the Main output as WAV (44.1 kHz, 32 bit, no normalizing, no dither) and run
+`python -m digitalcrate.livecal --rack-analyze <bounce.wav>`. It reports, per click test, each hit's offset from
+where the mixer puts it (mean and spread, ms; for swing the swung and straight 16ths apart); the Timing law (the
+lateness at 50% as a share of at 100%, and at 100% as a share of the mixer's); Random against spread (sd in ms per %
+of Random and per unit of humanize, the Random that matches humanize 1.0, and Live's 100% as a uniform spread beside
+the guess); and for the rack, its baked and groove stretches against its audio from the second time round (overall
+level, the level of each 16th, the time offset, how alike they are, how much of it clipped). A hit with no click
+near it is counted as missing (`missing`, `missing_16ths`) rather than given a neighbor's click.
+
+### Calibration 3, measured
+
+One bounce of Calibration 3 (Live 12, 2026-11-30, 120 BPM). Read with `python -m digitalcrate.livecal --rack-analyze`;
+the rack's levels with a fit of each hit against the page's own voices (in the stretches' unclipped samples).
+
+| What | Measured | What the exporter does with it |
+| --- | --- | --- |
+| Baked timing (swing 0, 30, 60%) | every click that played, exactly where the mixer puts it (swung 16ths 37.585 and 75.068 ms late against 37.5 and 75.0; the 0.07 ms is the clipped click's peak) | kept |
+| Baked swing 30 and 60%, the straight 16ths | 14 of 16 missing: a swung note 0.9 of a 16th long ran into the next 16th's note on the same key, and that note never sounded (only each loop's first did). The analyzer had matched those hits to the swung click before them, hence the odd "-76 ms" means | every note now ends 5 ms before the next on its key (`stems.rack_notes`); the analyzer counts such hits as missing |
+| Groove at swing 30%, Timing 100% | the swung 16ths 37.585 ms late, the mixer's 37.5; the straight ones on the grid | kept |
+| Timing law (swing 30%, Timing 50%) | 0.5001 of the lateness at 100%: linear | as assumed |
+| Groove at swing 60%, Timing 100% and 50% | the swung 16ths on the grid: Live reads a note past half a 16th as the next 16th's | a rack swung past 46% (`als.GROOVE_SWING_MAX`, the most Live's own 16ths grooves have) is baked in the groove form, named in the result; raised to 50% after Calibration 4 |
+| Groove Random 10, 20, 40% | sd 2.96, 5.93, 11.86 ms: 0.2964 ms per %, linear, uniform-looking. 100% is ±51.3 ms | Random = 23.4% x humanize (was 40%); Calibration 4 showed it scales with the tempo (`als.GROOVE_RANDOM_SHARE`) |
+| The mixer's humanize 25, 50, 100% (audio) | sd 1.69, 3.38, 6.77 ms (uniform ±12 ms x amount gives 6.93 at 1) | (Random 22.8% x humanize matches these seeded hits exactly) |
+| Audio clips, the clip's very first click | 0.016 instead of 0.9: Live's automatic fade-in at a clip's start (as in Calibration 1). The analyzer had matched that hit to the next click, hence the 125 to 200 ms maxima | analyzer counts it as missing; edge fades off in the export after Calibration 4 |
+| The rack, MIDI against audio (baked and groove alike) | 11.95 dB louder overall, +7.4 to +22.3 dB a 16th, likeness 0.69, 31% of the MIDI stretch clipped at full scale. Where nothing clipped: +22.3 dB | see the next three rows |
+| The Drum Sampler at Volume 0 dB, Vel > Vol 100%, velocity 127 | +22.30 dB against the page's kick (the kick alone, before any echo, 0.9997 alike); the click pads clipped flat (at least +11 dB). Fitted with the echoes: clap +21.5, snare +20.4, hat +16 to +17.5 dB | its Volume set 22.3 dB down (`als.DRUM_SAMPLER_DB`). The chain volumes (0, -2, -4, -6 dB) and the Utility's make-up were right: the per-pad differences follow the envelopes, not the levels |
+| Vel > Vol 100% at velocity 76 (the kick at 0.6) and 57 (a grace hit at 0.45) | 19.3 to 22.0 dB under velocity 127 (the page: 4.4 dB); about 29 dB (a poor fit) | velocities written as 127 + 20·log10(strength) / 0.40 (`als.drum_velocity`); the law confirmed in Calibration 4 |
+| The hat's 60 ms decay | 3 to 5 dB under the page in its first 50 ms | Calibration 4: Live's Decay falls 2.1 times as fast; now written at 2.1 x |
+
+### Calibration 4
+
+`python -m digitalcrate.livecal --cal4` writes `Mashups/_Calibration4/Calibration 4.als`: 101 seconds at 90 BPM (a
+second tempo, for Random), what Calibration 3 left open and nothing else. Its tone is at -40 dBFS, so nothing clips
+even 22 dB up, and the rack's tracks are at -6 dB.
+
+| Tests | What they answer |
+| --- | --- |
+| a 1 kHz tone on Drum Sampler pads: Vel > Vol 100% at nine velocities, 50% at five, 35% at three, 0% at two; Volume -12 dB at 0 and 100%; a float copy; a 300 Hz tone 10 dB louder; a pad at -6 dB on its chain; and a pad as the export sets it at strengths 1, 0.6, 0.3. Beside it an audio clip of the tone | the Drum Sampler's gain at Volume 0 (`DRUM_SAMPLER_DB`) with and without velocity, the Volume law, the velocity curve's shape at three settings (and so at the factory kits' 35%), that the gain doesn't depend on the file or its level, the chain law; and whether the export's pad now plays the page's level (`as_exported`: 0 dB at each) |
+| a 1.2 s tone through the envelopes the export writes: a 60 and a 250 ms decay after 5 ms, and a 100 ms end | the decay's shape against the page's, frame by frame |
+| the click every 16th at swing 60% baked; grooves at 46 and 50%; Random 40% over 64 hits | the notes no longer silence each other; the groove's swing limit; Random at 90 BPM against 120 (ms, or a share of the grid) |
+| an audio clip starting on a click, as the export writes it and with Live's edge fades off | whether `IsDefaultFadeIn` false keeps a clip's first transient |
+| Calibration 3's rack as baked MIDI and as audio, 4 times round | the whole MIDI form against the audio form at the new mapping (within 1 dB is the aim) |
+
+To check: open the set, export the loop brace from the Main output as WAV (44.1 kHz, 32 bit float, no normalizing, no
+dither) and run `python -m digitalcrate.livecal --cal4-analyze <bounce.wav>`.
+
+### Calibration 4, measured
+
+One bounce of Calibration 4 (Live 12, 2026-11-30, 90 BPM). Read with `python -m digitalcrate.livecal --cal4-analyze`.
+It contradicts nothing in Calibration 3; it settles that calibration's open questions.
+
+| What | Measured | What the exporter does with it |
+| --- | --- | --- |
+| The Drum Sampler's gain at Volume 0 dB, Vel > Vol 100%, velocity 127 | +22.33 dB (the tone; Calibration 3's kick: +22.30) | `als.DRUM_SAMPLER_DB` 22.33, now the value of the law below |
+| Velocity at Vel > Vol 100% (against 127) | 112: -6.0, 96: -12.4, 80: -18.8, 64: -25.2, 48: -31.6, 32: -38.0, 16: -44.4, 1: -50.4 dB: 0.40 dB a step, straight | `als.drum_velocity`: 127 + 20·log10(strength) / (0.40 x Vel > Vol) |
+| Velocity at Vel > Vol 50% and 35% | 0.20 and 0.14 dB a step (50%: 64 is -12.6, 1 is -25.2; 35%: 64 is -8.82, 1 is -17.64); at 127: +10.93 and +7.51 dB | the slope in proportion to Vel > Vol |
+| Vel > Vol 0% | velocity changes nothing (127 and 32 alike); -0.47 dB | the law's floor |
+| The law, all 22 notes (Vel > Vol 100, 50, 35, 0%; Volume 0 and -12 dB) | gain = -0.47 + Vel > Vol x 0.40 x (velocity - 70) dB, every note within 0.01 dB. At velocity 70 Vel > Vol changes nothing; the +22.33 at 127 is the velocity scaling itself | `als.drum_sampler_db(vel_to_vol, velocity)`; a pad's Volume is set below its level by it at velocity 127, whatever its Vel > Vol |
+| Volume -12 dB (Vel > Vol 0 and 100%) | exactly -12.00 dB in both | Volume adds in dB |
+| A float file; a 300 Hz tone 10 dB louder; the chain at -6 dB | 0.00, 0.00, -6.00 dB against the plain pad | the gain depends on neither the file nor its level; the chain adds in dB |
+| The export's pad at strengths 1, 0.6, 0.3 (velocities 127, 116, 101) | +0.03, +0.07, +0.09 dB against the page | kept |
+| Calibration 3's rack, MIDI against audio | -0.32 dB overall, every 16th within 0.8 dB (-0.76 to +0.37), likeness 0.91, nothing clipped (Calibration 3: +11.95 dB, 0.69) | kept |
+| Decay 60 ms (after a 5 ms hold) | Live falls 1.40 dB a ms, the page 0.667: to -20 dB in 20 against 35 ms, to -40 in 35 against 65; 2.10 x as fast (fitted frame by frame, 0.11 dB rms), its fall starting 0.4 ms after the hold | Live's Decay written at the page's decay x 2.1 (`als.DRUM_DECAY_RATIO`) |
+| Decay 250 ms | 0.335 dB a ms against 0.160: to -20 dB in 65 against 130 ms, to -40 in 125 against 255; 2.095 x (0.06 dB rms), starting 1.5 ms after the hold | the same: both are straight in dB, Live's falling 84 dB over its Decay, the page's 40 |
+| A 100 ms end (held, then a 4 ms fade) | 2.2 dB rms against the page, mostly the onset; both at -20 and -40 dB by 100 ms | kept, its 4 ms Decay also x 2.1 |
+| Baked swing 60% | every swung 16th 100.0 ms late against the mixer's 100.0; none missing (the notes no longer cut each other) | kept |
+| Groove at swing 46% and 50% | 76.689 ms against 76.667, and 83.333 against 83.333: exact | `als.GROOVE_SWING_MAX` 0.5 (was 0.46): a groove up to 50%, the largest measured to work (60% failed in Calibration 3) |
+| Groove Random 40% at 90 BPM | sd 15.75 ms, 0.394 ms per % (120 BPM: 0.296); 100% is ±68.2 ms. The ratio 1.33 is 120 / 90: Random is a share of the grid, ±0.41 of a 16th (0.411 at 120 BPM, 0.409 at 90) | `als.GROOVE_RANDOM_SHARE` 0.41; `als.groove_random(humanize, bpm)` sets the mixer's 12 ms spread at the set's tempo |
+| An audio clip starting on a click: as written (Fade off) and with Live's edge fades off | the first click at -34.83 dB (0.016 against 0.9); with `IsDefaultFadeIn` and `IsDefaultFadeOut` false, 0.00 dB | every audio clip of the export has Fade and both edge fades off (below) |
+
+**Audio clips' fades.** The mixer plays every part as a loop with no fades of its own, so the export turns Live's
+off on every audio clip (stems, one-shots, pads, racks as audio, effects rendered): the clip's Fade and its default
+fade-in and fade-out. Nothing can click for it: a stem part is rendered with 2 ms in and out (`stems.render`), and
+the one-shot, pad and rack loops wrap their tails round to the start, so the end runs into the start as it does in
+the mixer.
+
+**The drum lane's ⇩ MIDI + rack** (`drumexport`, `ableton.drum_rack`), checked against the same law: it wrote each
+Drum Sampler at Volume 0 with the factory kit's Vel > Vol (35%) and velocity round(strength x 127), so a full hit
+played 7.5 dB over the sample, a 0.55 step +4.7 dB over its gain, 0.3 +5.5, a full hit's flam (0.45) +4.7, a 0.05
+hit +16.6; the pads also missed their level in the lane (its fader and normalizing), and the factory kit's Saturator
+(driven 1.1 dB, its color EQ and soft clip) played on after the rack. Now: Vel > Vol 100%, each Volume at the pad's
+level in the lane less 22.33 dB, the velocities from `als.drum_velocity` (every strength within 0.2 dB), and the
+kit's Saturator and return Delay switched off. Racks of chops and kits keep the factory 35% (gentler to play by hand),
+their Volume at -7.51 dB so velocity 127 plays the sample at its own level.
 
 ## What carries over
 
@@ -318,8 +458,8 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | A snapshot's own effect settings | carried over when rendered | "effects rendered": each scene's clip has its snapshot's settings. As devices: the first snapshot's only |
 | Master, Glue | carried over (devices on Main; a group track with a Compressor), a fair approximation | an EQ Eight and two Compressors on the Main track; a group track round Drums and Tops with a Compressor (step 4) |
 | Blends and transitions between snapshots | possible, not built | Arrangement automation (step 4); Session scenes switch at once, on the launch quantization |
-| Drum rack tracks | carried over (a Drum Rack with MIDI clips; or baked) | by default a MIDI track with a Drum Rack, a pad per pad and per take, a MIDI clip of the pattern per scene or section, the make-up in a Utility ([above](#drum-racks-as-a-drum-rack-with-midi)); not yet opened in Live. **racks as audio**, or with effects rendered: the pattern rendered as one loop (`stems.rack_loop`) on an audio track. Either way the track's effects as on any other |
-| Drum rack pads: steps, velocity, swing, humanize, flams, takes | carried over (MIDI notes) | every hit at its time and velocity; takes on their own pads' notes |
-| Drum rack pads: start, end, tune, decay, level, mute, choke group | carried over (Drum Sampler and pad settings), close | the decay's shape and the velocity curve are Live's own (above) |
+| Drum rack tracks | carried over (a Drum Rack with MIDI clips; or baked) | by default a MIDI track with a Drum Rack, a pad per pad and per take, a MIDI clip of the pattern per scene or section, the make-up in a Utility ([above](#drum-racks-as-a-drum-rack-with-midi)); not yet opened in Live. **racks as Drum Racks, groove editable**: the same with the notes on the grid and a groove ([above](#the-groove-form)). **racks as audio**, or with effects rendered: the pattern rendered as one loop (`stems.rack_loop`) on an audio track. Either way the track's effects as on any other |
+| Drum rack pads: steps, velocity, swing, humanize, flams, takes | carried over (MIDI notes; or a groove) | every hit at its time and velocity; takes on their own pads' notes. Groove editable: swing and humanize's timing as a groove's Timing and Random (the Random scale measured in Calibrations 3 and 4, at the set's tempo); a swing past 50% stays in the notes |
+| Drum rack pads: start, end, tune, decay, level, mute, choke group | carried over (Drum Sampler and pad settings), close | level, velocity and decay set to the laws measured in Calibration 4 (above) |
 | Pan | nothing to carry | the mixer has no pan |
 | Lock, ratings, recommendations, slot history | not carried | DigitalCrate's own; Live has no counterpart |

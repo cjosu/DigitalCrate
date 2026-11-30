@@ -10,8 +10,10 @@ bounce by test and reports the gains, times and frequency responses.
     plan() -> the tests            write(dest=None) -> the .als (signal, impulse response and manifest.json beside it)
     analyze(wav, manifest) -> {test name: what was measured}
     python -m digitalcrate.livecal [folder]              python -m digitalcrate.livecal --analyze bounce.wav [manifest.json]
-    python -m digitalcrate.livecal --rack [folder]       the drum rack check (write_rack): a Drum Rack with MIDI beside
-    python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]     the same rack rendered as audio
+    python -m digitalcrate.livecal --rack [folder]       the drum rack check (write_rack): a click and a small rack as
+    python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]     baked MIDI, groove MIDI and audio
+    python -m digitalcrate.livecal --cal4 [folder]       Calibration 4 (write_cal4): the Drum Sampler's level and
+    python -m digitalcrate.livecal --cal4-analyze bounce.wav [manifest 4.json]        velocity laws, what else Cal 3 left
 """
 import json
 import sys
@@ -821,19 +823,52 @@ def analyze2(wav, man):
 
 
 # ---------------------------------------------------------------- the drum rack check: MIDI against rendered audio
-# The export writes a drum rack as a Drum Rack with MIDI clips (stems.export racks="midi"); nothing here can open it in
-# Live. This set holds one small rack twice, phase-aligned: first as the export writes it (a MIDI track with the Drum
-# Rack, a Utility for the make-up and a Delay), then, after a gap, as the rendered loop the audio form writes (the same
-# Delay, the make-up in the clip's gain). Bounced from Live, the two stretches should sound alike; analyze_rack says
-# how far apart they are.
+# The export writes a drum rack as a Drum Rack with MIDI clips (stems.export racks="midi": the timing in the notes) or
+# with the notes on the grid and the swing and humanize in a groove (racks="groove"); nothing here can open either in
+# Live. This set answers both in one bounce, every test in its own stretch of the Arrangement, phase-aligned:
+#   timing: a single click-like pad playing every 16th of a bar at swing 0, a middle and a high swing, each as the
+#     baked MIDI, the groove MIDI at Timing 100%, and rendered audio (the reference); the groove at Timing 50% too;
+#   humanize: every 8th over 8 bars (64 hits) with the groove's Random at three settings, and the mixer's own humanize
+#     at the amounts those settings are taken to match (als.groove_random), rendered as audio;
+#   the rack: one small rack (4 pads: a trim, tune, decay, take, choke group, softer hits, a flam, swing, a Delay) as
+#     baked MIDI, as groove MIDI, and rendered as audio (the make-up in the clip's gain).
+# analyze_rack reads a bounce: each click's time against where the mixer puts it, the Timing law, Random against
+# spread, and the rack's levels and likeness.
 
-RACK_LEAD = 4      # beats before the MIDI stretch
-RACK_REPS = 8      # times round the pattern in each stretch
-RACK_GAP = 8       # beats between them (for the echoes to die away)
+RACK_LEAD = 4      # beats before the first test
+RACK_REPS = 8      # times round the rack's pattern in each of its stretches
+RACK_GAP = 8       # beats after each rack stretch (for the echoes to die away)
+CLICK_GAP = 4      # beats after each click stretch
+SWINGS = (0.0, 0.3, 0.6)          # the timing tests: none, a middle and the page's highest swing
+TIMING_HALF = (0.3, 0.6)          # the swings also played at the groove's Timing 50%
+HUMANS = (0.25, 0.5, 1.0)         # the humanize tests: the mixer's amounts (and Random at als.groove_random of each)
+TIMING_BARS = 2                   # a timing test: 32 sixteenths
+RANDOM_BARS = 8                   # a humanize test: 64 eighths, every one seeded apart
+
+
+def click_signal(sr=None):
+    """A click the time of whose peak can be read to a few microseconds: a 9-sample half-sine, then 20 ms of silence
+    (no fade: it starts from nothing). -> stereo float32 (2, n)"""
+    sr = int(sr or C.SR)
+    y = np.zeros(int(0.02 * sr), np.float32)
+    y[2:11] = 0.9 * np.sin(np.pi * np.arange(1, 10) / 10)
+    return np.stack([y, y])
+
+
+def click_peak(y):
+    """The time of a click's peak in samples, refined between samples (a parabola through the top three)."""
+    y = np.abs(np.asarray(y, np.float64))
+    i = int(np.argmax(y))
+    if 0 < i < len(y) - 1:
+        a, b, c = y[i - 1], y[i], y[i + 1]
+        d = a - 2 * b + c
+        return i + (0.5 * (a - c) / d if d else 0.0)
+    return float(i)
 
 
 def rack_signals(sr=None, seed=7):
-    """Four synthetic drum hits and a second take of the hat (its hit 10 ms in). -> {file name: stereo float32 (2, n)}"""
+    """Four synthetic drum hits, a second take of the hat (its hit 10 ms in) and the click.
+    -> {file name: stereo float32 (2, n)}"""
     sr = int(sr or C.SR)
     rng = np.random.default_rng(seed)
     t = lambda s: np.arange(int(s * sr)) / sr
@@ -847,6 +882,7 @@ def rack_signals(sr=None, seed=7):
         y = y.astype(np.float32)
         y[:int(0.002 * sr)] *= np.linspace(0, 1, int(0.002 * sr), dtype=np.float32)
         out[f"{name}.wav"] = np.stack([y, y])
+    out["click.wav"] = click_signal(sr)
     return out
 
 
@@ -860,15 +896,63 @@ def rack_plan():
         dict(sample="clap.wav", kind="clap", steps=[3, 11], choke=1, db=-6)])
 
 
+def click_rack(swing=0.0, human=0.0, bars=1, every=1):
+    """The click on a pad of its own: every 16th (every=2: every 8th) of a pattern `bars` long, at full strength."""
+    return dict(stem="rack", n=bars, every=1, swing=swing, human=human, seed=11, db=0,
+                pads=[dict(sample="click.wav", kind="click", steps=list(range(0, 16 * bars, every)), db=0)])
+
+
+def rack_tests():
+    """The tests, in order: {name, kind (timing, random or rack), form (baked, groove or audio), rack (its pattern),
+    groove (None, or als.groove's {name, swing, timing, random}), bars (how long it plays, in bars)}."""
+    from . import als, stems
+    out = []
+    for s in SWINGS:
+        r = click_rack(s)
+        g = stems.rack_groove(r, BPM)
+        out += [dict(name=f"swing {round(s * 100)} baked", kind="timing", form="baked", rack=r, groove=None, bars=TIMING_BARS),
+                dict(name=f"swing {round(s * 100)} groove", kind="timing", form="groove", rack=r, groove=g, bars=TIMING_BARS),
+                dict(name=f"swing {round(s * 100)} audio", kind="timing", form="audio", rack=r, groove=None, bars=TIMING_BARS)]
+        if s in TIMING_HALF:
+            out.append(dict(name=f"swing {round(s * 100)} groove timing 50", kind="timing", form="groove", rack=r,
+                            groove=dict(g, name=g["name"] + " timing 50%", timing=50.0), bars=TIMING_BARS))
+    for h in HUMANS:
+        rnd = als.groove_random(h, BPM)
+        out.append(dict(name=f"random {rnd:g}", kind="random", form="groove", rack=click_rack(0, 0, RANDOM_BARS, 2), human=h,
+                        groove=dict(name=f"DigitalCrate random {rnd:g}%", swing=0.0, timing=100.0, random=rnd), bars=RANDOM_BARS))
+    for h in HUMANS:
+        out.append(dict(name=f"humanize {round(h * 100)} audio", kind="random", form="audio", rack=click_rack(0, h, RANDOM_BARS, 2),
+                        human=h, groove=None, bars=RANDOM_BARS))
+    rk = rack_plan()
+    for form in ("baked", "groove", "audio"):
+        out.append(dict(name=f"rack {form}", kind="rack", form=form, rack=rk, groove=stems.rack_groove(rk, BPM) if form == "groove" else None,
+                        bars=None))
+    return out
+
+
 def default_dest3():
     return C.ABLETON_SAMPLES / "Mashups" / "_Calibration3"
 
 
+def _hits(rack, start, beats, bpm, sr):
+    """Where the mixer puts each hit of a rack over [start, start + beats) (stems.rack_hits), and the grid step each
+    one is on: -> [(seconds from the set's start, grid seconds, 16th within the bar, grace)]"""
+    from . import stems
+    step = 60.0 / bpm / 4
+    out = []
+    for k in range(int(round(beats * 4))):
+        for j, dt, v, w, grace in stems.rack_hits(rack, k, step):
+            t0 = start * 60 / bpm + k * step
+            out.append((t0 + dt, t0, k % 16, bool(grace)))
+    return sorted(out)
+
+
 def write_rack(dest=None):
-    """Write the drum rack check: "Calibration 3.als" with the rack as a Drum Rack with MIDI (track 1), then the same
-    rack rendered as audio (track 2), each RACK_REPS times round, both starting on a multiple of the pattern's length;
-    the samples under Samples/ (the Drum Rack plays copies under Parts/, as the export does), "manifest rack.json"
-    with where each stretch is and every note. -> the set's path"""
+    """Write the drum rack check, "Calibration 3.als" (rack_tests): six tracks, Click baked, Click groove, Click
+    audio, Rack baked, Rack groove, Rack audio, each test in its own stretch starting on a bar with its pattern's
+    first step (the clip's loop starts there), a locator at each; the grooves in the set's Groove Pool; the samples under Samples/ (the Drum Racks play
+    copies under Parts/, as the export does) and "manifest rack.json" with every test's stretch, settings, groove and
+    where the mixer puts each hit. -> the set's path"""
     import soundfile as sf
     from . import als, stems
     dest = Path(dest) if dest else default_dest3()
@@ -876,58 +960,468 @@ def write_rack(dest=None):
     samples.mkdir(parents=True, exist_ok=True); parts.mkdir(parents=True, exist_ok=True)
     for name, y in rack_signals().items():
         sf.write(str(samples / name), y.T, C.SR, subtype="FLOAT")
-    rack = rack_plan()
-    reg = dict(pads=[], keys={}, names=set(), seen={})
-    note_of = stems._rack_pads_midi(rack, reg, parts, root=samples)
-    notes, L = stems.rack_notes(rack, BPM, lambda j, w: note_of.get((j, w)))
-    loop = parts / "Rack loop.wav"
-    stems.rack_loop(rack, BPM, loop, root=samples)
-    makeup = 1 + rack["dly"]
-    span = L * RACK_REPS
-    lead = int(np.ceil(RACK_LEAD / L)) * L
-    m0 = lead
-    a0 = m0 + span + int(np.ceil(RACK_GAP / L)) * L
-    total = a0 + span + int(np.ceil(RACK_GAP / L)) * L
-    delay = dict(note=rack["dt"], feedback=rack["fb"], amount=rack["dly"])
-    pads = [{k: v for k, v in q.items() if k != "variant"} for q in reg["pads"]]
-    tracks = [dict(label="Rack as MIDI", category="Percussion", volume=1.0, mute=False, drums=True, delay=delay,
-                   rack=dict(pads=pads, gain=makeup),
-                   clips=[dict(notes=[n[:4] for n in notes], beats=L, start=m0, end=m0 + span, label="rack as MIDI")]),
-              dict(label="Rack as audio", category="Percussion", volume=1.0, mute=False, drums=True, delay=delay,
-                   clips=[dict(file=loop, start=a0, end=a0 + span, beats=L, gain=makeup, label="rack as audio", fade=False)])]
-    f = als.write_mashup(dest, "Calibration 3", tracks, BPM, total, [(m0, "MIDI"), (a0, "audio")], scenes=None, arrangement=True)
-    man = dict(version=3, bpm=BPM, sr=C.SR, beats=L, reps=RACK_REPS, total_beats=total, midi=[m0, m0 + span], audio=[a0, a0 + span],
-               makeup=makeup, rack=rack, notes=[list(n[:4]) for n in notes],
-               pads=[dict({k: v for k, v in q.items() if k != "file"}, file=str(Path(q["file"]).relative_to(dest))) for q in pads],
-               note="the first time round differs a little: the rendered loop has the last hits' tails (and echoes) wrapped "
-                    "into its start; compare from the second time round")
+    regs = {}
+
+    def pads_for(rack, key):
+        reg = regs.setdefault(key, dict(pads=[], keys={}, names=set(), seen={}))
+        return stems._rack_pads_midi(rack, reg, parts, root=samples)
+
+    tracks = {k: dict(label=k, category="Percussion", volume=1.0, mute=False, drums=True, clips=[])
+              for k in ("Click baked", "Click groove", "Click audio", "Rack baked", "Rack groove", "Rack audio")}
+    rk = rack_plan()
+    delay = dict(note=rk["dt"], feedback=rk["fb"], amount=rk["dly"])
+    makeup = 1 + rk["dly"]
+    for k in ("Rack baked", "Rack groove", "Rack audio"):
+        tracks[k]["delay"] = delay
+    tests, at, locators = [], float(RACK_LEAD), []
+    for t in rack_tests():
+        rack = t["rack"]
+        L = 4.0 * max(1, int(rack.get("n") or 1)) * stems.rack_passes(rack)
+        span = L * RACK_REPS if t["kind"] == "rack" else 4.0 * t["bars"]
+        start = float(np.ceil(at / 4) * 4)   # (on a bar: the clip's loop, and its pattern, start with it)
+        at = start + span + (RACK_GAP if t["kind"] == "rack" else CLICK_GAP)
+        who = ("Rack " if t["kind"] == "rack" else "Click ") + t["form"]
+        clip = dict(start=start, end=start + span, beats=L, label=t["name"])
+        if t["form"] == "audio":
+            f = parts / f"{'Rack' if t['kind'] == 'rack' else 'Click'} {t['name']}.wav"
+            stems.rack_loop(rack, BPM, f, root=samples)
+            clip.update(file=f, gain=makeup if t["kind"] == "rack" else 1.0, fade=False)
+        else:
+            note_of = pads_for(rack, t["kind"] == "rack")
+            notes, _ = stems.rack_notes(rack, BPM, lambda j, w: note_of.get((j, w)), straight=t["form"] == "groove")
+            clip.update(notes=[n[:4] for n in notes], groove=t["groove"])
+        tracks[who]["clips"].append(clip)
+        locators.append((start, t["name"]))
+        hits = _hits(rack, start, span, BPM, C.SR)
+        tests.append(dict({k: v for k, v in t.items() if k != "rack"}, track=who, start=start, end=start + span, beats=L,
+                          rack=rack, hits=[list(h) for h in hits]))
+    for k, key in (("Click baked", False), ("Click groove", False), ("Rack baked", True), ("Rack groove", True)):
+        pads = [{k_: v for k_, v in q.items() if k_ != "variant"} for q in regs[key]["pads"]]
+        tracks[k]["rack"] = dict(pads=pads, gain=makeup if key else None)
+    total = float(np.ceil(at / 4) * 4)
+    f = als.write_mashup(dest, "Calibration 3", list(tracks.values()), BPM, total, locators, scenes=None, arrangement=True)
+    click = rack_signals()["click.wav"][0]
+    man = dict(version=4, bpm=BPM, sr=C.SR, total_beats=total, seconds=round(total * 60 / BPM, 1), makeup=makeup,
+               click_peak=click_peak(click) / C.SR, random_ms_guess=round(als.groove_random_ms(BPM), 1), tests=tests,
+               pads={("rack" if key else "click"): [dict({k_: v for k_, v in q.items() if k_ not in ("file", "variant")},
+                                                        file=str(Path(q["file"]).relative_to(dest))) for q in reg["pads"]]
+                     for key, reg in regs.items()},
+               note="hits: [where the mixer puts it (s), its grid step (s), its 16th in the bar, grace]; the rack's "
+                    "first time round differs a little (the rendered loop has the last hits' tails and echoes wrapped "
+                    "into its start): its stretches are compared from the second time round")
     (dest / "manifest rack.json").write_text(json.dumps(man, indent=1))
     return f
 
 
+def _stats(x):
+    x = np.asarray(x, np.float64)
+    if not len(x):
+        return dict(n=0)
+    return dict(n=int(len(x)), mean_ms=round(float(x.mean()), 3), sd_ms=round(float(x.std()), 3),
+                min_ms=round(float(x.min()), 3), max_ms=round(float(x.max()), 3))
+
+
+def click_times(y, sr, hits, peak, span=None, within=0.06):
+    """Each hit's click found in a bounce y (mono): every click in the stretch (span: (from, to) seconds; by default
+    0.15 s round the hits), each a peak above a third of the loudest at least 5 ms from a louder one, refined between
+    samples, taken in time order against the hits in time order when there are as many (Live may move a hit anywhere,
+    as long as it keeps the order); else each click goes to the nearest hit still without one, the closest pairs first,
+    no further than `within` seconds: a hit with no click left there is missing (NaN). (Calibration 3's baked swing
+    clips lost the notes a swung note overlapped, and an audio clip its very first click: matched by nearness alone,
+    those hits took a neighbor's click.) -> [measured seconds or NaN, for each hit in the order given]"""
+    want = [h[0] + peak for h in hits]
+    a, b = span or (min(want) - 0.15, max(want) + 0.15)
+    a, b = max(0, int(a * sr)), min(len(y), int(b * sr))
+    x = np.abs(y[a:b])
+    if not len(x) or x.max() <= 0:
+        return [float("nan")] * len(hits)
+    cand = np.flatnonzero((x[1:-1] >= x[:-2]) & (x[1:-1] > x[2:]) & (x[1:-1] > x.max() / 3)) + 1
+    sep, found = int(0.005 * sr), []
+    for i in cand[np.argsort(-x[cand], kind="stable")]:
+        if all(abs(i - j) >= sep for j in found):
+            found.append(int(i))
+    found = sorted(found)
+    at = [(a + i + click_peak(x[i - 1:i + 2]) - 1) / sr for i in found]
+    if len(at) == len(want):
+        order = np.argsort(want, kind="stable")
+        out = [0.0] * len(want)
+        for k, o in enumerate(order):
+            out[o] = at[k]
+        return [t - peak for t in out]
+    out = [float("nan")] * len(want)
+    used = set()
+    for d, i, k in sorted((abs(t - w), i, k) for i, w in enumerate(want) for k, t in enumerate(at) if abs(t - w) <= within):
+        if out[i] != out[i] and k not in used:
+            out[i] = at[k] - peak
+            used.add(k)
+    return out
+
+
+def _compare(y, sr, man, a, b):
+    """Two rack stretches (a: Live's, b: the rendered audio) from their second time round: levels, per 16th, lag,
+    likeness."""
+    spb = 60 / man["bpm"] * sr
+    L = a["beats"]
+    cut = lambda t: y[int(round((t["start"] + L) * spb)):int(round(t["end"] * spb))]
+    m, r = cut(a), cut(b)
+    n = min(len(m), len(r))
+    m, r = m[:n], r[:n]
+    db = lambda x: float(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-12))
+    at = lambda i: int(round(i * spb / 4))
+    per = [round(db(m[at(i):at(i + 1)]) - db(r[at(i):at(i + 1)]), 2) for i in range(int(round(L * 4)))]
+    xc = np.fft.irfft(np.fft.rfft(m, 2 * n) * np.conj(np.fft.rfft(r, 2 * n)))
+    lag = int(np.argmax(np.concatenate([xc[-200:], xc[:201]]))) - 200
+    like = float(np.dot(m, r) / (np.linalg.norm(m) * np.linalg.norm(r) + 1e-12))
+    return dict(live_db=round(db(m), 2), audio_db=round(db(r), 2), difference_db=round(db(m) - db(r), 2), per_16th_db=per,
+                lag_samples=lag, likeness=round(like, 4), clipped=round(float(np.mean(np.abs(m) >= 0.999)), 4))
+
+
+def _click_test(y, sr, man, t):
+    """A click test of a bounce (Calibrations 3 and 4): each hit's time against where the mixer puts it; which hits
+    are missing; how much of the stretch is clipped; for a timing test the swung (odd) 16ths and the straight (even)
+    ones apart, for a random test the spread against the grid."""
+    spb = 60 / man["bpm"]
+    got = click_times(y, sr, t["hits"], man["click_peak"], (t["start"] * spb - 0.15, t["end"] * spb + 0.15))
+    off = [(g - h[0]) * 1000 for g, h in zip(got, t["hits"]) if g == g]
+    grid = [(g - h[1]) * 1000 for g, h in zip(got, t["hits"]) if g == g]
+    lost = [h for g, h in zip(got, t["hits"]) if g != g]
+    a0, b0 = int(t["start"] * spb * sr), int(t["end"] * spb * sr)
+    r = dict(form=t["form"], offset=_stats(off), missing=len(lost), clipped=round(float(np.mean(np.abs(y[a0:b0]) >= 0.999)), 4))
+    if lost:   # (which: the 16ths in the bar, and whether the first hit of the stretch is among them)
+        r["missing_16ths"] = sorted({int(h[2]) for h in lost})
+        r["missing_first"] = any(abs(h[0] - t["hits"][0][0]) < 1e-9 for h in lost)
+    if t["kind"] == "timing":
+        odd = [(g - h[1]) * 1000 for g, h in zip(got, t["hits"]) if g == g and h[2] % 2]
+        even = [(g - h[1]) * 1000 for g, h in zip(got, t["hits"]) if g == g and not h[2] % 2]
+        r.update(odd_vs_grid=_stats(odd), even_vs_grid=_stats(even),
+                 odd_late_ms=round(float(np.mean(odd) - np.mean(even)), 3) if odd and even else None,
+                 mixer_late_ms=round(float(t["rack"]["swing"]) * 60 / man["bpm"] / 4 * 1000, 3))
+    else:
+        r.update(vs_grid=_stats(grid), human=t.get("human"), random=(t.get("groove") or {}).get("random"))
+    return r
+
+
 def analyze_rack(wav, man):
-    """The two stretches of a bounce of the rack check, from the second time round: their levels, the level difference
-    per 16th (dB, the MIDI stretch against the audio one), how far apart their hits are in time, and how alike they
-    are. -> dict"""
+    """A bounce of the rack check. -> {
+      tests: per click test (_click_test), each hit's time against where the mixer puts it (ms: n, mean, sd, min,
+        max), how many hits have no click (missing: which 16ths, and whether the stretch's first), the share of the
+        stretch clipped, and for a swing the swung (odd) 16ths and the straight (even) ones apart, and how late the odd
+        ones are against the even; for a random test the same against the grid;
+      timing_law: per swing, how late the odd 16ths are at Timing 50% as a share of at 100% (0.5: Live scales the
+        groove's offsets linearly), and at 100% as a share of the mixer's swing (1: the groove puts them where the
+        mixer does);
+      random: the spread (sd, ms) for each Random and for each of the mixer's humanize amounts; the fitted ms of sd per
+        % of Random and per unit of humanize; the Random that matches humanize 1.0 (the export uses
+        als.groove_random, set from this); and Live's Random at 100% as a uniform spread (random_ms_guess: the
+        constant in use when the set was written);
+      rack: the rack's baked and groove stretches against its rendered audio (levels, per 16th, lag, likeness, the
+        share of the MIDI stretch clipped: a clipped bounce understates how much louder it is)}"""
     import soundfile as sf
     man = json.loads(Path(man).read_text()) if not isinstance(man, dict) else man
     y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
     y = y.mean(1)
-    spb = 60 / man["bpm"] * sr
-    L = man["beats"]
-    cut = lambda a, b: y[int(round((a + L) * spb)):int(round(b * spb))]
-    m, a = cut(*man["midi"]), cut(*man["audio"])
-    n = min(len(m), len(a))
-    m, a = m[:n], a[:n]
-    db = lambda x: float(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-12))
-    at = lambda i: int(round(i * spb / 4))
-    per = [round(db(m[at(i):at(i + 1)]) - db(a[at(i):at(i + 1)]), 2) for i in range(int(round(L * 4)))]
-    xc = np.fft.irfft(np.fft.rfft(m, 2 * n) * np.conj(np.fft.rfft(a, 2 * n)))
-    lag = int(np.argmax(np.concatenate([xc[-200:], xc[:201]]))) - 200
-    like = float(np.dot(m, a) / (np.linalg.norm(m) * np.linalg.norm(a) + 1e-12))
-    return dict(midi_db=round(db(m), 2), audio_db=round(db(a), 2), difference_db=round(db(m) - db(a), 2), per_16th_db=per,
-                lag_samples=lag, likeness=round(like, 4),
-                notes="per_16th_db: one pattern's 16ths (the first loop of each stretch skipped), MIDI minus audio")
+    tests, byname = {}, {t["name"]: t for t in man["tests"]}
+    for t in man["tests"]:
+        if t["kind"] in ("timing", "random"):
+            tests[t["name"]] = _click_test(y, sr, man, t)
+    law = {}
+    for t in man["tests"]:
+        if t["kind"] == "timing" and t["form"] == "groove" and (t.get("groove") or {}).get("timing") == 50.0:
+            full = tests.get(t["name"].replace(" timing 50", ""))
+            half = tests[t["name"]]
+            if full and full.get("odd_late_ms") and half.get("odd_late_ms") is not None:
+                law[t["name"]] = dict(share_at_50=round(half["odd_late_ms"] / full["odd_late_ms"], 4),
+                                      share_of_mixer_at_100=round(full["odd_late_ms"] / full["mixer_late_ms"], 4) if full["mixer_late_ms"] else None)
+    live = [(r["random"], r["vs_grid"]["sd_ms"]) for r in tests.values() if r.get("random") is not None and r["vs_grid"].get("n")]
+    ours = [(r["human"], r["vs_grid"]["sd_ms"]) for r in tests.values() if r["form"] == "audio" and r.get("human") is not None and r["vs_grid"].get("n")]
+    fit = lambda xy: float(sum(x * s for x, s in xy) / sum(x * x for x, _ in xy)) if xy and sum(x * x for x, _ in xy) else None
+    a, b = fit(live), fit(ours)
+    rnd = dict(live_sd_ms={f"{x:g}": s for x, s in live}, humanize_sd_ms={f"{x:g}": s for x, s in ours},
+               sd_ms_per_random_pct=round(a, 5) if a else None, sd_ms_per_humanize=round(b, 4) if b else None,
+               random_for_humanize_1=round(b / a, 2) if a and b else None,
+               random_ms_at_100=round(a * 100 * np.sqrt(3), 2) if a else None, random_ms_guess=man.get("random_ms_guess"))
+    rack = {}
+    if all(k in byname for k in ("rack baked", "rack groove", "rack audio")):
+        for k in ("rack baked", "rack groove"):
+            rack[k] = _compare(y, sr, man, byname[k], byname["rack audio"])
+    return dict(tests=tests, timing_law=law, random=rnd, rack=rack,
+                notes="offsets in ms, Live's time minus the mixer's (a constant offset in the baked and audio tests is the "
+                      "bounce's own); per_16th_db: one pattern's 16ths from the second time round, Live minus audio")
+
+
+# ---------------------------------------------------------------- Calibration 4: the Drum Sampler's levels
+# What Calibration 3 left open, in one short set at another tempo (90 BPM):
+#   levels: a quiet tone (-40 dBFS: nothing clips even 22 dB up) on Drum Sampler pads set apart: Vel > Vol 100, 50,
+#     35 and 0% across velocities, Volume 0 and -12 dB, a float copy, a lower and louder tone, a pad at -6 dB on its
+#     chain, and a pad as the export sets it (als.DRUM_SAMPLER_DB, als.drum_velocity) at strengths 1, 0.6 and 0.3;
+#     an audio clip of the tone beside them as the reference;
+#   envelopes: a long tone through the envelopes the export writes (a 60 and a 250 ms decay after 5 ms, a 100 ms end);
+#   timing: swing 60% baked with a note on every 16th of one key (notes now end before the next on their key), the
+#     groove at 46 and 50% swing, Random 40% at this tempo (ms, or a share of the grid?); an audio clip starting on a
+#     click with Live's own edge fades as written and switched off;
+#   the rack: Calibration 3's rack as baked MIDI and as audio, both tracks at -6 dB (no clipping).
+# analyze4 reads its bounce.
+
+CAL4_BPM = 90.0
+TONE_DB = -40.0
+TONE_SECS = 0.3
+# (name, sample, Drum Sampler Volume (None: as the export sets it), Vel > Vol, chain gain, velocities; for the
+# export's own pad, strengths)
+LEVEL_PADS = (("vel 100%", "tone.wav", 0.0, 1.0, 1.0, (127, 112, 96, 80, 64, 48, 32, 16, 1)),
+              ("vel 50%", "tone.wav", 0.0, 0.5, 1.0, (127, 96, 64, 32, 1)),
+              ("vel 35%", "tone.wav", 0.0, 0.35, 1.0, (127, 64, 1)),
+              ("vel 0%", "tone.wav", 0.0, 0.0, 1.0, (127, 32)),
+              ("volume -12 vel 0%", "tone.wav", -12.0, 0.0, 1.0, (127,)),
+              ("volume -12 vel 100%", "tone.wav", -12.0, 1.0, 1.0, (127, 64)),
+              ("float file", "tone float.wav", 0.0, 0.0, 1.0, (127,)),
+              ("low tone", "tone low.wav", 0.0, 0.0, 1.0, (127,)),
+              ("chain -6 dB", "tone.wav", 0.0, 0.0, 10 ** (-6 / 20), (127,)),
+              ("as exported", "tone.wav", None, 1.0, 1.0, (1.0, 0.6, 0.3)))
+ENVELOPES = (("decay 60 ms", dict(decay=0.06)), ("decay 250 ms", dict(decay=0.25)), ("end 100 ms", dict(start=0.0, end=0.1)))
+SWINGS4 = (("swing 60 baked", 0.6, "baked"), ("swing 46 groove", 0.46, "groove"), ("swing 50 groove", 0.5, "groove"))
+RANDOM4 = 40.0
+RACK_REPS4 = 4
+
+
+def cal4_signals(sr=None):
+    """The tones and the click: {file name: (stereo float32 (2, n), subtype)}. The tones start and end with 5 ms
+    raised-cosine fades (no clicks)."""
+    sr = int(sr or C.SR)
+
+    def tone(hz, db, secs):
+        t = np.arange(int(secs * sr)) / sr
+        y = 10 ** (db / 20) * np.sin(2 * np.pi * hz * t)
+        f = int(0.005 * sr)
+        ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(f) / f)
+        y[:f] *= ramp
+        y[-f:] *= ramp[::-1]
+        return np.stack([y, y]).astype(np.float32)
+    return {"tone.wav": (tone(1000.0, TONE_DB, TONE_SECS), "PCM_24"), "tone float.wav": (tone(1000.0, TONE_DB, TONE_SECS), "FLOAT"),
+            "tone low.wav": (tone(300.0, TONE_DB + 10, TONE_SECS), "PCM_24"), "long tone.wav": (tone(1000.0, TONE_DB, 1.2), "PCM_24"),
+            "click.wav": (click_signal(sr), "FLOAT")}
+
+
+def default_dest4():
+    return C.ABLETON_SAMPLES / "Mashups" / "_Calibration4"
+
+
+def write_cal4(dest=None):
+    """Write "Calibration 4.als" (see above): tracks Levels (a Drum Rack of the level and envelope pads), Tone audio,
+    Click (a Drum Rack of the click pad, as the export sets it), Click audio, Rack baked and Rack audio; a locator at
+    each test; "manifest 4.json" with each note's time and settings and each click test's hits. -> the set's path"""
+    import soundfile as sf
+    from . import als, stems
+    from .ableton import BASE_NOTE
+    dest = Path(dest) if dest else default_dest4()
+    samples, parts = dest / "Samples", dest / "Parts"
+    samples.mkdir(parents=True, exist_ok=True); parts.mkdir(parents=True, exist_ok=True)
+    sig = cal4_signals()
+    for name, (y, sub) in sig.items():
+        sf.write(str(samples / name), y.T, C.SR, subtype=sub)
+    for name, y in rack_signals().items():
+        if name != "click.wav":
+            sf.write(str(samples / name), y.T, C.SR, subtype="FLOAT")
+    bpm, spb = CAL4_BPM, 60 / CAL4_BPM
+    tests, locators = [], []
+    at = 4.0
+    # the reference: the tone as an audio clip, one beat
+    ref = parts / "Tone reference.wav"
+    y = np.zeros((2, int(round(spb * C.SR))), np.float32)
+    y[:, :sig["tone.wav"][0].shape[1]] = sig["tone.wav"][0]
+    sf.write(str(ref), y.T, C.SR, subtype="PCM_24")
+    tone_audio = dict(label="Tone audio", category="Percussion", volume=1.0, mute=False, drums=True,
+                      clips=[dict(file=ref, start=at, end=at + 1, beats=1.0, gain=1.0, fade=False, label="tone reference")])
+    tests.append(dict(name="tone reference", kind="reference", form="audio", track="Tone audio", start=at, end=at + 1,
+                      notes=[dict(time=at * spb, file="tone.wav")]))
+    locators.append((at, "tone reference"))
+    at += 4
+    # the levels and the envelopes: one Drum Rack, a pad each
+    pads, notes, level_notes = [], [], []
+    pos = 0.0
+    for k, (name, f, cell, v2v, chain, vels) in enumerate(LEVEL_PADS):
+        note = BASE_NOTE + k
+        pads.append(dict(name=name, file=samples / f, note=note, gain=chain, choke=0, start=0.0, length=1.0, transpose=0.0,
+                         hold=TONE_SECS + 0.05, decay=0.005, cell_db=cell, vel_to_vol=v2v))
+        for v in vels:
+            vel = als.drum_velocity(v) if cell is None else int(v)
+            notes.append((pos, note, 0.25, vel))
+            level_notes.append(dict(pad=name, file=f, cell_db=cell, vel_to_vol=v2v, chain=chain, velocity=vel,
+                                    strength=float(v) if cell is None else None, beat=at + pos))
+            pos += 0.5
+    pos = float(np.ceil(pos))
+    env_notes = []
+    for k, (name, x) in enumerate(ENVELOPES):
+        note = BASE_NOTE + len(LEVEL_PADS) + k
+        f = samples / "long tone.wav"
+        pads.append(dict(name=name, file=f, note=note, gain=1.0, choke=0, **stems.rack_pad_cell(x, f)))
+        notes.append((pos, note, 0.25, 127))
+        env_notes.append(dict(pad=name, x=x, file="long tone.wav", velocity=127, beat=at + pos))
+        pos += 1.0
+    span = float(np.ceil(pos / 4) * 4)
+    levels = dict(label="Levels", category="Percussion", volume=1.0, mute=False, drums=True, rack=dict(pads=pads, gain=None),
+                  clips=[dict(notes=notes, beats=span, start=at, end=at + span, label="levels and envelopes", groove=None)])
+    tests.append(dict(name="levels", kind="levels", form="midi", track="Levels", start=at, end=at + span, notes=level_notes,
+                      envelopes=env_notes))
+    locators.append((at, "levels"))
+    at += span + 4
+    # the timing: the click pad as the export sets it
+    reg = dict(pads=[], keys={}, names=set(), seen={})
+    click_clips, audio_clips = [], []
+    timing = [(n, click_rack(s), form) for n, s, form in SWINGS4] + [("random 40", click_rack(0, 0, 4), "groove")]
+    for name, rack, form in timing:
+        note_of = stems._rack_pads_midi(rack, reg, parts, root=samples)
+        L = 4.0 * max(1, int(rack.get("n") or 1))
+        g = (stems.rack_groove(rack, bpm) if name != "random 40" else
+             dict(name=f"DigitalCrate random {RANDOM4:g}%", swing=0.0, timing=100.0, random=RANDOM4)) if form == "groove" else None
+        ns, _ = stems.rack_notes(rack, bpm, lambda j, w: note_of.get((j, w)), straight=form == "groove")
+        span = L if name.startswith("random") else 2 * L   # (a swing test: its bar twice)
+        click_clips.append(dict(notes=[n[:4] for n in ns], beats=L, start=at, end=at + span, label=name, groove=g))
+        tests.append(dict(name=name, kind="random" if name.startswith("random") else "timing", form=form, track="Click",
+                          start=at, end=at + span, beats=L, rack=rack, groove=g, hits=[list(h) for h in _hits(rack, at, span, bpm, C.SR)]))
+        locators.append((at, name))
+        at += span + 4
+    clicks = parts / "Click every beat.wav"
+    edge_rack = click_rack(0, 0, 1, 4)
+    stems.rack_loop(edge_rack, bpm, clicks, root=samples)
+    for name, edge in (("clip start, edges as written", None), ("clip start, edge fades off", False)):
+        audio_clips.append(dict(file=clicks, start=at, end=at + 4, beats=4.0, gain=1.0, fade=False, label=name,
+                                **({"edge_fades": False} if edge is False else {})))
+        tests.append(dict(name=name, kind="edge", form="audio", track="Click audio", start=at, end=at + 4, beats=4.0,
+                          hits=[list(h) for h in _hits(edge_rack, at, 4, bpm, C.SR)]))
+        locators.append((at, name))
+        at += 8
+    click_pads = [{k: v for k, v in q.items() if k != "variant"} for q in reg["pads"]]
+    click_track = dict(label="Click", category="Percussion", volume=1.0, mute=False, drums=True, clips=click_clips,
+                       rack=dict(pads=click_pads, gain=None))
+    click_audio = dict(label="Click audio", category="Percussion", volume=1.0, mute=False, drums=True, clips=audio_clips)
+    # the rack, at -6 dB on both tracks
+    rk = rack_plan()
+    delay = dict(note=rk["dt"], feedback=rk["fb"], amount=rk["dly"])
+    makeup = 1 + rk["dly"]
+    L = 4.0 * stems.rack_passes(rk)
+    rreg = dict(pads=[], keys={}, names=set(), seen={})
+    note_of = stems._rack_pads_midi(rk, rreg, parts, root=samples)
+    ns, _ = stems.rack_notes(rk, bpm, lambda j, w: note_of.get((j, w)))
+    loop = parts / "Rack audio.wav"
+    stems.rack_loop(rk, bpm, loop, root=samples)
+    half = 10 ** (-6 / 20)
+    rack_tracks = []
+    for form in ("baked", "audio"):
+        clip = dict(start=at, end=at + L * RACK_REPS4, beats=L, label=f"rack {form}")
+        if form == "audio":
+            clip.update(file=loop, gain=makeup, fade=False)
+        else:
+            clip.update(notes=[n[:4] for n in ns], groove=None)
+        rack_tracks.append(dict(label=f"Rack {form}", category="Percussion", volume=half, mute=False, drums=True, delay=delay,
+                                clips=[clip], **({"rack": dict(pads=[{k: v for k, v in q.items() if k != "variant"} for q in rreg["pads"]],
+                                                                    gain=makeup)} if form == "baked" else {})))
+        tests.append(dict(name=f"rack {form}", kind="rack", form=form, track=f"Rack {form}", start=at, end=at + L * RACK_REPS4,
+                          beats=L, rack=rk))
+        locators.append((at, f"rack {form}"))
+        at += L * RACK_REPS4 + RACK_GAP
+    total = float(np.ceil(at / 4) * 4)
+    f = als.write_mashup(dest, "Calibration 4", [tone_audio, levels, click_track, click_audio] + rack_tracks, bpm, total,
+                         locators, scenes=None, arrangement=True)
+    man = dict(version=5, bpm=bpm, sr=C.SR, total_beats=total, seconds=round(total * 60 / bpm, 1), tone_db=TONE_DB,
+               sampler_db=als.DRUM_SAMPLER_DB, vel_db=als.DRUM_VEL_DB, random_ms=round(als.groove_random_ms(bpm), 1),
+               click_peak=click_peak(sig["click.wav"][0][0]) / C.SR, makeup=makeup, tests=tests,
+               note="levels: each note's beat; envelopes: each pad's page settings (x); hits: [where the mixer puts it (s), "
+                    "its grid step (s), its 16th in the bar, grace]")
+    (dest / "manifest 4.json").write_text(json.dumps(man, indent=1, default=str))
+    return f
+
+
+def _env_db(y, sr, frame=0.005, secs=0.4):
+    """A signal's level in dB, frame by frame (RMS over `frame` seconds) for its first `secs`."""
+    n = int(frame * sr)
+    k = int(secs / frame)
+    y = np.asarray(y, np.float64)[:n * k]
+    y = np.pad(y, (0, n * k - len(y)))
+    return 20 * np.log10(np.sqrt(np.mean(y.reshape(k, n) ** 2, 1)) + 1e-9)
+
+
+def analyze4(wav, man):
+    """A bounce of Calibration 4. -> {
+      reference: the tone's audio clip, its level against its file (dB: 0 when the bounce is untouched);
+      levels: per level note, the Drum Sampler's gain (dB: the bounce against the tone, 50 to 250 ms into the note);
+      law: sampler_db (Volume 0, Vel > Vol 100%, velocity 127: what als.DRUM_SAMPLER_DB should be), the same at Vel >
+        Vol 0% and the two Volumes' difference, velocity curves (dB against velocity 127) at 100, 50 and 35%, the float
+        file, the louder tone and the chain at -6 dB against the plain pad, and the export's own pad (dB against what
+        the page plays: 0 everywhere when the mapping is right);
+      envelopes: per envelope pad, Live's level and the page's frame by frame (5 ms, dB against the tone) and the RMS
+        difference where the page is above -40 dB;
+      tests: the click tests as analyze_rack reports them (and, for random, the ms of sd per % at this tempo);
+      edges: for each clip-start test, its first click's peak against the others';
+      rack: the rack's baked stretch against its audio (levels, per 16th, lag, likeness, clipped)}"""
+    import soundfile as sf
+    from . import stems
+    man = json.loads(Path(man).read_text()) if not isinstance(man, dict) else man
+    root = Path(man["_dir"]) if man.get("_dir") else None
+    y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
+    y = y.mean(1)
+    spb = 60 / man["bpm"]
+    tone = 10 ** (man["tone_db"] / 20) / np.sqrt(2)           # (the tone's RMS while it holds)
+    db = lambda x: float(20 * np.log10(np.sqrt(np.mean(np.asarray(x) ** 2)) + 1e-12))
+    win = lambda t: y[int((t + 0.05) * sr):int((t + 0.25) * sr)]
+    out = dict(tests={}, edges={})
+    byname = {t["name"]: t for t in man["tests"]}
+    ref = byname.get("tone reference")
+    if ref:
+        out["reference_db"] = round(db(win(ref["start"] * spb)) - 20 * np.log10(tone), 2)
+    lv = byname.get("levels")
+    if lv:
+        rows = []
+        for n in lv["notes"]:
+            want = 20 * np.log10(tone) + (10 if n["file"] == "tone low.wav" else 0)
+            rows.append(dict(n, gain_db=round(db(win(n["beat"] * spb)) - want, 2)))
+        out["levels"] = rows
+        at = lambda pad, vel: next((r["gain_db"] for r in rows if r["pad"] == pad and r["velocity"] == vel), None)
+        curve = lambda pad: {str(r["velocity"]): round(r["gain_db"] - at(pad, 127), 2) for r in rows if r["pad"] == pad}
+        plain = at("vel 0%", 127)
+        mine = [r for r in rows if r["pad"] == "as exported"]
+        out["law"] = dict(
+            sampler_db=at("vel 100%", 127), sampler_db_vel_0=plain,
+            volume_minus_12=round(at("volume -12 vel 0%", 127) - plain, 2) if plain is not None else None,
+            volume_minus_12_vel_100=round(at("volume -12 vel 100%", 127) - at("vel 100%", 127), 2),
+            curve_100=curve("vel 100%"), curve_50=curve("vel 50%"), curve_35=curve("vel 35%"), curve_0=curve("vel 0%"),
+            curve_100_at_minus_12=curve("volume -12 vel 100%"),
+            float_file=round(at("float file", 127) - plain, 2), low_tone=round(at("low tone", 127) - plain, 2),
+            chain_minus_6=round(at("chain -6 dB", 127) - plain, 2),
+            as_exported={f"{r['strength']:g}": round(r["gain_db"] - 20 * np.log10(r["strength"]), 2) for r in mine},
+            notes="dB; the curves against velocity 127 of the same pad; as_exported against the page's strength (0: right)")
+        envs = {}
+        for e in lv.get("envelopes") or ():
+            t0 = e["beat"] * spb
+            live = _env_db(y[int(t0 * sr):], sr) - 20 * np.log10(tone)
+            f = (root / "Samples" / e["file"]) if root else None
+            if f is not None and f.exists():
+                src = sf.read(str(f), dtype="float32", always_2d=True)[0].T
+            else:
+                src = cal4_signals(sr)[e["file"]][0]
+            page = _env_db(stems._rk_voice(e["x"], src, False, 1.0)[0], sr) - 20 * np.log10(tone)
+            on = page > -40
+            t_to = lambda d, lvl: next((round(i * 5.0, 1) for i in range(len(d)) if d[i] < lvl and i > 1), None)
+            envs[e["pad"]] = dict(live_db=[round(float(v), 1) for v in live[:60]], page_db=[round(float(v), 1) for v in page[:60]],
+                                  rms_diff_db=round(float(np.sqrt(np.mean((live[on] - page[on]) ** 2))), 2) if on.any() else None,
+                                  live_ms_to_minus_20=t_to(live, -20), page_ms_to_minus_20=t_to(page, -20),
+                                  live_ms_to_minus_40=t_to(live, -40), page_ms_to_minus_40=t_to(page, -40))
+        out["envelopes"] = envs
+    for t in man["tests"]:
+        if t["kind"] in ("timing", "random"):
+            r = _click_test(y, sr, man, t)
+            if t["kind"] == "random" and r["vs_grid"].get("n"):
+                r["sd_ms_per_random_pct"] = round(r["vs_grid"]["sd_ms"] / t["groove"]["random"], 5)
+                r["random_ms_at_100"] = round(r["sd_ms_per_random_pct"] * 100 * np.sqrt(3), 2)
+            out["tests"][t["name"]] = r
+        elif t["kind"] == "edge":
+            pk = [float(np.abs(y[int(h[0] * sr):int(h[0] * sr) + int(0.01 * sr)]).max()) for h in t["hits"]]
+            out["edges"][t["name"]] = dict(first=round(pk[0], 4), others=round(float(np.median(pk[1:])), 4),
+                                           first_db=round(20 * np.log10(pk[0] / max(1e-9, float(np.median(pk[1:])))), 2))
+    if "rack baked" in byname and "rack audio" in byname:
+        out["rack"] = _compare(y, sr, man, byname["rack baked"], byname["rack audio"])
+    out["notes"] = ("constants in use when written: sampler_db %s, vel_db %s, random_ms %s"
+                    % (man.get("sampler_db"), man.get("vel_db"), man.get("random_ms")))
+    return out
 
 
 def main(argv=None):
@@ -947,6 +1441,17 @@ def main(argv=None):
         if len(a) < 2:
             raise SystemExit("usage: python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]")
         print(json.dumps(analyze_rack(a[1], a[2] if len(a) > 2 else default_dest3() / "manifest rack.json"), indent=1))
+        return
+    if a and a[0] == "--cal4":
+        f = write_cal4(a[1] if len(a) > 1 else None)
+        print(f"Calibration 4: {f}\nmanifest and samples: {f.parent}")
+        return
+    if a and a[0] == "--cal4-analyze":
+        if len(a) < 2:
+            raise SystemExit("usage: python -m digitalcrate.livecal --cal4-analyze bounce.wav [manifest 4.json]")
+        m = Path(a[2]) if len(a) > 2 else default_dest4() / "manifest 4.json"
+        man = dict(json.loads(m.read_text()), _dir=str(m.parent))
+        print(json.dumps(analyze4(a[1], man), indent=1))
         return
     if a and a[0] == "--rack":
         f = write_rack(a[1] if len(a) > 1 else None)

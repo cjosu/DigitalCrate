@@ -707,7 +707,7 @@ class Handler(SimpleHTTPRequestHandler):
                                                 reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
                                                 to=req.get("to") or None, extras=req.get("extras"),
                                                 glue=req.get("glue", True) is not False, master=req.get("master", True) is not False,
-                                                racks="audio" if req.get("racks") == "audio" else "midi"))
+                                                racks=req.get("racks") if req.get("racks") in ("audio", "groove") else "midi"))
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
@@ -757,6 +757,24 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "event":
                     n = SM.log(req["kind"], state, req.get("stem"))
                     return self._json(dict(logged=n, rated=SM.rated()))
+                return self._json({"error": "unknown"}, 404)
+            elif self.path.startswith("/api/beats/"):  # saved drum-rack beats (beats.py)
+                from . import beats as BT
+                what = self.path.rsplit("/", 1)[1]
+                if what == "list":  # grouped by kit; with samples: that rack's kit first, then the kits sharing most pads
+                    return self._json(dict(kits=BT.for_kit(req.get("samples") or [])))
+                if what == "save":
+                    return self._json(BT.save(req.get("name"), req.get("rack") or {}, req.get("bpm"), req.get("kit_name"),
+                                              overwrite=bool(req.get("overwrite"))))
+                if what == "get":
+                    b = BT.get(req.get("name"))
+                    return self._json(b if b else {"error": "no such beat"}, 200 if b else 404)
+                if what == "rename":
+                    return self._json(BT.rename(req.get("name"), req.get("new")))
+                if what == "delete":
+                    return self._json(dict(deleted=BT.delete(req.get("name"))))
+                if what == "kit":  # name a kit
+                    return self._json(dict(beats=BT.name_kit(req.get("kit"), req.get("name"))))
                 return self._json({"error": "unknown"}, 404)
             elif self.path == "/api/pad/playable":
                 from .pads import playable

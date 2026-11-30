@@ -100,7 +100,7 @@ def write_set(dest, name, lanes, bpm, bars):
         t = copy.deepcopy(proto)
         t.set("Id", str(1000 + k))
         for el in t.iter():  # automation/modulation targets must be unique across the set
-            if "Id" in el.attrib and (el.tag.endswith("Target") or el.tag == "Pointee"):
+            if "Id" in el.attrib and pointee(el.tag):
                 el.set("Id", str(nxt)); nxt += 1
         _set(t, "Name/EffectiveName", lane["label"])
         _set(t, "Name/UserName", lane["label"])
@@ -798,21 +798,70 @@ def drum_cell(path, dest, start=0.0, length=1.0, transpose=0.0, hold=None, decay
 
 
 CHAIN_MAX = 1.99526238   # a Drum Rack pad's (chain's) volume at its top: +6 dB
+# How loud the Drum Sampler plays a sample against the sample itself, at its Volume 0 dB (its Volume and the pad's
+# chain add on in dB), measured in Calibration 4 (Live 12, a 1 kHz tone at -40 dBFS that can't clip, 22 notes on pads
+# set apart):
+#   gain (dB) = DRUM_FLOOR_DB + vel_to_vol x DRUM_VEL_DB x (velocity - DRUM_VEL_PIVOT) = -0.47 + v x 0.40 x (vel - 70)
+# straight in dB in the velocity, its slope in proportion to Vel > Vol: at 100% 0.40 dB a step (112: -6.0, 64: -25.2,
+# 1: -50.4 against 127), at 50% 0.20, at 35% 0.14; at 0% the velocity changes nothing and the gain is -0.47 dB. So
+# the +22.3 dB at velocity 127 and Vel > Vol 100% is the velocity scaling itself, 0.4 x (127 - 70) = 22.8 dB over the
+# -0.47. Every one of the 22 notes (Vel > Vol 100, 50, 35 and 0%, Volume 0 and -12 dB) within 0.01 dB of the law. The
+# float file, a 300 Hz tone 10 dB louder and the chain at -6 dB: exactly as the plain pad (0.00, 0.00, -6.00 dB).
+DRUM_FLOOR_DB = -0.47
+DRUM_VEL_DB = 0.40       # dB a velocity step at Vel > Vol 100%
+DRUM_VEL_PIVOT = 70      # the velocity at which Vel > Vol changes nothing
+
+
+def drum_sampler_db(vel_to_vol=1.0, velocity=127):
+    """How many dB louder than the sample the Drum Sampler plays it at Volume 0 dB (Calibration 4's law, above)."""
+    return DRUM_FLOOR_DB + max(0.0, min(1.0, float(vel_to_vol))) * DRUM_VEL_DB * (float(velocity) - DRUM_VEL_PIVOT)
+
+
+# The Drum Sampler's gain at velocity 127 and Vel > Vol 100%, as the export sets its pads: the Volume goes this far
+# below the level wanted. Calibration 3 measured +22.30 dB on the rack's kick (the first value, 22.3); Calibration 4
+# +22.33 on the tone, and with it the export's pad played the page's strengths 1, 0.6 and 0.3 within 0.1 dB (+0.03,
+# +0.07, +0.09) and Calibration 3's rack came out 0.32 dB under its audio form overall, every 16th within 0.8 dB,
+# likeness 0.91 (was 11.95 dB over before this, 0.69).
+DRUM_SAMPLER_DB = drum_sampler_db(1.0, 127)     # 22.33
+
+
+def drum_velocity(v, vel_to_vol=1.0):
+    """The MIDI velocity at which the Drum Sampler plays a hit at the page's strength v (a gain, 0..1) against its
+    velocity 127, by Calibration 4's law: 127 + 20 log10(v) / (0.40 x vel_to_vol); 0.6 is 116, 0.3 is 101 at Vel > Vol
+    100%. At Vel > Vol 0% velocity changes nothing: 127. -> 1..127"""
+    import math
+    v, k = float(v), max(0.0, min(1.0, float(vel_to_vol))) * DRUM_VEL_DB
+    if k <= 0:
+        return 127
+    if v <= 0:
+        return 1
+    return max(1, min(127, int(round(127 + 20 * math.log10(min(1.0, v)) / k))))
+
+
+# The Drum Sampler's Decay against the page's: Live's falls straight in dB (exponentially, as the page's) but about 84
+# dB over its Decay, where the page's falls 40 dB over its decay (rkHit, _rk_voice). Calibration 4, a tone after a 5 ms
+# hold: at Decay 60 ms Live fell 1.40 dB a ms (the page 0.667; to -20 dB in 20 ms against 35, to -40 in 35 against 65),
+# at 250 ms 0.335 (the page 0.160; 65 against 130 ms, 125 against 255): 2.10 and 2.095 times as fast (fitted frame by
+# frame, 0.11 and 0.06 dB rms). So the export writes Live's Decay as the page's decay x 2.1, and the two fall alike.
+# Live's hold: its fall starts 0.4 and 1.5 ms after the 5 ms set (same fits), left as it is.
+DRUM_DECAY_RATIO = 2.1
 
 
 def drum_rack(pads, dest):
     """A Drum Rack whose pads play our samples. pads: [{name, file (a WAV under dest), note, gain (the pad's level,
-    linear: its chain's volume, the rest in the Drum Sampler past +6 dB), mute (the chain's speaker off), choke (0
-    none, 1 to 16), and drum_cell's start, length, transpose, hold, decay}]. Ids inside are set when the rack is put
-    on a track (_insert)."""
+    linear: its chain's volume, the rest in the Drum Sampler past +6 dB, set drum_sampler_db under it), mute (the
+    chain's speaker off), choke (0 none, 1 to 16), and drum_cell's start, length, transpose, hold, decay}]; for the
+    calibration sets, cell_db (the Drum Sampler's own Volume, as Live shows it, instead) and vel_to_vol (Vel > Vol,
+    0..1; 1 by default). Ids inside are set when the rack is put on a track (_insert)."""
     import math
     rack, frame = _drum_parts()
     br = rack.find("Branches")
     for k, p in enumerate(pads):
         g = max(1e-6, float(p.get("gain", 1.0)))
         chain = min(CHAIN_MAX, max(0.0003162277571, g))
+        vol = float(p["cell_db"]) if p.get("cell_db") is not None else 20 * math.log10(g / chain) - drum_sampler_db(p.get("vel_to_vol", 1.0))
         cell = drum_cell(p["file"], dest, p.get("start", 0.0), p.get("length", 1.0), p.get("transpose", 0.0), p.get("hold"),
-                         p.get("decay", 0.25), 20 * math.log10(g / chain))
+                         p.get("decay", 0.25), vol, p.get("vel_to_vol", 1.0))
         b = copy.deepcopy(frame)
         b.set("Id", str(k))
         _set(b, "Name/EffectiveName", p["name"]); _set(b, "Name/UserName", p["name"])
@@ -865,7 +914,7 @@ def _num(x):
 
 def midi_clip(cid, c, color, a, b):
     """A MidiClip looping c's notes (c["beats"] long) from a to b. c: {notes: [(beat, pitch, length in beats,
-    velocity)], beats, label}. Notes go in one key track per pitch (lowest first), each in time order, numbered from 1
+    velocity)], beats, label, groove_id (the Id of its groove in the set's pool; -1 or none: no groove)}. Notes go in one key track per pitch (lowest first), each in time order, numbered from 1
     with the clip's next note id after them, as Live writes them."""
     clip = _midi_clip_template()
     clip.set("Id", str(cid)); clip.set("Time", f"{a:g}")
@@ -880,7 +929,7 @@ def midi_clip(cid, c, color, a, b):
     _set(clip, "ScrollerTimePreserver/LeftTime", 0); _set(clip, "ScrollerTimePreserver/RightTime", f"{L:g}")
     _set(clip, "TimeSelection/AnchorTime", 0); _set(clip, "TimeSelection/OtherTime", 0)
     _set(clip, "Legato", "false"); _set(clip, "Ram", "false"); _set(clip, "Disabled", "false")
-    _set(clip, "GrooveSettings/GrooveId", -1); _set(clip, "VelocityAmount", 0)
+    _set(clip, "GrooveSettings/GrooveId", int(c.get("groove_id", -1))); _set(clip, "VelocityAmount", 0)
     _set(clip, "FollowAction/FollowActionEnabled", "false")
     for tag in ("FollowAction/JumpIndexA", "FollowAction/JumpIndexB"):
         if clip.find(tag) is not None:
@@ -903,10 +952,131 @@ def midi_clip(cid, c, color, a, b):
     return clip
 
 
+# ---------------------------------------------------------------- grooves
+# A rack's swing and humanize as a groove in the set's Groove Pool (stems.export racks="groove"): a 16ths groove whose
+# reference bar has every other 16th as late as the mixer's swing puts it, so at Timing 100% Live plays the notes on
+# the grid where the mixer plays them; humanize as the groove's Random. The Groove element is taken from Live's own
+# empty set (its pool holds one, "Swing 16ths 66"), else from the smallest lesson set whose pool holds one.
+GROOVE_GRID = 3            # the groove's base: 1/16 (Live's "Swing 16ths" grooves have 3; their 8ths 1, 32nds 5)
+GROOVE_BAR = 4.0           # beats: the reference clip is one bar
+# What Live's Random at 100% does to a note's timing: a uniform spread of up to this share of a 16th either way (the
+# groove's grid), so in ms it changes with the tempo. Calibration 3 (Live 12, 120 BPM, 64 hits a setting): Random 10,
+# 20 and 40% spread the clicks with an sd of 2.96, 5.93 and 11.86 ms, linear at 0.2964 ms of sd per % (uniform-looking:
+# no hit beyond the uniform's edge), so 100% is +-0.2964 x 100 x sqrt(3) = +-51.3 ms, 0.411 of a 125 ms 16th.
+# Calibration 4 (90 BPM): Random 40% gave an sd of 15.75 ms, 0.394 ms per %, so 100% is +-68.2 ms, 0.409 of a 166.7
+# ms 16th: 1.33 times the ms at 120 BPM, which is 120 / 90. Taken as 0.41 of a 16th (both within 0.3%).
+# The mixer's humanize is in ms whatever the tempo (rack_hits, rkPlan: up to 12 ms x its amount, uniformly), so
+# Random = 100 x 12 ms x amount / (0.41 x a 16th in ms): 23.4 x amount at 120 BPM, 17.6 x amount at 90 (groove_random).
+# (Calibration 3's own seeded hits, sd 6.77 ms at humanize 1, give 22.8 at 120 BPM.)
+GROOVE_RANDOM_SHARE = 0.41
+# The most swing a 16ths groove can carry: Live takes each note to the nearest 16th of the groove's reference bar, so
+# a swung 16th pushed past half a 16th counts as the next one. Calibration 3: swing 30% (of a 16th) played exactly
+# (37.585 ms late against the mixer's 37.5), swing 60% not at all (the swung 16ths on the grid, at Timing 100% and
+# 50% alike). Calibration 4 (90 BPM): 46% played 76.689 ms late against the mixer's 76.667, and 50% 83.333 against
+# 83.333, exactly. So up to 50%, the most measured to work, a groove is used; a rack swung more has its timing in the
+# notes instead (stems.export says which), and baked swing is exact (60%: 100.0 ms late against 100.0).
+GROOVE_SWING_MAX = 0.5
+
+
+def groove_random_ms(bpm):
+    """How far Live's Random at 100% moves a note either way at this tempo (ms): GROOVE_RANDOM_SHARE of a 16th."""
+    return GROOVE_RANDOM_SHARE * 15000.0 / float(bpm)
+
+
+def groove_random(human, bpm):
+    """The groove's Random (%) for the mixer's humanize amount (0..1) at this tempo: the same spread of timing (the
+    mixer's 12 ms x amount against groove_random_ms)."""
+    return round(max(0.0, min(100.0, 100.0 * 12.0 * max(0.0, float(human or 0)) / groove_random_ms(bpm))), 1)
+
+
+def groove_fits(swing):
+    """Whether a groove can carry this swing (a share of a 16th, as the mixer's): up to GROOVE_SWING_MAX."""
+    return float(swing or 0) <= GROOVE_SWING_MAX + 1e-9
+
+
+def groove_key(g):
+    """What makes two grooves the same one: its name, swing, Timing and Random."""
+    return (g.get("name") or "", round(float(g.get("swing") or 0), 6), round(float(g.get("timing", 100.0)), 3),
+            round(float(g.get("random") or 0), 3))
+
+
+def groove_template():
+    """(a Groove as a set's Groove Pool holds one, where it was taken from): from Live's own empty set, else the
+    smallest lesson set whose pool has one."""
+    def make():
+        for f in [template()] + _lesson_sets():
+            if b"<Groove Id=" not in gzip.open(f).read():
+                continue
+            g = ET.parse(gzip.open(f)).getroot().find("LiveSet/GroovePool/Grooves/Groove")
+            if g is not None and g.find("Clip/Value/MidiClip/Notes/KeyTracks/KeyTrack/Notes/MidiNoteEvent") is not None:
+                return copy.deepcopy(g), f.name
+        raise FileNotFoundError("no groove in Live's empty set or lesson sets to build on")
+    return _cached(("groove",), make)
+
+
+def groove_times(swing, beats=GROOVE_BAR):
+    """The reference clip's notes: every 16th of a bar, every other one swing x a 16th late (as stems.rack_hits)."""
+    return [k / 4 + (float(swing) / 4 if k % 2 else 0.0) for k in range(int(round(beats * 4)))]
+
+
+def groove(gid, g):
+    """A Groove for the pool. g: {name, swing (a share of a 16th, as the mixer's), timing (%), random (%)}: base 1/16,
+    Quantize 0, Velocity 0 (the velocities stay on the notes)."""
+    el, _ = groove_template()
+    el.set("Id", str(gid))
+    name = g.get("name") or "DigitalCrate groove"
+    _set(el, "Name", name)
+    clip = el.find("Clip/Value/MidiClip")
+    clip.set("Time", "0")
+    for tag, v in (("CurrentStart", 0), ("CurrentEnd", GROOVE_BAR), ("Loop/LoopStart", 0), ("Loop/LoopEnd", GROOVE_BAR),
+                   ("Loop/StartRelative", 0), ("Loop/OutMarker", GROOVE_BAR), ("Loop/HiddenLoopStart", 0),
+                   ("Loop/HiddenLoopEnd", GROOVE_BAR), ("ScrollerTimePreserver/LeftTime", 0),
+                   ("ScrollerTimePreserver/RightTime", GROOVE_BAR), ("TimeSelection/AnchorTime", 0), ("TimeSelection/OtherTime", 0)):
+        if clip.find(tag) is not None:
+            _set(clip, tag, f"{v:g}")
+    _set(clip, "Loop/LoopOn", "true")
+    _set(clip, "Name", name)
+    kts = clip.find("Notes/KeyTracks")
+    kt = kts.find("KeyTrack")
+    proto = copy.deepcopy(kt.find("Notes/MidiNoteEvent"))
+    for x in list(kts):
+        kts.remove(x)
+    kt.set("Id", "0")
+    ns = kt.find("Notes")
+    for x in list(ns):
+        ns.remove(x)
+    for k, t in enumerate(groove_times(g.get("swing") or 0)):
+        n = copy.deepcopy(proto)
+        n.set("Time", _num(t)); n.set("Duration", "0.0625"); n.set("Velocity", "127"); n.set("NoteId", str(k + 1))
+        ns.append(n)
+    _set(kt, "MidiKey", 36)
+    kts.append(kt)
+    _set(clip, "Notes/NoteIdGenerator/NextId", len(ns) + 1)
+    _set(el, "Grid", GROOVE_GRID)
+    _set(el, "QuantizationAmount", 0)
+    _set(el, "TimingAmount", _num(max(0.0, min(100.0, float(g.get("timing", 100.0))))))
+    _set(el, "RandomAmount", _num(max(0.0, min(100.0, float(g.get("random") or 0)))))
+    _set(el, "VelocityAmount", 0)
+    if el.find("Annotation") is not None:
+        _set(el, "Annotation", "")
+    sc = el.find("SourceContext")   # (made here, not loaded from a groove file: no source, as a groove file holds it)
+    if sc is not None:
+        for x in list(sc):
+            sc.remove(x)
+    return el
+
+
+def pointee(tag):
+    """Whether an element's Id is one of the set's pointee ids (unique across the set, below NextPointeeId): automation
+    and modulation targets, Pointee, and a MIDI track's ControllerTargets.<n> (Live refused a set whose MIDI tracks,
+    cloned from the template, shared them: "non-unique Pointee IDs")."""
+    return tag.endswith("Target") or tag == "Pointee" or (tag.startswith("ControllerTargets.") and tag[18:].isdigit())
+
+
 def _renumber(el, nxt):
     """Fresh set-wide ids for everything automation can point at inside el. -> the next free id"""
     for e in el.iter():
-        if "Id" in e.attrib and (e.tag.endswith("Target") or e.tag == "Pointee"):
+        if "Id" in e.attrib and pointee(e.tag):
             e.set("Id", str(nxt)); nxt += 1
     return nxt
 
@@ -957,7 +1127,9 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     A track with rack: {pads (as drum_rack takes them), gain (None: no Utility)} is a MIDI track playing a Drum Rack
     of those pads, a Utility after it at that gain (where an audio track's clips have their gain), then the effects as
     above; its clips are MIDI clips: {notes: [(beat, pitch, length, velocity)], beats, start, end, scene, label, level
-    (None, or the Utility's gain while that clip plays, as a clip envelope)}.
+    (None, or the Utility's gain while that clip plays, as a clip envelope), groove (None, or groove()'s {name, swing,
+    timing, random}: the clip plays through that groove, one in the set's Groove Pool per distinct setting, and the
+    set's global groove amount is put at 100%)}.
 
     scenes: None (no Session clips; the template's scenes left as they are) or [scene name], one per section; then a
     track's clip with "scene": k goes in its slot k, looping over its own `beats` (not the section's length), and a
@@ -978,6 +1150,20 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     ids = {k: 1000 + k for k in range(len(tracks))}
     n_scenes = len(scenes) if scenes is not None else len(ls.find("Scenes"))
     made = {}
+    gids = {}
+    specs = [c["groove"] for tr in tracks for c in tr.get("clips") or () if c.get("groove")]
+    if specs:   # the grooves, one per distinct setting, after the pool's own (Live's empty set holds one)
+        gr = ls.find("GroovePool/Grooves")
+        if gr is None:
+            raise FileNotFoundError("Live's empty set holds no Groove Pool")
+        g0 = 1 + max([int(x.get("Id")) for x in gr] or [-1])
+        for g in specs:
+            key = groove_key(g)
+            if key not in gids:
+                gids[key] = g0 + len(gids)
+                gr.append(groove(gids[key], g))
+        for e in ls.iter("GlobalGrooveAmount"):   # (0 in Live's empty set: no groove would play)
+            _set(e, "Manual", 100)
     for k, tr in enumerate(tracks):
         gi = tr.get("group")
         if gi is not None and gi not in made:  # its group track comes first, then the members
@@ -1039,11 +1225,14 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             _set(clip, "SampleRef/LastModDate", int(Path(c["file"]).stat().st_mtime))
             if c.get("fade") is False:
                 _set(clip, "Fade", "false")
+            if c.get("edge_fades") is False:   # (Calibration 4: Live's own fades at the clip's edges off)
+                _set(clip, "Fades/IsDefaultFadeIn", "false"); _set(clip, "Fades/IsDefaultFadeOut", "false")
             if c.get("pitch") and tpose is not None:
                 _transpose(clip, tpose.get("Id"), c["pitch"])
             return clip
 
-        make = (lambda cid_, c, a, b: midi_clip(cid_, c, color, a, b)) if rk is not None else \
+        make = (lambda cid_, c, a, b: midi_clip(cid_, dict(c, groove_id=gids[groove_key(c["groove"])] if c.get("groove") else -1), color, a, b)) \
+            if rk is not None else \
             (lambda cid_, c, a, b: _clip(cid_, c, color, tr.get("drums"), a, b))
         if arrangement:
             events = dc.find("MainSequencer/ClipTimeable/ArrangerAutomation/Events" if rk is not None else "MainSequencer/Sample/ArrangerAutomation/Events")

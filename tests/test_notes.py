@@ -50,7 +50,8 @@ def test_what_a_note_is_worth_against_a_bar(mashup, monkeypatch):
     con.commit()
     state["slots"] = dict(state["slots"], os1=dict(stem="oneshot", sample=path, semis=0, steps=[16], n=2))
     W2, _ = stems.cycle_target(state, 2, con=con)
-    assert W2[1, 3] == stems.CHORD and W2[0, 3] == stems.OUT           # the bar it hits (step 16 = bar 2)
+    assert W2[1, 3] == stems.CLASH and W2[0, 3] == stems.OUT           # the bar it hits (step 16 = bar 2), where
+    assert W2[1, 4] == stems.CLASH and W2[1, 0] == stems.CHORD         # it and E rub (a semitone apart); C doesn't
     assert stems.cycle_target(state, 2, skip="os1", con=con)[0][1, 3] == stems.OUT
 
 
@@ -180,7 +181,7 @@ def test_another_slot_retuned_past_half_a_semitone_counts_on_its_sounding_note(m
     W, _ = stems.cycle_target(dict(STATE, key="C", slots=dict(STATE["slots"], os1=slot)), 2, con=con)
     assert W[1, 2] == stems.CHORD and W[1, 1] == stems.OUT
     W0, _ = stems.cycle_target(dict(STATE, key="C", slots=dict(STATE["slots"], os1=dict(slot, ct=0))), 2, con=con)
-    assert W0[1, 1] == stems.CHORD                                    # not retuned: it plays its C#
+    assert W0[1, 1] == stems.CLASH                                    # not retuned: it plays its C# (against C)
 
 
 def test_a_sample_filed_in_a_flat_key_is_shifted_to_the_key(mashup):
@@ -325,12 +326,12 @@ def test_harmony_is_read_over_the_cycle_the_tracks_make_together(mashup, monkeyp
     _chords(monkeypatch, stems, lib, 1, ["C"])
     four = dict(state, slots=dict(STATE["slots"], os1=dict(shot, n=4, steps=[48])))   # bar 4 of its 4
     W4, _ = stems.cycle_target(four, 2, con=con)
-    assert W4[1, 3] == pytest.approx((stems.OUT + stems.CHORD) / 2) and W4[0, 3] == stems.OUT
+    assert W4[1, 3] == pytest.approx((stems.OUT + stems.CLASH) / 2) and W4[0, 3] == stems.OUT   # (D# rubs against E)
     every = dict(state, slots=dict(STATE["slots"], os1=dict(shot, n=1, steps=[0], every=2)))   # every second bar
-    assert stems.cycle_target(every, 1, con=con)[0][0, 3] == pytest.approx((stems.OUT + stems.CHORD) / 2)
+    assert stems.cycle_target(every, 1, con=con)[0][0, 3] == pytest.approx((stems.OUT + stems.CLASH) / 2)
     # the scored track's own `every`: it is heard only on the turns it plays (bar 1 of 2 here: always on D#)
     mine = dict(every, slots=dict(every["slots"], os2=dict(shot, sample="x", n=1, steps=[0], every=2)))
-    assert stems.cycle_target(mine, 1, skip="os2", con=con)[0][0, 3] == stems.CHORD
+    assert stems.cycle_target(mine, 1, skip="os2", con=con)[0][0, 3] == stems.CLASH
 
 
 def test_a_song_tuned_across_the_half_semitone_line_is_dealt_the_long_way_and_scored_where_it_sounds(mashup, monkeypatch):
@@ -349,7 +350,7 @@ def test_a_song_tuned_across_the_half_semitone_line_is_dealt_the_long_way_and_sc
     bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
     short = dict(state, slots=dict(STATE["slots"], bass=dict(bass, ct=-10)))
     W, _ = stems.cycle_target(short, 4, con=con)
-    assert W[0, 11] == stems.CHORD and W[0, 6] == stems.CHORD          # B major sounds (B D# F#) with C major
+    assert W[0, 11] == stems.CLASH and W[0, 6] == stems.CLASH          # B major sounds (B D# F#) with C major: rubs
     W2, _ = stems.cycle_target(dict(short, slots=dict(short["slots"], bass=dict(bass, ct=90))), 4, con=con)
     assert W2[0, 11] == stems.SCALE and W2[0, 6] == stems.OUT          # raised the long way: C major, as the others
     taste = {}
@@ -368,7 +369,7 @@ def test_only_what_you_hear_counts_as_harmony(mashup, monkeypatch):
     bass = dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)
     both = dict(STATE, key="C", slots=dict(STATE["slots"], bass=bass))
     W, cents = stems.cycle_target(both, 4, con=con)
-    assert W[0, 6] == stems.CHORD and cents == pytest.approx(15.0, abs=0.5)
+    assert W[0, 6] == stems.CLASH and cents == pytest.approx(15.0, abs=0.5)    # (F# major's F# against C's G)
     W, cents = stems.cycle_target(dict(both, slots=dict(both["slots"], bass=dict(bass, mute=True))), 4, con=con)
     assert W[0, 6] == stems.OUT and W[0, 0] == stems.CHORD and cents == pytest.approx(0.0, abs=0.5)
     solo = dict(both, slots=dict(both["slots"], other=dict(STATE["slots"]["other"], solo=True)))
@@ -412,9 +413,9 @@ def test_a_stem_part_turned_into_a_one_shot_is_still_harmony(mashup, monkeypatch
     shot = dict(stem="oneshot", sample="stem:3:other:0:2:1:2:0:0", n=4, steps=[0], every=1, off=0, ct=0)
     state = dict(STATE, key="C", slots=dict(STATE["slots"], os1=shot))
     W, _ = stems.cycle_target(state, 4, con=con)
-    assert W[0, 6] == stems.CHORD and W[1, 6] == stems.CHORD and W[2, 6] == stems.OUT     # D major for its 2 bars
+    assert W[0, 6] == stems.CLASH and W[1, 6] == stems.CLASH and W[2, 6] == stems.OUT     # D major for its 2 bars
     W, _ = stems.cycle_target(dict(state, slots=dict(state["slots"], os1=dict(shot, steps=[32]))), 4, con=con)
-    assert W[0, 6] == stems.OUT and W[2, 6] == stems.CHORD                                 # placed on bar 3
+    assert W[0, 6] == stems.OUT and W[2, 6] == stems.CLASH                                 # placed on bar 3
     assert stems.cycle_target(state, 4, skip="os1", con=con)[0][0, 6] == stems.OUT
 
 
@@ -476,11 +477,11 @@ def test_a_pitch_area_counts_where_it_moves_the_notes(mashup, monkeypatch):
     shot = dict(stem="oneshot", sample=path, key=None, cat="Vocals", semis=0, off=0, steps=[0, 16], n=2, pr=[[16, 32, 2]])
     state = dict(STATE, key="C", slots=dict(STATE["slots"], os1=shot))
     W, _ = stems.cycle_target(state, 2, con=con)
-    assert W[0, 3] == stems.CHORD and W[0, 5] != stems.CHORD                 # bar 1 as it was
-    assert W[1, 5] == stems.CHORD and W[1, 3] == stems.OUT                   # bar 2: F, not D#
+    assert W[0, 3] == stems.CLASH and W[0, 5] < stems.CLASH                  # bar 1 as it was (D# against E)
+    assert W[1, 5] == stems.CLASH and W[1, 3] == stems.OUT                   # bar 2: F, not D#
     held = dict(shot, steps=[0], hold=True, pr=[[8, 16, 2]])
     W, _ = stems.cycle_target(dict(state, slots=dict(STATE["slots"], os1=held)), 2, con=con)
-    assert W[0, 3] == stems.CHORD and W[0, 5] == stems.CHORD and W[1, 3] == stems.CHORD and W[1, 5] != stems.CHORD
+    assert W[0, 3] == stems.CLASH and W[0, 5] == stems.CLASH and W[1, 3] == stems.CLASH and W[1, 5] < stems.CLASH
     assert stems.clean_pr([[16, 40, 2]], 32) == [[16, 32, 2]]
 
 
@@ -564,3 +565,26 @@ def test_a_tracks_fit_follows_its_pitch_areas(mashup, monkeypatch):
     assert plain["fit"][0] > 0.9 and plain["fit"][1] > 0.9 and "pr" not in plain
     assert got["fit"][0] == plain["fit"][0] and got["fit"][1] < 0.3
     assert got["pr"] == [dict(a=16, b=32, semis=1, chord="Ab", deg="b6")]
+
+
+def test_chord_tones_of_two_tracks_a_semitone_apart_rub(mashup, monkeypatch):
+    """An F chord over a bass on A minor: E (the bass's fifth) and F (the other's root) are both chord tones, a semitone
+    apart. A 1-bar one-shot hits every bar over them; a sample on E and F used to score as well as one on the A and C
+    both chords share (all four tied at 1). Now the pair counts half, and the shared notes win."""
+    stems, con = mashup
+    from digitalcrate.reco import live
+    lib = stems.library()
+    monkeypatch.setattr(live, "policy", lambda s: "new")
+    _chords(monkeypatch, stems, lib, 1, ["F"])
+    _chords(monkeypatch, stems, lib, 3, ["Am"])
+    state = dict(STATE, key="C", slots=dict(STATE["slots"], bass=dict(stem="bass", track=3, bar0=0, n=4, k=1, off=0)))
+    W, _ = stems.cycle_target(state, 1, con=con)
+    assert W.shape == (1, 12)
+    assert W[0, 9] == W[0, 0] == stems.CHORD                          # A, C: in both chords
+    assert W[0, 4] == W[0, 5] == stems.CLASH                          # E, F: each a chord tone, rubbing
+    rows = [r for r in stems._oneshots(con)["rows"] if r["category"] != "Percussion"][:2]
+    _put_fine(con, rows[0]["path"], _fine(9, 0))                      # A and C
+    _put_fine(con, rows[1]["path"], _fine(4, 5))                      # E and F
+    stems._OS["n"] = -1
+    shared, rub = (stems.oneshot(state, 1, path=r["path"])["why"]["fit"] for r in rows)
+    assert shared > 0.9 and rub < 0.6

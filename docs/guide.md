@@ -77,7 +77,8 @@ Drum one-shots you add become pads in a step sequencer (16 steps a bar, 1 or 2 b
 - **Pads start on the hit** (most mined hits open with 20–40 ms of lead-in). Click a pad's name to trim, tune, shorten
   its decay, or open the full editor. Each pad has a volume fader; every change is heard immediately.
 - **🥁 slice into pads** cuts a drum loop at its hits, each on its step, ready to re-sequence.
-- **⇩ MIDI + rack** writes a Drum Rack of the pads and a MIDI clip of the pattern for Live.
+- **⇩ MIDI + rack** writes a Drum Rack of the pads and a MIDI clip of the pattern for Live: each pad at its level
+  here, each step's strength as the velocity that plays it at that level in Live's Drum Sampler.
 
 ## Mashup
 
@@ -164,6 +165,16 @@ Hover over the song for the full name and why that part was picked.
     (search "loop") **slices into pads**: the loop cut at its hits, a pad a hit on its step. **from a sketch**
     copies in the drum lane of a saved sketch: pads, pattern, swing, humanize, flams, trims, tune, decay, choke
     groups and takes.
+  - **Beats** (at the bottom of Edit) keeps a rack you like for another mashup. **save beat** stores the kit (each
+    pad's sample and sound settings) and the pattern (steps, strengths, flams, pins, length, swing, humanize) under a
+    name, with the tempo it was made at; saving under a name already used asks before replacing it. The list shows
+    this rack's kit first (outlined; the same samples in any order count as the same kit), then the kits that share
+    the most of its pads, then the rest. **name kit** names a kit once for all its beats, and new beats on it are
+    named after it. On each beat: **▶** tries it on this track (**keep**, or **back to my rack**), **use pattern**
+    keeps this rack's pads and gives each the steps of the beat's pad with the same sample, else one of the same
+    kind, and says which of the beat's pads had nowhere to go and which of yours went silent, **use beat** puts in
+    its pads and pattern, and **rename** and **×** (delete) ask first. Each change is a step of ↶ ↷ and undo.
+    **drum rack from a saved beat** beside **＋ add slot** starts a new rack track with a beat.
   - The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time. The
     track's die and **all** deal another kit and keep your pattern, names and flams with each kind of drum (**Keep on
     "all"** keeps the rack). Snapshots, undo, ↶ ↷, duplicate and saving keep everything. It has no harmony, so the
@@ -172,9 +183,15 @@ Hover over the song for the full name and why that part was picked.
     by default, a MIDI track with Live's Drum Rack: a pad for each of yours, named after it, playing a copy of its
     sample with its start and end, tune, decay, level, mute and choke group, and a pad for each take on the notes
     after it; each snapshot's pattern is a MIDI clip with every hit at its exact time (swing, humanize, flams) and
-    its strength as the velocity, so you can edit both in Live. **racks as audio** (beside the other export
-    choices, with a **?**) writes the pattern instead as an audio loop rendered as the mixer plays it, the safe
-    choice if Live refuses the set; with takes either kind of clip runs until they line up again (up to 6 cycles).
+    its strength as the velocity, so you can edit both in Live. **racks as Drum Racks, groove editable** (beside the
+    other export choices, with a **?**) puts the notes on the grid instead and the swing in a groove in the set's
+    Groove Pool ("DigitalCrate swing 25%"), so the groove's Timing changes the swing in Live (100% as here, 0%
+    straight) and its Random the humanize (Live's own randomness, set to the same spread as yours at the set's
+    tempo). A rack swung more than 50% can't be a groove in Live: its swing stays in its notes, and the export says
+    so. The pads' levels, velocities and decays are set to how Live's Drum Sampler was measured to play them, so the
+    rack sounds as it does here (within about a dB).
+    **racks as audio** writes the pattern as an audio loop rendered as the mixer plays it, the safe choice if Live
+    refuses the set; with takes every kind of clip runs until they line up again (up to 6 cycles).
 - **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
@@ -281,10 +298,12 @@ Hover over the song for the full name and why that part was picked.
   audio exactly as you hear them here, the echoes and reverb wrapped round the loop, each snapshot with its own
   settings; nothing to change in Live, and no harmonics, glue or master. **dry**, or FX switched off, leaves them
   out. The ducks and the blends between snapshots are not exported. A drum rack track becomes a Drum Rack with
-  MIDI clips (**racks as Drum Racks**, shown only when the mashup has one) or its pattern as an audio loop (**racks
+  MIDI clips, its swing and humanize in the notes (**racks as Drum Racks**, shown only when the mashup has one) or
+  in a groove you can change (**racks as Drum Racks, groove editable**), or its pattern as an audio loop (**racks
   as audio**). With MIDI the level an audio track keeps in its clips' gain (the make-up for the delay's and
   reverb's Dry/Wet, a snapshot's own level) is a Utility right after the Drum Rack. With **effects rendered**, or a
-  Live without a factory Drum Rack, racks are audio, and the message says so.
+  Live without a factory Drum Rack, racks are audio, and the message says so (without a groove to build on, the
+  groove form keeps the timing in the notes).
   [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.

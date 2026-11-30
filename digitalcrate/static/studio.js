@@ -883,7 +883,8 @@ $('sk').addEventListener('input',e=>{const t=e.target;if(t.dataset.dhuman!=null)
 $('sk').addEventListener('click',async e=>{const b=e.target.closest('[data-dmidi]');if(!b)return;e.stopPropagation();const l=SK.lanes[+b.dataset.dmidi];
  const name=(($('skname').value||'').trim()||SK.name||'Drums '+new Date().toISOString().slice(0,10))+' drums';b.textContent='exporting…';
  try{const r=await api('api/drums/export',{name,bpm:PROJ.bpm||120,bars:l.bars,swing:l.swing,
-   pads:l.pads.map(p=>({path:p.path,label:p.label||(S[p.i]||[])[F.sub]||'',steps:p.steps.slice(0,16*l.bars),flams:(p.flams||[]).slice(0,16*l.bars),choke:p.choke||0,mute:!!p.mute,start:p.start||0,end:p.end||null,tune:p.tune||0,decay:p.decay||0,takes:(p.takes||[]).slice(),pins:(p.pins||[]).slice(0,16*l.bars),order:p.order||'cycle',seed:p.seed||1}))});
+   pads:l.pads.map(p=>({path:p.path,label:p.label||(S[p.i]||[])[F.sub]||'',steps:p.steps.slice(0,16*l.bars),flams:(p.flams||[]).slice(0,16*l.bars),choke:p.choke||0,mute:!!p.mute,start:p.start||0,end:p.end||null,tune:p.tune||0,decay:p.decay||0,takes:(p.takes||[]).slice(),pins:(p.pins||[]).slice(0,16*l.bars),order:p.order||'cycle',seed:p.seed||1,
+     db:p.db||0,norm:p.norm||1,tknorm:Object.fromEntries((p.tk||[]).filter(t=>t&&t.path).map(t=>[t.path,t.norm||1]))}))});  // (each pad's level as drumHit plays it: its fader and its normalizing)
   b.textContent='⇩ MIDI + rack';toast(`rack + MIDI clip → ${r.dest.split('/').slice(-2).join('/')} · drop the rack on a track, then the clip`)}catch(err){b.textContent='⇩ MIDI + rack';toast('export failed: '+err.message)}},true);
 $('sk').addEventListener('input',e=>{const t=e.target;if(t.dataset.dswing!=null)SK.lanes[+t.dataset.dswing].swing=+t.value},true);
 // ---------- editing pads inside the drum lane: start on the hit, end, tune, decay (all live, no rendering)
@@ -2381,6 +2382,38 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   BL.replace = i => { const MX = H.MX; if (!MX.snaps[i]) return; MX.snaps[i] = BL.snapNow(); H.save(); H.draw(); };
 
+  // a new order of the snapshots: a transition stays with the two snapshots it joins when they are still neighbors,
+  // in that order; a new pair of neighbors starts afresh (as after a delete)
+  const retrans = (MX, before) => {
+    const kept = new Map(before.slice(0, -1).map((s, k) => [s, { next: before[k + 1], tr: MX.trans[k] }]));
+    MX.trans = MX.snaps.slice(0, -1).map((s, k) => { const o = kept.get(s); return o && o.next === MX.snaps[k + 1] && o.tr ? o.tr : { bars: 8, layers: {} }; });
+    BL.fixTrans(MX);
+  };
+  // move snapshot `from` to position `to` (the selected one stays selected, wherever it goes)
+  BL.move = (from, to) => {
+    const MX = H.MX, n = MX.snaps.length; if (!MX.snaps[from] || to < 0 || to >= n || to === from) return;
+    if (PB.on) { toast('close the play strip to change the order'); return; }
+    BL.keep();
+    const before = MX.snaps.slice(), sel = MX.snaps[MX.snapSel], [s] = MX.snaps.splice(from, 1);
+    MX.snaps.splice(to, 0, s); retrans(MX, before);
+    if (sel) MX.snapSel = MX.snaps.indexOf(sel);
+    H.save(); H.draw();
+  };
+  // a copy of snapshot i right after it, to build on: it becomes the one in the mixer
+  BL.duplicate = async i => {
+    const MX = H.MX; if (!MX.snaps[i]) return;
+    if (MX.snaps.length >= BL.MAX_SNAPS) { toast(`${BL.MAX_SNAPS} snapshots at most: delete one first`); return; }
+    if (PB.on) { toast('close the play strip first'); return; }
+    if (i === MX.snapSel) BL.keep();   // (what you changed on it goes with the copy too)
+    const before = MX.snaps.slice(), copy = JSON.parse(JSON.stringify(MX.snaps[i])), onward = MX.trans[i];
+    MX.snaps.splice(i + 1, 0, copy); retrans(MX, before);
+    if (onward && MX.trans[i + 1]) MX.trans[i + 1] = onward;   // (the way on from the original is now the way on from its copy)
+    if (MX.snapSel != null && MX.snapSel > i) MX.snapSel += 1;
+    if (MX.snapSel === i) { MX.snapSel = i + 1; H.save(); H.draw(); }   // (the mixer already holds it)
+    else await BL.recall(i + 1);
+    toast(`snapshot ${BL.LETTERS[i + 1]} is a copy of ${BL.LETTERS[i]}: what you change now is kept in ${BL.LETTERS[i + 1]}`);
+  };
+
   BL.remove = i => {
     const MX = H.MX; if (!MX.snaps[i]) return;
     MX.snaps.splice(i, 1);
@@ -2398,9 +2431,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       return d.length ? d.map(r => `<span class="sndot" style="--c:var(${BL.STEMVAR[r.stem] || '--mute'})"></span>${r.stem}`).join('') : '<span class="sub">same</span>';
     };
     return `<div class="snbar" id="snbar"><span class="snlab">snapshots</span>${MX.snaps.map((s, i) =>
-      `${i ? '<span class="snsep">›</span>' : ''}<button class="snchip${sel === i ? ' on' : ''}${MX.snapNext === i ? ' next' : ''}" data-sn="${i}" title="bring snapshot ${L[i]} back into the mixer"><b>${L[i]}</b>${label(i)}</button>`).join('')}
+      `${i ? '<span class="snsep">›</span>' : ''}<button class="snchip${sel === i ? ' on' : ''}${MX.snapNext === i ? ' next' : ''}" draggable="true" data-sn="${i}" title="bring snapshot ${L[i]} back into the mixer"><b>${L[i]}</b>${label(i)}</button>`).join('')}
      ${MX.loose ? `<span class="snsep">·</span><button class="snchip loose" id="snloose" title="what was in the mixer when you went to a snapshot, and isn't in any of them: click to bring it back (📸 then makes it a snapshot)"><b>✎</b>not in a snapshot</button>` : ''}
-     ${sel != null && sel < n ? `<button class="tbtn" id="snrep" title="write what is playing now over snapshot ${L[sel]}">↻ replace ${L[sel]}</button><button class="tbtn" id="sndel" title="delete snapshot ${L[sel]}">🗑</button>` : ''}
+     ${sel != null && sel < n ? `<button class="tbtn" id="snrep" title="write what is playing now over snapshot ${L[sel]}">↻ replace ${L[sel]}</button><button class="tbtn" id="sndup" title="a copy of snapshot ${L[sel]} right after it, to build on" ${n >= BL.MAX_SNAPS ? 'disabled' : ''}>⧉ duplicate</button><button class="tbtn" id="snleft" title="move snapshot ${L[sel]} one place earlier (or drag a snapshot to its place)" ${sel ? '' : 'disabled'}>◂</button><button class="tbtn" id="snright" title="move snapshot ${L[sel]} one place later" ${sel < n - 1 ? '' : 'disabled'}>▸</button><button class="tbtn" id="sndel" title="delete snapshot ${L[sel]}">🗑</button>` : ''}
      <button class="tbtn" id="sncap" title="keep every slot as it is now, as the next snapshot">📸 snapshot</button><span class="sub" id="snnote"></span><span style="flex:1"></span>
      ${n ? '<span class="sub">tempo and key belong to the strip</span>' : ''}<button class="pill" id="snplay" title="play the snapshots side by side and move from one to the next" ${n < 2 ? 'disabled' : ''}>▶ play strip</button></div>`;
   };
@@ -2919,6 +2952,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     H = BL.H = hooks;
     if (!H.MX.duck || !H.MX.snaps) BL.adopt(H.MX, {});
     const L = $('list');
+    // drag a snapshot onto another's place: before it when dropped on its left half, after it on its right
+    let snDrag = null;
+    L.addEventListener('dragstart', e => { const c = st.tab === 'M' && e.target.closest?.('[data-sn]'); if (!c) return; snDrag = +c.dataset.sn; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'snapshot'); });
+    const snSide = (c, e) => { const r = c.getBoundingClientRect(); return e.clientX < r.left + r.width / 2 ? 0 : 1; };
+    L.addEventListener('dragover', e => { const c = snDrag != null && e.target.closest?.('[data-sn]'); if (!c) return; e.preventDefault();
+      document.querySelectorAll('.snchip.dropbefore,.snchip.dropafter').forEach(x => x.classList.remove('dropbefore', 'dropafter'));
+      c.classList.add(snSide(c, e) ? 'dropafter' : 'dropbefore'); });
+    L.addEventListener('drop', e => { const c = snDrag != null && e.target.closest?.('[data-sn]'); if (!c) return; e.preventDefault();
+      const from = snDrag, at = +c.dataset.sn + snSide(c, e); snDrag = null; BL.move(from, at > from ? at - 1 : at); });
+    L.addEventListener('dragend', () => { snDrag = null; document.querySelectorAll('.snchip.dropbefore,.snchip.dropafter').forEach(x => x.classList.remove('dropbefore', 'dropafter')); });
     L.addEventListener('click', e => {
       if (st.tab !== 'M') return;
       const t = e.target.closest('button'); if (!t) return;
@@ -2930,6 +2973,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (t.id === 'snloose' || t.closest('#snloose')) { BL.unloose(); return; }
       if (t.id === 'snrep') { BL.replace(MX.snapSel); return; }
       if (t.id === 'sndel') { BL.remove(MX.snapSel); return; }
+      if (t.id === 'sndup') { BL.duplicate(MX.snapSel); return; }
+      if (t.id === 'snleft') { BL.move(MX.snapSel, MX.snapSel - 1); return; }
+      if (t.id === 'snright') { BL.move(MX.snapSel, MX.snapSel + 1); return; }
       if (t.id === 'snplay') { if (BL.keep()) H.save(); PB.open(0); return; }
       if (t.id === 'pbback') { PB.close(); return; }
       if (t.id === 'pbplay') { if (PB.playing && PB.auto) PB.setAuto(false); PB.play(!PB.playing); H.draw(); return; }
@@ -3612,6 +3658,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     return i + clamp((t - bars[i]) / (bars[i + 1] - bars[i]), 0, 1);
   };
   const cursors = { start: 'ew-resize', end: 'ew-resize', move: 'grab', out: 'pointer' };
+  // how many beats of a spliced loop play the song where the pointer is (two pieces of the same bars: 2)
+  const beatsAt = (g, clientX) => {
+    const r = waveBox(g.id)?.getBoundingClientRect(), L = TR.prLen(g.p);
+    if (!r || !r.width || !(g.p.cut && g.p.cut.length)) return 0;
+    const f = (clientX - r.left) / r.width;
+    let n = 0;
+    for (let s = 0; s < L; s += 4) if (prSpans(g.song, g.p, g.p._v, s, Math.min(L, s + 4)).some(([x0, x1]) => f >= x0 && f < x1)) n++;
+    return n;
+  };
   // pitch areas on a bass, vocals or other track: the beat (4 steps of the loop as it plays) under the pointer, or null
   // off the loop (inside: snapped to it, when `inside`); the area whose band (along the bottom) is under it
   const beatAt = (g, clientX, inside) => {
@@ -3639,7 +3694,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (!box || e.button !== 0 || e.target.closest('button')) return;
       const g = geometry(box);
       if (!g) return;
-      const { p, song, tAt } = g, x = e.clientX, s0 = e.shiftKey && !e.altKey && H.prOK(g.id, p) ? beatAt(g, x) : null;
+      const { p, song, tAt } = g, x = e.clientX;
+      if (e.shiftKey && !e.altKey && H.prOK(g.id, p) && beatsAt(g, x) > 1) {   // two pieces play these bars: which one is meant can't be told here
+        e.preventDefault(); toast('these bars play more than once in the splice: Shift-drag on the strip in the Splice panel to choose which'); return;
+      }
+      const s0 = e.shiftKey && !e.altKey && H.prOK(g.id, p) ? beatAt(g, x) : null;
       const mode = s0 != null ? 'area' : g.hit(x);   // Shift inside the loop: choosing a pitch area
       e.preventDefault();
       box.focus({ preventScroll: true });
@@ -3841,9 +3900,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const MAXT=36;  // tracks in a mashup
  const CLEANED=new Set(['other','vocals']);  // tracks with a Clean switch (its setting is the track's: a new part keeps it)
  HELP.fx=['Effects in the Live set','<b>effects as Live devices</b> (the default): the audio is exported without the effects, and Live\'s own devices are set to match, fitted to the mixer by measuring them in Live. On each track that uses them: EQ Eight, Delay, Hybrid Reverb (playing the mixer\'s own impulse response), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). With GLUE on, Drums, Tops and drum racks go into a group track with a Compressor; with MASTER on, the Main track gets an EQ Eight and two Compressors and its fader sits at -0.9 dB. You can change all of it in Live. It is close, not identical: the delay\'s echoes are a little duller around 4 to 5 kHz, and the compressors let go at their own pace. The devices are set as each track first plays; a snapshot\'s own settings are not carried.<br><br><b>effects rendered</b>: the exact but fixed alternative for EQ, delay and reverb. They are worked out here, as the mixer does, and written into each part\'s audio, the echoes and reverb that ring past the end of a loop coming round into its start, every snapshot\'s clip with its own settings. No devices; nothing to change in Live. Harmonics, glue and master are not in the audio.<br><br><b>dry</b>: no effects.<br><br>Not exported in any mode: the ducks (Live\'s devices can\'t follow the drums the way the mixer does) and the blends between snapshots.'];  // (the ? beside the export's effects select)
- HELP.racks=['Drum racks in the Live set','<b>racks as Drum Racks</b> (the default): each drum rack track becomes a MIDI track with Live\'s Drum Rack on it, a pad for each of your pads (and one for each of a pad\'s takes, on the next notes, named "take 2" and so on), playing a copy of its sample with its start and end, tune, decay, level, mute and choke group set as far as Live\'s Drum Sampler can. Each snapshot\'s pattern is a MIDI clip: every hit at its exact time, swing, humanize and flams included, its strength as the velocity. You can change the pattern and the pads in Live. It is close, not identical: the Drum Sampler\'s decay and velocity curves are its own.<br><br><b>racks as audio</b>: the pattern rendered here as a looping audio clip, exactly as the mixer plays it, but nothing to edit in Live. The safe choice if Live refuses the set.<br><br>With <b>effects rendered</b>, racks are always audio. Shown only when the mashup has a drum rack.'];  // (the ? beside the export's racks select)
+ HELP.racks=['Drum racks in the Live set','<b>racks as Drum Racks</b> (the default): each drum rack track becomes a MIDI track with Live\'s Drum Rack, a pad for each of your pads and takes playing its sample as set here (as far as Live\'s Drum Sampler can), and each snapshot\'s pattern a MIDI clip with swing, humanize and flams in the notes\' timing, where the mixer plays them. You can edit the notes and pads in Live; the swing is fixed in the notes.<br><br><b>racks as Drum Racks, groove editable</b>: the same, but the notes sit on the grid and the swing is a groove in the set\'s Groove Pool, named after it ("DigitalCrate swing 25%"), so in Live the groove\'s Timing sets the swing (100% as here, 0% straight) and its Random the humanize. Live\'s randomness is its own, not the same nudges as here, set to the same spread as your humanize. A rack swung more than 50% can\'t be a groove in Live: its swing stays in its notes.<br><br><b>racks as audio</b>: the pattern rendered here as a looping audio clip, exactly as the mixer plays it, with nothing to edit in Live. The safe choice if Live refuses the set.<br><br>With <b>effects rendered</b>, racks are always audio. Shown only when the mashup has a drum rack.'];  // (the ? beside the export's racks select)
  const exHasRack=()=>MX.order.some(id=>role(id)==='rack'&&MX.slots[id])||(MX.snaps||[]).some(sn=>sn&&Object.entries(sn.slots||{}).some(([id,q])=>q&&(q.stem==='rack'||(sn.roles||{})[id]==='rack'))),
-  exRkSaid=x=>x?` · ${x.tracks>1?`${x.tracks} drum racks`:'drum rack'} ${x.form==='midi'?'as Drum Racks with MIDI':'as audio'}${x.note?` (${String(x.note).replace(/^as audio: /,'')})`:''}`:'';
+  exRkSaid=x=>x?` · ${x.tracks>1?`${x.tracks} drum racks`:'drum rack'} ${x.form==='midi'?'as Drum Racks with MIDI':x.form==='groove'?`as Drum Racks with MIDI${x.grooves?` and ${x.grooves} groove${x.grooves>1?'s':''}`:''}`:'as audio'}${x.note?` (${String(x.note).replace(/^as audio: /,'')})`:''}`:'';
  const exFx=()=>['rendered','live','dry'].includes(MX.exFx)?MX.exFx:'live',
   exFxSaid=e=>{if(!e||typeof e!=='object'||e.mode==='dry')return 'dry'+(e&&e.note?` (${String(e.note).replace(/^none: /,'')})`:'');const l=['eq','delay','reverb'].filter(k=>e[k]).map(k=>`${k==='eq'?'EQ':k} on ${e[k]}`).join(', ');const x=e.extras||{},more=[x.harmonics?`harmonics on ${x.harmonics}`:'',x.duck?`duck on ${x.duck}`:'',x.glue?'glue':'',x.master?'master':''].filter(Boolean).join(', '),all=[l,more].filter(Boolean).join(', ');return all?`${all} ${e.mode==='live'?'as Live devices':'rendered in'}`:'no effects in use'};
  HELP.areas=['Pitch areas in the Live set','<b>areas rendered</b> (the default): each pitch area is shifted here and written into the part\'s audio, so it sounds exactly as in the mixer. In Live the clip plays its file untouched and shows no pitch envelope; the areas can\'t be changed there.<br><br><b>areas editable</b>: the audio is exported without the areas, and each one becomes a step in the clip\'s Transposition envelope (Clip View → Envelopes → Clip → Transposition). You can move, resize or retune the steps in Live. Live\'s Complex Pro warping does the shifting, so it sounds different from the mixer, usually less clean.<br><br>Shown only when the mashup has a pitch area.'];  // (the ? beside the export's areas select)
@@ -4464,7 +4523,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="mxpclen" data-mxpclen="${id}"><b>${Number(total.toFixed(2))} bar${total===1?'':'s'}</b> ${(()=>{const o=MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].buf&&!isOS(x)).map(x=>+(MX.slots[x].buf.duration/barLenM()).toFixed(2));if(!o.length)return'';
       const u=[...new Set(o)].sort((a,b)=>a-b),fits=u.every(v=>Number.isInteger(total/v)||Number.isInteger(v/total));
       return `<span class="${fits?'ok':'off'}">${fits?'lines up with':'does not line up with'} the other tracks (${u.join(', ')} bar${u.length===1&&u[0]===1?'':'s'})</span>`})()}</span></div>
-   <div class="mxpcstrip" data-mxpcstrip="${id}"><canvas></canvas><i></i>${cut.map((c,i)=>{const x=at/T*100,w=TR.pieceBars(c)/T*100;at+=TR.pieceBars(c);return `<span draggable="true" data-mxpci="${id}:${i}" class="${c[0]==null?'rest':''}" data-mxpchi="${i}" style="left:${x.toFixed(2)}%;width:${w.toFixed(2)}%;--pc:${col(i)}" title="drag to change the order"><b>${i+1}</b> ${name(c)}</span>`}).join('')}</div>
+   <div class="mxpcstrip" data-mxpcstrip="${id}"><canvas></canvas><i></i>${cut.map((c,i)=>{const x=at/T*100,w=TR.pieceBars(c)/T*100;at+=TR.pieceBars(c);return `<span draggable="true" data-mxpci="${id}:${i}" class="${c[0]==null?'rest':''}" data-mxpchi="${i}" style="left:${x.toFixed(2)}%;width:${w.toFixed(2)}%;--pc:${col(i)}" title="drag to change the order · Shift-drag across the strip: a pitch area"><b>${i+1}</b> ${name(c)}</span>`}).join('')}${stripBands(id,p)}</div>
    <div class="mxpcruler">${total<=48?Array.from({length:Math.ceil(total)},(_,b)=>`<span style="left:${(b/total*100).toFixed(2)}%">${b+1}</span>`).join(''):''}</div>
    <div class="mxpcs"><div class="mxpch"><span></span><span>from</span><span>length</span><span>speed</span><span>plays</span><span></span><span></span></div>
    ${cut.map(([b,l,rv,st,reps],i)=>`<div class="mxpc" data-mxpci="${id}:${i}" style="--pc:${col(i)}"><i draggable="true" title="drag to change the order"><u>⋮⋮</u>${i+1}</i>
@@ -4480,8 +4539,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    ${p.cut&&p.cut.length?`<button class="tbtn" data-mxpcoff="${id}" title="back to one stretch of the song, from the first piece">one stretch again</button>`:''}<button class="tbtn" data-mxsplice="${id}">done</button></div>
    <div class="sub" style="margin-top:6px">The pieces play one after the other. <b>⌥-click</b> the waveform to add the bar under the pointer (<b>⌥⇧</b> for a half bar); each piece has its number and color there.</div></div>`}
  // the spliced part's own waveform, cut at the joins and tinted piece by piece
+ // pitch areas on the strip of what plays (the loop as it plays, piece after piece): the one place where two pieces of
+ // the same bars can be told apart. Shift-drag across it chooses an area, snapped to beats; a band opens its menu
+ function stripBands(id,p){if(!prOK(id,p)||!(p.pr||[]).length)return'';const L=prLen(id,p);
+  return p.pr.map(([a,b,sm],k)=>`<b class="mxprb mxpcpr" data-mxpcband="${id}:${k}" style="left:${(a/L*100).toFixed(3)}%;width:${((b-a)/L*100).toFixed(3)}%" title="${barTxt(a,b)}: ${sm>0?'+':''}${sm} st · click to change it">${sm>0?'+':''}${sm}</b>`).join('')}
  function spliceDraw(id){const box=document.querySelector(`[data-mxpcstrip="${CSS.escape(id||'')}"]`),p=MX.slots[id];if(!box||!p)return;const c=box.querySelector('canvas'),dpr=devicePixelRatio||1,W=Math.round(c.clientWidth*dpr),H=Math.round(c.clientHeight*dpr);if(!W||!H)return;
-  c.width=W;c.height=H;const g=c.getContext('2d'),cut=cutOf(p),T=cutTotal(cut),fresh=p.buf&&!p._loading&&p._key&&p._key.endsWith('|'+cutKey(p))&&cutKey(p);
+  c.width=W;c.height=H;const g=c.getContext('2d'),cut=cutOf(p),T=cutTotal(cut),key=(p._key||'').replace(/\|p[^|]*$/,''),fresh=p.buf&&!p._loading&&key&&key.endsWith('|'+cutKey(p))&&cutKey(p);  // (a part with pitch areas: its key ends with them)
   let at=0;cut.forEach((pc,i)=>{const l=TR.pieceBars(pc),x0=Math.round(at/T*W),x1=Math.round((at+l)/T*W);at+=l;g.fillStyle='rgba(255,255,255,.04)';g.fillRect(x0,0,x1-x0,H);
    if(fresh||(!cutKey(p)&&p.buf)){const d=p.buf.getChannelData(0),per=d.length/W;g.fillStyle=TR.PIECE[i%TR.PIECE.length];
     for(let x=x0;x<x1;x++){let m=0;for(let k=Math.floor(x*per),e=Math.min(d.length,Math.floor((x+1)*per));k<e;k+=Math.max(1,Math.floor(per/40)))m=Math.max(m,Math.abs(d[k]));const h=Math.max(1,m*(H-18)*2.2);g.fillRect(x,18+(H-18-Math.min(H-18,h))/2,1,Math.min(H-18,h))}}
@@ -4559,7 +4622,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function draw(){if(drawing){drawAgain=true;return}drawing=true;const pcs=document.querySelector('.mxpcs'),pcTop=pcs?pcs.scrollTop:0;  // the piece list keeps its place: a change redraws it
   try{drawNow()}finally{drawing=false}
   if(pcTop){const el=document.querySelector('.mxpcs');if(el)el.scrollTop=pcTop}if(drawAgain){drawAgain=false;draw()}
-  if(MX.splice)requestAnimationFrame(()=>spliceDraw(MX.splice));if(MX.rkPe)rkWaves()}
+  if(MX.splice)requestAnimationFrame(()=>spliceDraw(MX.splice));if(MX.rkPe)rkWaves();if(MX._rkbFocus)rkRefocus()}
  function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L);
   if(MX.n===0){L.innerHTML=`<div class="empty">No songs are prepared for Mashup yet.<br>Run <code>digitalcrate stems</code> (about 2 minutes a song): it separates the sources of your favorites plus some random songs.</div>`;return}
   const row=id=>{
@@ -4619,12 +4682,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="mxfit" title="how well the pitched parts' notes agree, bar by bar, after shifting to the key (100% = the same notes)">${fit==null?'':`harmony fit <b style="color:${fit>=0.8?'var(--ok,#8fc98f)':fit>=0.65?'var(--acc)':'#d96c6c'}">${Math.round(fit*100)}%</b>`}</span>
     <span class="mxsaveg"><button id="mxnew" class="${MX._new&&Date.now()-MX._new<4000?'ask':''}" title="start a new mashup: an empty slate to build up track by track (what's saved stays saved)">${MX._new&&Date.now()-MX._new<4000?'sure?':'＋ new'}</button><input id="mxname" placeholder="name this combination" value="${esc(MX.name||'')}" style="width:150px"><button id="mxsave">💾 save</button>
     ${MX.saved&&MX.saved.length?`<select id="mxload"><option value="">open a saved one…</option>${MX.saved.map(m=>`<option ${m.name===MX.name?'selected':''}>${esc(m.name)}</option>`).join('')}</select>${MX.name&&MX.saved.some(m=>m.name===MX.name)?`<button id="mxrevert" title="back to “${esc(MX.name)}” as it was last saved: drops the changes made since">↺ revert</button><button id="mxdelsaved" title="delete the saved combination “${esc(MX.name)}”">🗑</button>`:''}`:''}</span>
-    <span class="mxsaveg" style="margin-left:0"><select id="mxexlay" title="where the clips go in the Live set: scenes puts each snapshot in a row of Session View (launch the row to recall it); arrangement lays the snapshots end to end">${[['session','scenes'],['arrangement','arrangement'],['both','both']].map(([v,l])=>`<option value="${v}" ${(MX.exLay||'session')===v?'selected':''}>${l}</option>`).join('')}</select><select id="mxexfx" title="what becomes of your EQ, delay and reverb in the Live set · with FX off here the set is dry">${[['live','effects as Live devices'],['rendered','effects rendered'],['dry','dry']].map(([v,l])=>`<option value="${v}" ${exFx()===v?'selected':''}>${l}</option>`).join('')}</select>${hq('fx')}<select id="mxexpr" ${MX.order.some(id=>MX.slots[id]&&(MX.slots[id].pr||[]).length)||(MX.snaps||[]).some(sn=>sn&&Object.values(sn.slots||{}).some(q=>q&&(q.pr||[]).length))?'':'hidden'} title="pitch areas in the Live set: rendered plays them exactly as here (the clip is not processed by Live); editable writes them as the clip's Transposition envelope, which you can change in Live, shifted by Live's Complex Pro warping">${[['baked','areas rendered'],['live','areas editable']].map(([v,l])=>`<option value="${v}" ${(MX.exPr||'baked')===v?'selected':''}>${l}</option>`).join('')}</select>${MX.order.some(id=>MX.slots[id]&&(MX.slots[id].pr||[]).length)||(MX.snaps||[]).some(sn=>sn&&Object.values(sn.slots||{}).some(q=>q&&(q.pr||[]).length))?hq('areas'):''}${exHasRack()?`<select id="mxexrk" title="drum rack tracks in the Live set: a Drum Rack with a MIDI clip you can edit in Live, or the pattern as a rendered audio loop (the safe choice)">${[['midi','racks as Drum Racks'],['audio','racks as audio']].map(([v,l])=>`<option value="${v}" ${(MX.exRk||'midi')===v?'selected':''}>${l}</option>`).join('')}</select>${hq('racks')}`:''}<select id="mxexbars" ${(MX.exLay||'session')==='session'?'hidden':''} title="how long each section is in the Live set's arrangement">${[4,8,16].map(b=>`<option value="${b}" ${(MX.exBars||8)===b?'selected':''}>${b} bars each</option>`).join('')}</select><button id="mxexport" title="a Live set of this mashup: a track per slot, each part a looping clip at the tempo; each snapshot a scene in Session View, or laid end to end in the arrangement; muted tracks come muted · asks where to save it, starting at Mashups/&lt;its name&gt; in your Ableton samples folder">⇩ Ableton</button></span>
+    <span class="mxsaveg" style="margin-left:0"><select id="mxexlay" title="where the clips go in the Live set: scenes puts each snapshot in a row of Session View (launch the row to recall it); arrangement lays the snapshots end to end">${[['session','scenes'],['arrangement','arrangement'],['both','both']].map(([v,l])=>`<option value="${v}" ${(MX.exLay||'session')===v?'selected':''}>${l}</option>`).join('')}</select><select id="mxexfx" title="what becomes of your EQ, delay and reverb in the Live set · with FX off here the set is dry">${[['live','effects as Live devices'],['rendered','effects rendered'],['dry','dry']].map(([v,l])=>`<option value="${v}" ${exFx()===v?'selected':''}>${l}</option>`).join('')}</select>${hq('fx')}<select id="mxexpr" ${MX.order.some(id=>MX.slots[id]&&(MX.slots[id].pr||[]).length)||(MX.snaps||[]).some(sn=>sn&&Object.values(sn.slots||{}).some(q=>q&&(q.pr||[]).length))?'':'hidden'} title="pitch areas in the Live set: rendered plays them exactly as here (the clip is not processed by Live); editable writes them as the clip's Transposition envelope, which you can change in Live, shifted by Live's Complex Pro warping">${[['baked','areas rendered'],['live','areas editable']].map(([v,l])=>`<option value="${v}" ${(MX.exPr||'baked')===v?'selected':''}>${l}</option>`).join('')}</select>${MX.order.some(id=>MX.slots[id]&&(MX.slots[id].pr||[]).length)||(MX.snaps||[]).some(sn=>sn&&Object.values(sn.slots||{}).some(q=>q&&(q.pr||[]).length))?hq('areas'):''}${exHasRack()?`<select id="mxexrk" title="drum rack tracks in the Live set: a Drum Rack with a MIDI clip you can edit in Live, its swing in the notes or in a groove you can change; or the pattern as a rendered audio loop (the safe choice)">${[['midi','racks as Drum Racks'],['groove','racks as Drum Racks, groove editable'],['audio','racks as audio']].map(([v,l])=>`<option value="${v}" ${(MX.exRk||'midi')===v?'selected':''}>${l}</option>`).join('')}</select>${hq('racks')}`:''}<select id="mxexbars" ${(MX.exLay||'session')==='session'?'hidden':''} title="how long each section is in the Live set's arrangement">${[4,8,16].map(b=>`<option value="${b}" ${(MX.exBars||8)===b?'selected':''}>${b} bars each</option>`).join('')}</select><button id="mxexport" title="a Live set of this mashup: a track per slot, each part a looping clip at the tempo; each snapshot a scene in Session View, or laid end to end in the arrangement; muted tracks come muted · asks where to save it, starting at Mashups/&lt;its name&gt; in your Ableton samples folder">⇩ Ableton</button></span>
     <button id="mxclear" class="${MX._clr&&Date.now()-MX._clr<4000?'ask':''}" title="a clean slate: empties every slot (locked ones too) and the snapshot strip. Saved combinations are not touched">${MX._clr&&Date.now()-MX._clr<4000?'sure?':'clear all'}</button></div>
    ${MX.ask?`<div class="mxask">The ${MX.snaps.length===1?'snapshot':MX.snaps.length+' snapshots'} above came with “${esc(MX.snapsOf)}”. Save “${esc(MX.ask)}” <button id="mxdropsn">without them</button> <button id="mxkeepsn">with them</button> <button id="mxaskno">cancel</button></div>`:''}
    ${BLEND.stripHTML()}
    ${MX.order.map(row).join('')}
-   ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x==='vox'?'vocal one-shot':x==='rack'?'drum rack':x}</option>`).join('')}</select><button id="mxadd" title="another track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button></div>`:''}
+   ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x==='vox'?'vocal one-shot':x==='rack'?'drum rack':x}</option>`).join('')}</select><button id="mxadd" title="another track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button>${MX.beats===undefined?(rkBeatsLoad(),''):(MX.beats||[]).length?`<select id="mxaddbeat" aria-label="A drum rack from a saved beat" title="a drum rack track playing a beat you saved: its pads and its pattern"><option value="">drum rack from a saved beat…</option>${MX.beats.map(g=>`<optgroup label="${esc(g.kit_name||'A kit')} · ${g.samples.length} pads">${g.beats.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('')}</optgroup>`).join('')}</select>`:''}</div>`:''}
    <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and pitched parts follow the key</div>
    <details class="mxsongs" id="mxsongs" ${MX.showSongs?'open':''}><summary>${MX.n==null?'':MX.n+' '}songs prepared for Mashup</summary>${songsHTML()}</details></div>`;
   const dt=$('mxsongs');if(dt)dt.ontoggle=async()=>{MX.showSongs=dt.open;if(dt.open){await refreshSongs();const el=dt.querySelector('.mxsl2');if(el)el.outerHTML=songsHTML();const sm=dt.querySelector('summary');if(sm)sm.textContent=`${MX.n} songs prepared for Mashup`}};
@@ -4632,6 +4695,17 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const L=$('list');
  let pressedButton=null;
  L.addEventListener('pointerdown',e=>{pressedButton=e.target.closest('button')});
+ {let sd=null;const beat=(box,x,L)=>{const r=box.getBoundingClientRect();return Math.max(0,Math.min(L-4,Math.floor((x-r.left)/r.width*L/4)*4))};
+  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const box=e.target.closest('[data-mxpcstrip]');if(!box)return;
+   const id=box.dataset.mxpcstrip,p=MX.slots[id];if(!p||!prOK(id,p))return;const band=e.target.closest('[data-mxpcband]');
+   if(band&&!e.shiftKey){e.preventDefault();const x=(p.pr||[])[+band.dataset.mxpcband.split(':')[1]];if(x)prOpen(id,x[0],x[1]);return}
+   if(!e.shiftKey)return;e.preventDefault();const Ln=prLen(id,p),s0=beat(box,e.clientX,Ln);sd={id,box,L:Ln,s0,s1:s0,ptr:e.pointerId}});
+  window.addEventListener('pointermove',e=>{if(!sd||e.pointerId!==sd.ptr)return;if(!sd.box.isConnected){const nb=document.querySelector(`[data-mxpcstrip="${CSS.escape(sd.id)}"]`);if(nb)sd.box=nb}
+   sd.s1=beat(sd.box,e.clientX,sd.L);const a=Math.min(sd.s0,sd.s1),b=Math.max(sd.s0,sd.s1)+4;let sel=sd.box.querySelector('.mxprsel');if(!sel){sel=document.createElement('em');sel.className='mxprsel';sd.box.appendChild(sel)}
+   sel.style.left=(a/sd.L*100)+'%';sel.style.width=((b-a)/sd.L*100)+'%';sel.textContent=barTxt(a,b)});
+  const end=e=>{if(!sd||e.pointerId!==sd.ptr)return;const d=sd;sd=null;d.box.querySelectorAll('.mxprsel').forEach(x=>x.remove());if(e.type!=='pointerup')return;
+   prOpen(d.id,Math.min(d.s0,d.s1),Math.min(d.L,Math.max(d.s0,d.s1)+4))};
+  window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)}
  L.addEventListener('click',async e=>{if(st.tab!=='M')return;let t=e.target.closest('button');
   // the mixer may redraw between the press and the release of a click (a part finished loading): the button under the
   // pointer was replaced, and the browser hands the click to the container instead. Take the button that's there now.
@@ -4778,7 +4852,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    t.disabled=true;t.textContent='where to save…';  // (said at once: the dialog is another window, and may open behind this one)
    try{const w=await api('api/stems/exportas',{name});if(w.to==null){draw();return}exTo=w.to}catch(err){toast('export: '+err.message);draw();return}  // (the Mac's save dialog, at the usual place and name: Enter keeps them)
    t.disabled=true;t.textContent='exporting…';
-   try{const r=await api('api/stems/export',{name,bpm:MX.bpm,key:MX.key||(MX.info&&MX.info.key)||null,sections:secs,bars:MX.exBars||8,layout:MX.exLay||'session',areas:MX.exPr||'baked',effects:MX.fx!==false?exFx():'dry',reverb:MX.reverb||null,glue:MX.glue.on!==false,master:MX.mast.on!==false,racks:MX.exRk==='audio'?'audio':'midi',to:exTo||undefined});
+   try{const r=await api('api/stems/export',{name,bpm:MX.bpm,key:MX.key||(MX.info&&MX.info.key)||null,sections:secs,bars:MX.exBars||8,layout:MX.exLay||'session',areas:MX.exPr||'baked',effects:MX.fx!==false?exFx():'dry',reverb:MX.reverb||null,glue:MX.glue.on!==false,master:MX.mast.on!==false,racks:['audio','groove'].includes(MX.exRk)?MX.exRk:'midi',to:exTo||undefined});
     {const done=new Set();secs.forEach(sc=>Object.entries(sc.slots||{}).forEach(([id,p])=>{const k=has(p)&&dwKey(id,p);if(k&&!done.has(k)){done.add(k);out('exported',id,null,p)}}))}
     toast(`Live set → ${exTo?exTo:`${r.dest}/${r.als}`} · ${r.tracks} tracks, ${r.layout==='arrangement'?`${r.sections} section${r.sections>1?'s':''} of ${r.bars} bars`:`${r.scenes} scene${r.scenes>1?'s':''} in Session View${r.layout==='both'?' and the arrangement':''}`}, ${exFxSaid(r.effects)}${r.areas?` · ${r.areas} pitch area${r.areas>1?'s':''} ${r.areas_as==='live'?'as clip envelopes':'rendered in'}`:''}${exRkSaid(r.racks)}`);if(exTo){const folder=exTo.replace(/\/[^/]*$/,''),tt=document.getElementById('toast');  // (saved somewhere else: offer to make that the usual place)
      tt.insertAdjacentHTML('beforeend',' <button id="mxexroot" title="from now on mashups are saved in this folder, each in a folder of its own">always save mashups in this folder</button>');clearTimeout(toast.t);toast.t=setTimeout(()=>{tt.hidden=true},15000);
@@ -4990,6 +5064,91 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="trgroup"><button type="button" class="tbtn trfine" data-rkedit="${id}" aria-expanded="${MX.rkOpen===id}" title="the pads and their steps, swing, takes, the kit finder">Edit</button><button type="button" class="tbtn trfine" data-rktall="${id}" aria-pressed="${!!p.tall}" title="${p.tall?'shorter: the lane back to its usual height':'taller: a row a pad, its name and its steps to click right here'}">↕</button></span><span class="trgroup">${mix}</span>${more}${shut}</div>
     ${lane}${TR.fxHTML(id)}</div>${rackHTML(id)}`}
  function rkSketches(){if(MX.rkSk)return;MX.rkSk=[];api('api/sketches').then(rows=>{MX.rkSk=(rows||[]).map(r=>{try{const stt=JSON.parse(r.state),l=(stt.lanes||[]).find(x=>x.type==='drums'&&(x.pads||[]).length);return l?{name:r.name,lane:l}:null}catch(e){return null}}).filter(Boolean);draw()}).catch(()=>{})}
+ // Saved beats (beats.py): a rack's kit (its pads and their sounds) and its pattern under a name, to bring into any
+ // rack later. MX.beats: every saved beat, grouped by kit (a kit: its pads' samples, in any order). In a rack's Edit
+ // panel, Beats lists this rack's kit's first, then the kits that share the most of its pads.
+ MX.rkBName={};
+ const rkKitOf=p=>[...new Set((p.pads||[]).map(x=>x.sample))].sort();
+ function rkBeatsLoad(){const tok=MX._bkTok=(MX._bkTok||0)+1;if(MX.beats===undefined)MX.beats=null;
+  return api('api/beats/list',{}).then(r=>{if(MX._bkTok===tok){MX.beats=r.kits||[];draw()}}).catch(()=>{if(MX.beats==null)MX.beats=[]})}
+ function rkBeatGroups(p){const have=new Set(rkKitOf(p));return (MX.beats||[]).map((g,i)=>({...g,i,shared:g.samples.filter(s=>have.has(s)).length,
+  exact:!!have.size&&g.samples.length===have.size&&g.samples.every(s=>have.has(s))})).sort((a,b)=>(b.exact-a.exact)||(b.shared-a.shared)||(a.i-b.i))}
+ // a new beat's name: the kit's name, else the rack's song, else "Beat", and the next free number
+ function rkBeatDefault(p){const g=rkBeatGroups(p)[0],base=(g&&g.exact&&g.kit_name)||p.title||'Beat',taken=new Set((MX.beats||[]).flatMap(g=>g.beats.map(b=>b.name)));
+  let k=1;while(taken.has(`${base} ${k}`))k++;return `${base} ${k}`}
+ const rkBeatRack=p=>({pads:rackPads(p),n:p.n||1,every:p.every||1,swing:p.swing||0,human:p.human||0,seed:p.seed||undefined,artist:p.artist||'',title:p.title||''});
+ // a saved beat's pads as a rack's (the whole beat: its sounds and its pattern)
+ const rkBeatPads=st=>(st.pads||[]).slice(0,RK_MAX).map(d=>{const x={...d,kind:RK_KINDS.includes(d.kind)?d.kind:'perc',name:d.name||d.sample.split('/').pop(),steps:(d.steps||[]).slice(),vel:{...(d.vel||{})},db:d.db||0,mute:!!d.mute};
+  ['flam','takes'].forEach(k=>{if(d[k])x[k]=d[k].slice()});if(d.pins)x.pins={...d.pins};return x});
+ function rkGroove(p,st){p.n=[1,2,4].includes(st.n)?st.n:1;p.every=[1,2,4].includes(st.every)?st.every:1;p.swing=st.swing||0;p.human=st.human||0;
+  p.seed=st.seed||(p.human?1+Math.floor(Math.random()*99999):undefined);p._next=null}
+ // use pattern: this rack keeps its pads; each of the beat's pads gives its steps to the pad with its sample, else to
+ // one of its kind (one pad each). -> what mapped and what did not
+ function rkMapPattern(p,st){const src=st.pads||[],got=new Map(),done=new Set(),out={sample:0,kind:0,lost:[],silent:[]};
+  [['sample',(x,d)=>x.sample===d.sample],['kind',(x,d)=>x.kind===(d.kind||'perc')]].forEach(([how,same])=>src.forEach((d,i)=>{if(done.has(i))return;
+   const j=p.pads.findIndex((x,k)=>!got.has(k)&&same(x,d));if(j<0)return;got.set(j,{d,how});done.add(i);out[how]++}));
+  src.forEach((d,i)=>{if(!done.has(i)&&(d.steps||[]).length)out.lost.push(d.label||d.kind||'perc')});
+  p.pads.forEach((x,j)=>{const m=got.get(j);delete x.flam;delete x.pins;
+   if(!m){if(x.steps.length)out.silent.push(rkLab(x));x.steps=[];x.vel={};return}
+   const d=m.d;x.steps=(d.steps||[]).slice();x.vel={...(d.vel||{})};if((d.flam||[]).length)x.flam=d.flam.slice();
+   if(m.how==='sample'&&d.pins&&(x.takes||[]).length)x.pins={...d.pins}});  // (a pin names a take: only kept on the same sample)
+  rkGroove(p,st);return out}
+ async function rkBeatGet(name){try{return await api('api/beats/get',{name})}catch(e){toast(`couldn't open “${name}”: ${e.message}`);return null}}
+ // how: 'beat' (its pads and pattern in place of the rack's), 'pattern' (the rack's pads play its pattern), 'try' (the
+ // beat, to hear it: keep, or back to the rack you had). Each is a step of the track's history (↶ goes back).
+ async function rkBeatUse(id,name,how){const p=MX.slots[id];if(!p?.pads)return;const b=await rkBeatGet(name);if(!b||MX.slots[id]!==p)return;const st=b.state;
+  hpush(id);if(how==='try'){if(!(MX.rkTry&&MX.rkTry.id===id))MX.rkTry={id,at:MX.hpos[id]??-1};MX.rkTry.name=name}else if(MX.rkTry&&MX.rkTry.id===id)MX.rkTry=null;
+  let msg;
+  if(how==='pattern'){if(!p.pads.length){toast('this rack has no pads: “use beat” brings the beat’s');return}const r=MX.rkMapped=rkMapPattern(p,st);
+   msg=`the pattern of “${name}”: ${r.sample} pad${r.sample===1?'':'s'} by sample, ${r.kind} by kind${r.lost.length?` · not mapped (no pad of that kind): ${r.lost.join(', ')}`:''}${r.silent.length?` · silent now: ${r.silent.join(', ')}`:''}`}
+  else{p.pads=rkBeatPads(st);rkGroove(p,st);p.artist=st.artist||'';p.title=st.title||name;
+   msg=how==='try'?`trying “${name}” on this track: keep it, or back to your rack (↶ also goes back)`:`“${name}” is in the rack · ↶ goes back`}
+  MX.rkPe=null;hpush(id);rkChanged(id,true);if(how==='try'&&!MX.on)play(true);toast(msg)}
+ async function rkBeatSave(id){const p=MX.slots[id];if(!p?.pads?.length){toast('an empty rack: nothing to save');return}
+  const name=(MX.rkBName[id]??rkBeatDefault(p)).trim();if(!name){toast('the beat needs a name');return}
+  const body={name,rack:rkBeatRack(p),bpm:MX.bpm};
+  try{let r=await api('api/beats/save',body);
+   if(r.exists){if(!confirm(`A beat called “${name}” is saved already. Replace it with this one?`))return;r=await api('api/beats/save',{...body,overwrite:true})}
+   delete MX.rkBName[id];await rkBeatsLoad();toast(`saved “${name}”: ${r.pads} pads, ${r.hits} hits`)}catch(e){toast("couldn't save the beat: "+e.message)}}
+ function rkBeatsHTML(id,p){const G=rkBeatGroups(p),all=G.reduce((a,g)=>a+g.beats.length,0),mine=G.filter(g=>g.exact).reduce((a,g)=>a+g.beats.length,0),tr=MX.rkTry&&MX.rkTry.id===id?MX.rkTry:null;
+  const open=MX.rkBeatsOpen??!p.pads.length,b1=b=>`${b.pads} pad${b.pads===1?'':'s'} · ${b.hits} hit${b.hits===1?'':'s'} · ${b.bars} bar${b.bars===1?'':'s'}${b.swing?` · swing ${Math.round(b.swing*100)}%`:''}${b.bpm?` · ${Math.round(b.bpm)} BPM`:''}`;
+  const btn=(k,b,label,tip)=>`<button class="tbtn" data-rkb${k}="${id}" data-beat="${esc(b.name)}" title="${tip}">${label}</button>`;
+  return `<details class="mxrkbeats" data-rkbeats="${id}" ${open?'open':''}><summary><b>Beats</b> <span class="sub">${all?`${all} saved${mine?` · ${mine} for this kit`:''}`:'none saved yet'}</span></summary>
+   <div class="mxrkctl"><input class="mxrkbname" data-rkbname="${id}" value="${esc(MX.rkBName[id]??rkBeatDefault(p))}" maxlength="60" aria-label="Beat name"><button class="tbtn" data-rkbsave="${id}" ${p.pads.length?'':'disabled'} title="keep this rack's pads, their sounds and the pattern under this name (the same name again replaces it, after asking)">save beat</button>
+    <span class="sub">at ${Math.round(MX.bpm||100)} BPM</span></div>
+   ${tr?`<div class="mxrkctl mxrktry"><span>Trying “${esc(tr.name||'')}”</span><button class="tbtn" data-rkbkeep="${id}" title="keep it in the rack">keep</button><button class="tbtn" data-rkbback="${id}" title="the rack as it was before you tried beats">back to my rack</button></div>`:''}
+   ${G.map(g=>`<div class="mxrkbk${g.exact?' mine':''}"><div class="mxrkbkh"><b>${esc(g.kit_name||(g.exact?'This kit':'A kit'))}</b><span class="sub">${g.exact?"this rack's kit":g.shared?`uses ${g.shared} of these pads`:'other pads'} · ${g.samples.length} pad${g.samples.length===1?'':'s'}</span>
+     <button class="tbtn" data-rkbkit="${id}" data-bkit="${g.kit}" data-bkname="${esc(g.kit_name||'')}" title="give this kit a name (on all its beats)">name kit</button></div>
+    ${g.beats.map(b=>`<div class="mxrkb" data-rkbrow="${esc(b.name)}">${btn('try',b,'▶',"hear it on this track: it goes into the rack (keep it, or back to your rack)")}<span class="mxrkbn" title="${esc(b.name)}">${esc(b.name)}</span><span class="sub">${b1(b)}</span>
+     ${btn('pat',b,'use pattern',"this rack's pads play its pattern: each pad takes the steps of the pad with its sample, else of its kind")}${btn('use',b,'use beat','its pads and pattern in place of these')}${btn('ren',b,'rename','rename this beat')}${btn('del',b,'×','delete this beat')}</div>`).join('')}</div>`).join('')}
+  </details>`}
+ function rkRefocus(){const id=MX._rkbFocus,el=id&&document.querySelector(`[data-rkbname="${CSS.escape(id)}"]`);if(el&&document.activeElement!==el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}}
+ // a new drum rack track from a saved beat (＋ add slot's "drum rack from a saved beat")
+ async function rkNewFromBeat(name){const b=await rkBeatGet(name);if(!b)return;const id='s'+Date.now().toString(36);
+  MX.order.push(id);MX.roles[id]='rack';MX.slots[id]={stem:'rack',db:-2,pads:[],n:1,every:1,artist:'',title:'',since:performance.now(),_next:null};
+  const p=MX.slots[id];p.pads=rkBeatPads(b.state);rkGroove(p,b.state);p.artist=b.state.artist||'';p.title=b.state.title||name;
+  hpush(id);rkChanged(id,true);if(!MX.on)play(true);toast(`a drum rack with “${name}”`)}
+ // (the state is taken on the click itself too: a redraw between the click and its toggle event, as the beats list loading
+ // draws, would put the section back as it was and lose the click)
+ L.addEventListener('click',e=>{const sm=st.tab==='M'&&e.target.closest&&e.target.closest('details[data-rkbeats]>summary');if(!sm)return;const d=sm.parentElement;MX.rkBeatsOpen=!d.open},true);
+ L.addEventListener('toggle',e=>{const d=e.target;if(st.tab!=='M'||!d.matches||!d.matches('details[data-rkbeats]'))return;const was=MX.rkBeatsOpen;MX.rkBeatsOpen=d.open;if(d.open&&was!==true)rkBeatsLoad()},true);
+ L.addEventListener('input',e=>{const ds=e.target.dataset||{};if(st.tab!=='M'||ds.rkbname==null)return;MX.rkBName[ds.rkbname]=e.target.value;MX._rkbFocus=ds.rkbname});
+ L.addEventListener('focusout',e=>{if((e.target.dataset||{}).rkbname!=null&&e.relatedTarget)MX._rkbFocus=null});
+ L.addEventListener('keydown',e=>{const ds=e.target.dataset||{};if(st.tab==='M'&&ds.rkbname!=null&&e.key==='Enter'){e.preventDefault();rkBeatSave(ds.rkbname)}});
+ L.addEventListener('change',e=>{if(st.tab!=='M'||e.target.id!=='mxaddbeat'||!e.target.value)return;const v=e.target.value;e.target.value='';rkNewFromBeat(v)});
+ L.addEventListener('click',async e=>{if(st.tab!=='M'||!e.target.closest)return;const t=e.target.closest('[data-rkbsave],[data-rkbtry],[data-rkbpat],[data-rkbuse],[data-rkbren],[data-rkbdel],[data-rkbkit],[data-rkbkeep],[data-rkbback]');if(!t||t.disabled)return;
+  const ds=t.dataset,name=ds.beat;
+  if(ds.rkbsave){MX._rkbFocus=null;rkBeatSave(ds.rkbsave);return}
+  if(ds.rkbtry){rkBeatUse(ds.rkbtry,name,'try');return}
+  if(ds.rkbpat){rkBeatUse(ds.rkbpat,name,'pattern');return}
+  if(ds.rkbuse){rkBeatUse(ds.rkbuse,name,'beat');return}
+  if(ds.rkbkeep){MX.rkTry=null;draw();return}
+  if(ds.rkbback){const r=MX.rkTry;MX.rkTry=null;if(r&&r.id===ds.rkbback&&r.at>=0){MX.rkPe=null;await hgo(r.id,r.at-(MX.hpos[r.id]??-1))}draw();return}
+  try{
+   if(ds.rkbren){const nw=window.prompt?prompt('Rename the beat',name):null;if(!nw||!nw.trim()||nw.trim()===name)return;await api('api/beats/rename',{name,new:nw.trim()});if(MX.rkTry&&MX.rkTry.name===name)MX.rkTry.name=nw.trim()}
+   else if(ds.rkbdel){if(!confirm(`Delete the beat “${name}”?`))return;await api('api/beats/delete',{name})}
+   else if(ds.rkbkit){const nw=window.prompt?prompt('Name this kit',ds.bkname||''):null;if(nw==null)return;await api('api/beats/kit',{kit:ds.bkit,name:nw})}
+   await rkBeatsLoad()}catch(err){toast(err.message)}});
  // a pad's own settings (▸ beside its name): its kind, trim, tune, decay, choke group, takes, copy and paste, a kit around it
  function rkPadHTML(id,p,x,j){const at=`${id}:${j}`,ms=Math.round((x.start||0)*1000),dec=x.decay||0,T=x.takes||[];
   const takes=T.length?`<span class="sub">takes</span>${[x.sample,...T].map((q,w)=>`<span class="dtkb"><button class="tbtn" data-rktkplay="${at}:${w}" title="hear take ${w+1}">▶ ${w+1}${w?'':' main'}</button>${w?`<button class="tbtn" data-rktkmain="${at}:${w}" title="make take ${w+1} the pad's own sample (the others stay as takes)">★</button>`:''}</span>`).join('')}
@@ -5025,7 +5184,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      <button class="tbtn" data-rkswap="${id}:${j}" title="another ${esc(x.kind)} from the same song (or the one that sounds most like this kit when it has no more)">${TR.DIE}</button>
      <div class="mxrksteps" style="--n:${n*16}">${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));return `<button class="mxst${L.cls}${k%16===0?' bar':k%4===0?' beat':''}" data-rkstep="${id}:${j}:${k}"${L.attrs} title="${rkTip(x,k,on.has(k))}"></button>`}).join('')}<i class="mxrkph" data-rkph="${id}"></i></div>
      <input type="range" min="-24" max="6" step="0.5" value="${x.db||0}" data-rkdb="${id}:${j}" aria-label="Pad volume" title="${dbv(x.db)}"><button class="tbtn${x.mute?' on':''}" data-rkmute="${id}:${j}" title="mute this pad">M</button><button class="tbtn" data-rkrm="${id}:${j}" title="take this pad out">×</button></div>${pe?rkPadHTML(id,p,x,j):''}`}).join('')}
-   <div class="mxrkadd">${p.pads.length<RK_MAX?`<input id="rkq" data-rkq="${id}" placeholder="+ pad: search your drum hits (kick, snare, hat, an artist, a song…) · a drum loop: slice it into pads" value="${esc(MX.rkQ||'')}">${found.map(i=>`<button class="tbtn" data-rkadd="${id}:${i}" title="${esc(rkName(i))}"><b>${esc(rkKind(S[i][F_.sub]))}</b> ${esc(rkName(i))}</button>`).join('')}${loops.map(i=>`<button class="tbtn" data-rkslice="${id}:${i}" title="cut ${esc(rkName(i))} at its hits: a pad a hit, each on its step (in place of these pads)"><b>loop</b> ${esc(rkName(i))} · slice into pads</button>`).join('')}${q&&!found.length&&!loops.length?'<span class="sub">no drum hit like that</span>':''}`:`<span class="sub">a rack holds ${RK_MAX} pads</span>`}</div>${rkFindHTML(id)}</div>`}
+   <div class="mxrkadd">${p.pads.length<RK_MAX?`<input id="rkq" data-rkq="${id}" placeholder="+ pad: search your drum hits (kick, snare, hat, an artist, a song…) · a drum loop: slice it into pads" value="${esc(MX.rkQ||'')}">${found.map(i=>`<button class="tbtn" data-rkadd="${id}:${i}" title="${esc(rkName(i))}"><b>${esc(rkKind(S[i][F_.sub]))}</b> ${esc(rkName(i))}</button>`).join('')}${loops.map(i=>`<button class="tbtn" data-rkslice="${id}:${i}" title="cut ${esc(rkName(i))} at its hits: a pad a hit, each on its step (in place of these pads)"><b>loop</b> ${esc(rkName(i))} · slice into pads</button>`).join('')}${q&&!found.length&&!loops.length?'<span class="sub">no drum hit like that</span>':''}`:`<span class="sub">a rack holds ${RK_MAX} pads</span>`}</div>${rkFindHTML(id)}${rkBeatsHTML(id,p)}</div>`}
  // the kit finder for a rack: around one pad (build a kit around this) or the whole kit (complete the kit)
  async function rkFind(id,keep,anchor){const p=MX.slots[id];if(!p?.pads)return;const prev=MX.rkFind&&MX.rkFind.id===id&&keep?MX.rkFind:{};
   const f=MX.rkFind={...prev,id,anchor:anchor!==undefined?anchor:prev.anchor||null,loading:true,missing:keep?prev.missing:null,off:keep?prev.off||{}:{},hidden:prev.hidden||new Set(),steer:prev.steer||{},all:!!prev.all};draw();
@@ -5049,7 +5208,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  L.addEventListener('click',async e=>{if(st.tab!=='M'||!e.target.closest)return;
   const t=e.target.closest('[data-rkedit],[data-rkstep],[data-rkplay],[data-rkswap],[data-rkmute],[data-rkrm],[data-rkadd],[data-rkclear],[data-rktall],[data-rkpe],[data-rkdouble],[data-rkstarter],[data-rkfind],[data-rkfclose],[data-rkfuse],[data-rkslice],[data-rkkit],[data-rkcopy],[data-rkpaste],[data-rktakes],[data-rktkplay],[data-rktkmain],[data-rktkseed],[data-rkunpin],[data-rktkoff],[data-rkpstart],[data-rkpend],[data-rkfplay],[data-rkfsteer],[data-rkfno],[data-rkfmore],[data-rkfadd]');if(!t)return;
   const ds=t.dataset,at=v=>{const [id,j,k]=v.split(':');return {id,p:MX.slots[id],j:+j,k:+k,x:MX.slots[id]?.pads?.[+j],how:k}};
-  if(ds.rkedit){MX.rkOpen=MX.rkOpen===ds.rkedit?null:ds.rkedit;MX.rkQ='';MX.rkPe=null;if(MX.rkOpen)rkSketches();draw();return}
+  if(ds.rkedit){MX.rkOpen=MX.rkOpen===ds.rkedit?null:ds.rkedit;MX.rkQ='';MX.rkPe=null;if(MX.rkOpen){rkSketches();rkBeatsLoad()}draw();return}
   if(ds.rktall){const p=MX.slots[ds.rktall];if(!p)return;p.tall=!p.tall||undefined;save();draw();return}
   if(ds.rkclear){const p=MX.slots[ds.rkclear];if(!p?.pads)return;p.pads.forEach(x=>{x.steps=[];x.vel={};delete x.flam;delete x.pins});rkChanged(ds.rkclear);return}
   if(ds.rkdouble){const p=MX.slots[ds.rkdouble];if(!p?.pads||(p.n||1)>=4)return;rkSetLen(p,(p.n||1)*2);rkChanged(ds.rkdouble);return}
@@ -5234,7 +5393,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const i=el?el.dataset.mxpci.split(':')[1]:null;box.querySelectorAll('[data-mxpci]').forEach(x=>x.classList.toggle('hi',i!=null&&x.dataset.mxpci.split(':')[1]===i))});
  // drag to rearrange: a splice's pieces (its blocks, or the numbers of its rows), and the tracks (by their names)
  let dragged=null;
- document.addEventListener('dragstart',e=>{if(st.tab!=='M'||!e.target.closest)return;const pc=e.target.closest('[data-mxpci]'),tr=e.target.closest('[data-mxtrdrag]');
+ document.addEventListener('dragstart',e=>{if(st.tab!=='M'||!e.target.closest)return;if(e.shiftKey&&e.target.closest('[data-mxpcstrip]')){e.preventDefault();return}  // (Shift: choosing a pitch area there)
+ const pc=e.target.closest('[data-mxpci]'),tr=e.target.closest('[data-mxtrdrag]');
   if(pc){const [id,i]=pc.dataset.mxpci.split(':');dragged={kind:'piece',id,i:+i}}else if(tr)dragged={kind:'track',id:tr.dataset.mxtrdrag};else return;
   e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain','')}catch(err){}});
  const dropAt=e=>{if(!dragged||!e.target.closest)return null;
@@ -5255,7 +5415,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   order.splice(order.indexOf(to.id)+(after?1:0),0,d.id);MX.order=order;save();markSave();draw()});
  // an open search closes with Esc from anywhere, or a click outside it
  window.addEventListener('keydown',e=>{if(st.tab==='M'&&e.key==='Escape'&&(MX.find||MX.best||MX.pr)){MX.find=null;MX.best=null;MX.pr=null;draw()}});
- document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest(`.mxprm,[data-mxprband],[data-mxpropen],.mxsax,.mxsg,[data-mxsolo],[data-mxmute],[data-mxdb],[data-mxrow="${CSS.escape(MX.pr.id)}"]`))return;MX.pr=null;setTimeout(draw,0)},true);
+ document.addEventListener('pointerdown',e=>{if(st.tab!=='M'||!MX.pr||!e.target.closest)return;if(e.target.closest(`.mxprm,[data-mxprband],[data-mxpropen],.mxsax,.mxsg,[data-mxpcstrip],[data-mxsolo],[data-mxmute],[data-mxdb],[data-mxrow="${CSS.escape(MX.pr.id)}"]`))return;MX.pr=null;setTimeout(draw,0)},true);
  // choosing a pitch area: Shift-drag across a one-shot or pad track's steps, or a plain drag along its bar numbers or
  // over its waveform, snapped to 16ths (with ⌥ held as the drag starts: to a quarter of a 16th). It is a drag once the pointer reaches another step (a Shift-click on one step still cycles how much it
  // plays). A click on an area's band opens its menu again.

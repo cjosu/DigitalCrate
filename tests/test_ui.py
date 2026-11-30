@@ -4456,15 +4456,16 @@ def test_a_pitch_area_on_a_quarter_step(site, page):
     os = _keys_shot(page)
     page.evaluate(f"(async()=>{{CRATE.mxPlay(false);const p=CRATE.MX.slots['{os}'];p.steps=[0];p.trim=null;p.hold=false;delete p.pr;p._next=null;await CRATE.mxSync()}})()")
     page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
+    page.wait_for_timeout(600)                                                    # (nothing redraws the row under the drag on a slow machine)
     L = page.evaluate(f"16*CRATE.MX.slots['{os}'].n")
     grid = page.locator(f'[data-mxwave="{os}"] .mxsg').bounding_box()
     wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()
     x = lambda step: grid["x"] + grid["width"] * step / L
     y = wave["y"] + wave["height"] / 2
     page.keyboard.down("Alt")
-    page.mouse.move(x(8.6), y); page.mouse.down()
-    page.mouse.move(x(9.1), y, steps=5)
-    assert "bar 1.3.1½ to 1.3.2¼" in page.inner_text(f'[data-mxwave="{os}"] .trtip')
+    page.mouse.move(x(8.6), y); page.mouse.down(); page.wait_for_timeout(80)
+    page.mouse.move(x(9.1), y, steps=10)
+    page.wait_for_function(f"(document.querySelector('[data-mxwave=\"{os}\"] .trtip')?.textContent||'').includes('bar 1.3.1½ to 1.3.2¼')", timeout=5000)
     page.mouse.up(); page.keyboard.up("Alt")
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8.5, 9.25]
@@ -5041,19 +5042,28 @@ def test_a_drum_rack_in_the_play_strip(site, page):
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2")    # B: the rack comes in
     page.evaluate(f"(()=>{{const p={slot};p.pads[0].steps=[0,5,9,13];p.pads[0].vel={{}}}})()")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===3")    # C: its pattern changes
-    # the export: the racks select, and what it sends
+    # the export: the racks select (three forms, each explained by its ?), and what it sends
     assert page.is_visible("#mxexrk") and page.input_value("#mxexrk") == "midi"
-    page.select_option("#mxexrk", "audio")
-    sent = []
-    def _grab(route):
-        sent.append(json.loads(route.request.post_data))
-        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=5, clips=9, sections=3, bars=8, layout="session", scenes=3,
-                                                       racks=dict(form="audio", tracks=1))))
-    page.route("**/api/stems/export", _grab)
-    page.click("#mxexport")
-    page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
-    page.unroute("**/api/stems/export")
-    assert sent[0]["racks"] == "audio" and "drum rack as audio" in page.inner_text("#toast")
+    assert page.eval_on_selector_all("#mxexrk option", "os=>os.map(o=>[o.value,o.textContent])") == [
+        ["midi", "racks as Drum Racks"], ["groove", "racks as Drum Racks, groove editable"], ["audio", "racks as audio"]]
+    page.click('#mxexrk + [data-help="racks"]')
+    page.wait_for_selector("#helppop:not([hidden])")
+    said = page.inner_text("#helppop")
+    assert all(x in said for x in ("racks as Drum Racks", "groove editable", "Timing", "Random", "racks as audio"))
+    page.keyboard.press("Escape")
+    for form, toast in (("groove", "drum rack as Drum Racks with MIDI and 1 groove"), ("audio", "drum rack as audio")):
+        page.select_option("#mxexrk", form)
+        sent = []
+        def _grab(route):
+            sent.append(json.loads(route.request.post_data))
+            route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=5, clips=9, sections=3, bars=8, layout="session", scenes=3,
+                                                           racks=dict(form=form, tracks=1, **({"grooves": 1} if form == "groove" else {})))))
+        page.route("**/api/stems/export", _grab)
+        page.evaluate("document.querySelector('#toast').textContent=''")
+        page.click("#mxexport")
+        page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
+        page.unroute("**/api/stems/export")
+        assert sent[0]["racks"] == form and toast in page.inner_text("#toast")
     assert any(sec["slots"].get(rid, {}).get("pads") for sec in sent[0]["sections"])
     # the strip
     page.click("#snplay")
@@ -5183,3 +5193,187 @@ def test_a_drum_rack_kit_finder_slices_and_copies(site, page):
     page.click("#mxall")
     page.wait_for_function(f"{slot}.since!==1&&{RACK_READY}({slot})", timeout=90000)
     assert page.evaluate(f"{slot}.pads.some(x=>x.label==='Low')")
+
+
+def _set_pads(page, rid, pads, n=1):
+    """A rack's pads set by hand (sample, kind, steps), loaded. -> nothing"""
+    page.evaluate("""([rid,pads,n])=>{const p=CRATE.MX.slots[rid];p.pads=pads.map(([sample,kind,steps])=>({sample,name:sample.split('/').pop(),kind,steps,vel:{},db:0,mute:false}));
+      p.n=n;p._next=null;CRATE.mxSave();return CRATE.mxSync()}""", [rid, pads, n])
+    page.wait_for_function(f"{RACK_READY}(CRATE.MX.slots['{rid}'])", timeout=30000)
+
+
+def test_a_drum_rack_saves_beats_and_plays_them_again(site, page):
+    """Edit's Beats: save the rack's kit and pattern under a name (the same name again asks first), listed under its
+    kit, marked as this rack's kit whatever the pads' order. Another rack uses a beat's pattern on its own pads (by
+    sample, else by kind, saying what did not map) or the whole beat; ▶ tries one (back to your rack after);
+    ↶ undoes; ＋ add slot starts a rack from a saved beat; rename and delete ask."""
+    _mixer(site, page)
+    page.evaluate("CRATE.mxPlay(false)")
+    P = page.evaluate("S.filter(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot').slice(0,5).map(s=>s[F.path])")
+    assert len(P) >= 4
+    rid, row, slot = _rack(page)
+    page.evaluate("CRATE.mxPlay(false)")
+    _set_pads(page, rid, [[P[0], "kick", [0, 8]], [P[1], "snare", [4, 12]], [P[2], "hat", [2, 6, 10, 14]]])
+    page.evaluate(f"{slot}.swing=0.2")
+    page.click(f"{row} button[data-rkedit]")
+    page.click(f'details[data-rkbeats="{rid}"] > summary')
+    box = f'[data-rkbname="{rid}"]'
+    page.wait_for_selector(box)
+    assert page.input_value(box)                                                   # a name to start from
+    page.fill(box, "Unit beat A")
+    page.click(f'[data-rkbsave="{rid}"]')
+    mine = f'[data-rkbeats="{rid}"] .mxrkbk.mine [data-rkbrow="Unit beat A"]'
+    page.wait_for_selector(mine, timeout=10000)
+    assert "3 pads · 8 hits · 1 bar · swing 20%" in page.inner_text(mine)
+    # the same name again: replaced only after a yes
+    page.evaluate(f"{slot}.pads[0].steps=[0,8,10]")
+    page.fill(box, "Unit beat A")
+    page.once("dialog", lambda d: d.dismiss())
+    page.click(f'[data-rkbsave="{rid}"]'); page.wait_for_timeout(500)
+    assert page.evaluate("CRATE.api('api/beats/get',{name:'Unit beat A'}).then(b=>b.hits)") == 8
+    page.fill(box, "Unit beat A")
+    page.once("dialog", lambda d: d.accept())
+    page.click(f'[data-rkbsave="{rid}"]')
+    page.wait_for_function("CRATE.api('api/beats/get',{name:'Unit beat A'}).then(b=>b.hits===9)", timeout=10000)
+    page.once("dialog", lambda d: d.accept("Unit kit"))                            # a kit's own name: the next beat's name starts from it
+    page.click(f'[data-rkbeats="{rid}"] .mxrkbk.mine [data-rkbkit]')
+    page.wait_for_function(f"document.querySelector('{box}').value==='Unit kit 1'", timeout=10000)
+    assert page.inner_text(f'[data-rkbeats="{rid}"] .mxrkbk.mine .mxrkbkh b') == "Unit kit"
+    page.click(f"{row} button[data-rkedit]")                                       # (done)
+    # another rack, the same kit in another order, no steps: use pattern puts each pad's steps back by its sample
+    rid2, row2, slot2 = _rack(page)
+    page.evaluate("CRATE.mxPlay(false)")
+    _set_pads(page, rid2, [[P[2], "hat", []], [P[0], "kick", []], [P[1], "snare", []]], n=2)
+    page.click(f"{row2} button[data-rkedit]")
+    page.wait_for_selector(f'[data-rkbeats="{rid2}"] .mxrkbk.mine [data-rkbrow="Unit beat A"]', timeout=10000)
+    page.click(f'[data-rkbpat="{rid2}"][data-beat="Unit beat A"]')
+    page.wait_for_function(f"{slot2}.pads[1].steps.length===3")
+    assert page.evaluate(f"{slot2}.pads.map(x=>[x.sample,x.steps])") == [[P[2], [2, 6, 10, 14]], [P[0], [0, 8, 10]], [P[1], [4, 12]]]
+    assert page.evaluate(f"[{slot2}.n,{slot2}.swing,CRATE.MX.rkMapped]") == [1, 0.2, dict(sample=3, kind=0, lost=[], silent=[])]
+    page.click(f'{row2} [data-mxhist="{rid2}:-1"]')                                 # ↶: the rack as it was
+    page.wait_for_function(f"{slot2}.pads.every(x=>!x.steps.length)&&{slot2}.n===2", timeout=10000)
+    # a kit that differs: the kick by its sample, a snare by its kind; the hat has no pad here, the tom loses its steps
+    _set_pads(page, rid2, [[P[0], "kick", []], [P[3], "snare", []], [P[4] if len(P) > 4 else P[3], "tom", [3]]])
+    page.click(f"{row2} button[data-rkedit]"); page.click(f"{row2} button[data-rkedit]")
+    page.wait_for_selector(f'[data-rkbeats="{rid2}"] [data-rkbrow="Unit beat A"]')
+    assert page.locator(f'[data-rkbeats="{rid2}"] .mxrkbk.mine').count() == 0
+    assert "uses 1 of these pads" in page.inner_text(f'[data-rkbeats="{rid2}"] .mxrkbk:has([data-rkbrow="Unit beat A"])')
+    page.click(f'[data-rkbpat="{rid2}"][data-beat="Unit beat A"]')
+    page.wait_for_function(f"{slot2}.pads[1].steps.length===2")
+    assert page.evaluate(f"{slot2}.pads.map(x=>x.steps)") == [[0, 8, 10], [4, 12], []]
+    assert page.evaluate("CRATE.MX.rkMapped") == dict(sample=1, kind=1, lost=["hat"], silent=["tom"])
+    # use beat: its pads and pattern in place of these
+    page.click(f'[data-rkbuse="{rid2}"][data-beat="Unit beat A"]')
+    page.wait_for_function(f"{slot2}.pads.map(x=>x.sample).join()==={P[:3]!r}.join()", timeout=10000)
+    assert page.evaluate(f"{slot2}.pads.map(x=>[x.kind,x.steps])") == [["kick", [0, 8, 10]], ["snare", [4, 12]], ["hat", [2, 6, 10, 14]]]
+    page.wait_for_function(f"{RACK_READY}({slot2})", timeout=30000)
+    # ▶ tries a beat, back to my rack undoes it
+    _set_pads(page, rid2, [[P[3], "perc", [1]]])
+    page.click(f"{row2} button[data-rkedit]"); page.click(f"{row2} button[data-rkedit]")
+    page.click(f'[data-rkbtry="{rid2}"][data-beat="Unit beat A"]')
+    page.wait_for_function(f"{slot2}.pads.length===3", timeout=10000)
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click(f'[data-rkbback="{rid2}"]')
+    page.wait_for_function(f"{slot2}.pads.length===1&&{slot2}.pads[0].sample==={P[3]!r}", timeout=10000)
+    # a new rack from a saved beat
+    n0 = page.evaluate("CRATE.MX.order.length")
+    page.select_option("#mxaddbeat", "Unit beat A")
+    page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&{RACK_READY}(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=30000)
+    rid3 = page.evaluate("CRATE.MX.order.at(-1)")
+    assert page.evaluate(f"CRATE.MX.roles['{rid3}']") == "rack"
+    assert page.evaluate(f"[CRATE.MX.slots['{rid3}'].swing,CRATE.MX.slots['{rid3}'].pads.map(x=>[x.sample,x.steps])]") == \
+        [0.2, [[P[0], [0, 8, 10]], [P[1], [4, 12]], [P[2], [2, 6, 10, 14]]]]
+    page.evaluate("CRATE.mxPlay(false)")
+    # rename, then delete (each asks)
+    page.once("dialog", lambda d: d.accept("Unit beat B"))
+    page.click(f'[data-rkbren="{rid2}"][data-beat="Unit beat A"]')
+    page.wait_for_selector(f'[data-rkbeats="{rid2}"] [data-rkbrow="Unit beat B"]', timeout=10000)
+    page.once("dialog", lambda d: d.dismiss())
+    page.click(f'[data-rkbdel="{rid2}"][data-beat="Unit beat B"]'); page.wait_for_timeout(300)
+    assert page.locator(f'[data-rkbeats="{rid2}"] [data-rkbrow="Unit beat B"]').count() == 1
+    page.once("dialog", lambda d: d.accept())
+    page.click(f'[data-rkbdel="{rid2}"][data-beat="Unit beat B"]')
+    page.wait_for_function(f"!document.querySelector('[data-rkbeats=\"{rid2}\"] [data-rkbrow=\"Unit beat B\"]')", timeout=10000)
+    assert page.evaluate("CRATE.api('api/beats/list',{}).then(r=>r.kits.flatMap(g=>g.beats.map(b=>b.name)))").count("Unit beat B") == 0
+
+
+def test_a_pitch_area_on_one_of_two_pieces_of_the_same_bars(site, page):
+    """A splice that plays the same bars twice: Shift-drag on the top waveform there says to use the strip (it can't tell
+    the pieces apart); Shift-drag across the second piece on the strip of what plays puts the area on that piece only,
+    a band on the strip shows it and opens its menu, and the strip keeps its waveform once the part has areas."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1400, "height": 900})
+    if page.evaluate("CRATE.MX.slots.vocals.track") != 903:
+        _roll(page, "vocals", 903)                                                # (a song with a vocals stem of its own)
+    page.click('#trview [data-trview="song"]')
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="vocals"]')
+    page.select_option('[data-mxpcl="vocals:0"]', "1")
+    page.wait_for_function("(p=>p.cut&&p.cut.length===1&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.click('[data-mxpcadd="vocals"]')
+    page.wait_for_function("CRATE.MX.slots.vocals.cut.length===2")
+    b0 = page.evaluate("CRATE.MX.slots.vocals.cut[0][0]")
+    page.fill('[data-mxpcb="vocals:1"]', str(b0 + 1)); page.dispatch_event('[data-mxpcb="vocals:1"]', "change")
+    page.select_option('[data-mxpcl="vocals:1"]', "1")
+    page.wait_for_function(f"(p=>p.cut.length===2&&p.cut[1][0]==={b0}&&p.cut[1][1]===1&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.wait_for_timeout(800)                                                    # (settled: nothing redraws under the click)
+    page.wait_for_function("(p=>{const s=CRATE.TR.song(p.track,'vocals');return s&&s.dur&&Math.abs(p._v[1]-s.dur)<0.01})(CRATE.MX.slots.vocals)", timeout=30000)   # (the song's own picture and bars, not the stand-in)
+    # the top waveform: these bars play twice
+    w = page.locator('[data-mxwave="vocals"]').bounding_box()
+    spans = page.evaluate("(()=>{const p=CRATE.MX.slots.vocals,s=CRATE.TR.song(p.track,'vocals'),bt=x=>{const i=Math.floor(x);return s.bars[i]+(x-i)*(s.bars[i+1]-s.bars[i])};"
+                          "return [(bt(p.cut[0][0]+0.5)-p._v[0])/(p._v[1]-p._v[0])]})()")
+    page.evaluate("(()=>{window.__toasts=[];const t=window.toast;window.toast=m=>{__toasts.push(String(m));return t(m)}})()")
+    page.keyboard.down("Shift"); page.mouse.click(w["x"] + w["width"] * spans[0], w["y"] + w["height"] / 2); page.keyboard.up("Shift")
+    page.wait_for_function("__toasts.some(m=>m.includes('Splice panel'))", timeout=5000)
+    assert not page.evaluate("CRATE.MX.pr")
+    # the strip: the second piece (beats 4 to 8 of the 8 that play)
+    s = page.locator('[data-mxpcstrip="vocals"]').bounding_box()
+    y = s["y"] + s["height"] * 0.6
+    page.keyboard.down("Shift")
+    page.mouse.move(s["x"] + s["width"] * 0.53, y); page.mouse.down()
+    page.mouse.move(s["x"] + s["width"] * 0.97, y, steps=8); page.mouse.up()
+    page.keyboard.up("Shift")
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [16, 32]
+    assert page.evaluate("CRATE.MX.slots.vocals.cut.length") == 2                       # no piece was dragged
+    page.fill("[data-mxprn]", "3"); page.press("[data-mxprn]", "Enter")
+    page.wait_for_function("JSON.stringify(CRATE.MX.slots.vocals.pr)==='[[16,32,3]]'")
+    page.wait_for_function("(p=>p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.keyboard.press("Escape")
+    band = page.locator('[data-mxpcstrip="vocals"] [data-mxpcband]')
+    assert band.count() == 1 and band.inner_text().strip() == "+3"
+    bb, sb = band.bounding_box(), page.locator('[data-mxpcstrip="vocals"]').bounding_box()
+    assert abs((bb["x"] - sb["x"]) / sb["width"] - 0.5) < 0.02                         # over the second piece
+    page.wait_for_function("(()=>{const c=document.querySelector('.mxpcstrip canvas');return c.width>100&&c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===2&&v>150)})()", timeout=10000)
+    band.click()
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.a===16&&CRATE.MX.pr.b===32")
+
+
+def test_snapshots_can_be_duplicated_and_reordered(site, page):
+    """⧉ duplicate puts a copy of the selected snapshot right after it and makes it the one in the mixer; ◂ ▸ and
+    dragging a snapshot change the order, the selected one staying selected; transitions stay with pairs that are
+    still neighbors. The order is saved."""
+    _mixer(site, page)
+    _roll(page, "drums", 901); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    _roll(page, "drums", 902); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    page.evaluate("CRATE.MX.trans[0].bars=4")
+    drums = lambda: page.evaluate("CRATE.MX.snaps.map(s=>s.slots.drums.track)")
+    page.click('[data-sn="0"]'); page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.drums.track===901", timeout=120000)
+    page.click("#sndup")
+    page.wait_for_function("CRATE.MX.snaps.length===3&&CRATE.MX.snapSel===1")
+    assert drums() == [901, 901, 902] and page.evaluate("CRATE.MX.slots.drums.track") == 901
+    assert page.evaluate("CRATE.MX.snaps[0]!==CRATE.MX.snaps[1]")                     # a copy, not the same object
+    assert page.evaluate("CRATE.MX.trans.map(t=>t.bars)") == [8, 4]                   # A-copy new; copy-B took A-B's
+    _roll(page, "drums", 903); page.click('[data-sn="2"]')                             # building on the copy: kept in it
+    page.wait_for_function("CRATE.MX.snapSel===2", timeout=120000)
+    assert drums() == [901, 903, 902]
+    page.click("#snleft"); page.wait_for_function("CRATE.MX.snapSel===1")
+    assert drums() == [901, 902, 903]
+    # drag the last onto the left half of the first: it goes first
+    page.drag_and_drop('[data-sn="2"]', '[data-sn="0"]', target_position={"x": 3, "y": 8})
+    page.wait_for_function("CRATE.MX.snaps[0].slots.drums.track===903")
+    assert drums() == [903, 901, 902] and page.evaluate("CRATE.MX.snapSel") == 2
+    assert len(page.evaluate("CRATE.MX.trans")) == 2
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===3", timeout=30000)
+    assert drums() == [903, 901, 902]

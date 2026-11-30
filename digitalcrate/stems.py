@@ -1113,7 +1113,7 @@ def stem_target(state, n, slot=None, lib=None, con=None):
     if W is None:
         return ("new", None, cents, None)
     n = max(1, int(n))
-    return ("new", _fold(((W == CHORD) * 1.0 - (W == OUT) * 1.0) / 3.0, n), cents,
+    return ("new", _fold((((W == CHORD) | (W == CLASH)) * 1.0 - (W == OUT) * 1.0) / 3.0, n), cents,
             _fold(W, n) if mode == "new" else None)
 
 
@@ -1464,12 +1464,12 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 7  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 8  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
             # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
             # count less, CLEAR_T; 6: a one-shot's or pad's fit likewise by how much of the sample stands out as
-            # notes, SAMPLE_CLEAR_T)
+            # notes, SAMPLE_CLEAR_T; 7: drawn from the best DRAW_OVER; 8: chord tones a semitone apart count CLASH)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -1706,6 +1706,10 @@ def cycle_harmony(state, n, lib=None):
 
 _SCALE = dict(major=(0, 2, 4, 5, 7, 9, 11), minor=(0, 2, 3, 5, 7, 8, 10))
 CHORD, SCALE, AVOID, OUT, LOOSE = 1.0, 0.25, 0.0, -1.0, -0.3  # what a note is worth against a bar (cycle_target)
+# a chord tone a semitone from another chord tone of the bar (two tracks' chords that disagree: a D chord over an F#m
+# bass makes C# and D both chord tones) rubs against it: worth CLASH. Counted in full, a sample on D and C# scored as
+# well as one on the F# and A both chords share, and a 4-note union tied dozens of samples at 95-100%.
+CLASH = 0.5
 # a stem part's notes on a bar with little standing out as notes (clarity under CLEAR_T) are taken toward CLEAR_LOW
 # (notes_fit, _sure); its chord name on such a bar is taken at its word unless CLEAR_CHORDS (that measured worse):
 # docs/plans/stems.md
@@ -1983,7 +1987,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
     for j, T in enumerate(tones):
         for i in range(12):
             if i in T:
-                W[j, i] = CHORD
+                W[j, i] = CLASH if (i - 1) % 12 in T or (i + 1) % 12 in T else CHORD
             elif scale is None:
                 W[j, i] = LOOSE
             elif i not in scale:
@@ -2011,8 +2015,9 @@ def cycle_target(state, n, skip=None, lib=None, con=None, every=None):
     or None when nothing pitched is heard. A chord tone of the bar is worth 1 (the chords of the stem parts' own bars,
     shifted as the parts are; and the notes that stand out in the other one-shot and pad tracks), another note of the
     mixer's key a little, a note of the key a semitone above a chord tone nothing (it rubs), a note outside the key
-    counts against. Tracks of other lengths are read over the cycle they make together and averaged onto these n bars
-    (_cycle_long). skip: the track being chosen for (its `every` is read from the state unless given).
+    counts against; a chord tone a semitone from another (two tracks' chords that disagree) counts CLASH. Tracks of
+    other lengths are read over the cycle they make together and averaged onto these n bars (_cycle_long). skip: the
+    track being chosen for (its `every` is read from the state unless given).
     Also -> the tuning the pitched parts share, in cents off the grid (None when their songs' tuning isn't known)."""
     every = _every(state, skip) if every is None else every
     W, cents = _cycle_long(state, n, skip, lib, con, every)
@@ -2750,11 +2755,13 @@ def rack_passes(p):
     return min(P, 6)
 
 
-def rack_hits(p, k, step):
+def rack_hits(p, k, step, straight=False):
     """The hits of a rack slot on its k-th 16th from the start (rkPlan in studio.js, which plays them):
     [(pad index, seconds from the step, strength, take (0: the pad's own sample), grace)]. Swing delays every other
     16th by a share of a step; humanize moves a hit up to 12 ms and its strength up to 15% (seeded: the same every
-    time); a flam adds a soft grace hit 20 ms before; takes go round hit by hit (drumexport.take_idx)."""
+    time); a flam adds a soft grace hit 20 ms before; takes go round hit by hit (drumexport.take_idx).
+    straight: the hits on the grid, without swing and humanize's timing (humanize's strengths and the flams kept): the
+    timing a Live groove then adds (rack_groove)."""
     from .drumexport import take_idx
     n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
     cyc = 16 * n
@@ -2779,9 +2786,10 @@ def rack_hits(p, k, step):
                 if 0 <= int(a) < cyc:
                     pins[int(a)] = int(b)
             w = take_idx(dict(pins=pins, order=x.get("order"), seed=x.get("seed")), ps * len(steps) + steps.index(s), s, nt)
-        dt = swing * step if s % 2 else 0.0
+        dt = swing * step if s % 2 and not straight else 0.0
         if human:
-            dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
+            if not straight:
+                dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
             v = max(0.05, min(1.0, v * (1 + (2 * _rk_rand(seed, ps, j, s, 2) - 1) * 0.15 * human)))
         if s in {int(q) for q in x.get("flam") or []}:
             out.append((j, dt - 0.02, v * 0.45, w, True))
@@ -2913,25 +2921,55 @@ def rack_render(p, bpm):
         rack_loop(q, bpm, tmp)
     return out
 
-def rack_notes(p, bpm, note_of):
+def rack_notes(p, bpm, note_of, straight=False):
     """A rack slot's pattern as MIDI notes for a Drum Rack, once round (cycle x every x rack_passes beats, as long as
     rack_loop's file): every hit of rack_hits at its exact time (swing, humanize and a flam's grace hit as timing; one
-    before the start comes round from the end), its strength as the velocity (x 127, as drumexport writes the drum
-    lane), on the note note_of(pad index, take) gives (None: left out). Muted pads are in it too (the caller decides).
-    Notes last 0.9 of a 16th, a grace hit 15 ms. -> ([(beat, pitch, length in beats, velocity, pad index)], beats)"""
+    before the start comes round from the end), its strength as the velocity the Drum Sampler plays it at
+    (als.drum_velocity), on the note note_of(pad index, take) gives (None: left out). Muted pads are in it too (the
+    caller decides). Notes last 0.9 of a 16th, a grace hit 15 ms, and every note ends before the next one on its key
+    (once round, the first comes after the last): in Calibration 3 a swung 16th that overlapped the next 16th's note
+    on the same key silenced it (swing 30 and 60% baked: only the odd 16ths and each loop's first note played).
+    straight: on the grid, the swing and humanize's timing left to a groove (rack_groove); a grace hit stays 20 ms
+    before its hit.
+    -> ([(beat, pitch, length in beats, velocity, pad index)], beats)"""
+    from .als import drum_velocity
     n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
     beats = n * every * 4 * P
     step, bps = 60.0 / float(bpm) / 4, float(bpm) / 60.0
     q = dict(p, pads=[dict(x, mute=False) for x in p.get("pads") or ()])
     out = []
     for k in range(16 * n * every * P):
-        for j, dt, v, w, grace in rack_hits(q, k, step):
+        for j, dt, v, w, grace in rack_hits(q, k, step, straight):
             pitch = note_of(j, w)
             if pitch is None:
                 continue
             t = (k / 4 + dt * bps) % beats
-            out.append((t, int(pitch), 0.015 * bps if grace else 0.225, max(1, min(127, round(v * 127))), j))
-    return sorted(out), beats
+            out.append([t, int(pitch), 0.015 * bps if grace else 0.225, drum_velocity(v), j])
+    out.sort()
+    by_key = {}
+    for e in out:
+        by_key.setdefault(e[1], []).append(e)
+    gap = 0.005 * bps   # (5 ms between a note's end and the next on its key)
+    for es in by_key.values():
+        for a, b in zip(es, es[1:] + es[:1]):
+            room = (b[0] - a[0]) % beats or beats
+            a[2] = min(a[2], max(0.001, room - gap))
+    return [tuple(e) for e in out], beats
+
+
+def rack_groove(p, bpm):
+    """The Live groove that plays a rack slot's swing and humanize over its notes on the grid (rack_notes straight):
+    a 16ths groove whose reference bar puts every other 16th as late as the mixer's swing does, at Timing 100%, and
+    humanize as its Random at this tempo (als.groove_random: Live's Random is a share of the grid, the mixer's
+    humanize in ms; measured in Calibrations 3 and 4). None for a rack with neither. A swing past
+    what a groove can carry (als.groove_fits) still gets one here: the export checks it and bakes that rack instead.
+    -> als.groove's {name, swing, timing, random} or None"""
+    from .als import groove_random
+    swing, human = max(0.0, float(p.get("swing") or 0)), max(0.0, float(p.get("human") or 0))
+    if not swing and not human:
+        return None
+    name = f"DigitalCrate swing {round(swing * 100)}%" + (f" humanize {round(human * 100)}%" if human else "")
+    return dict(name=name, swing=swing, timing=100.0, random=groove_random(human, bpm))
 
 
 def _rack_file(path, root=None):
@@ -2944,9 +2982,12 @@ def _rack_file(path, root=None):
 def rack_pad_cell(x, f, take=False):
     """How the Drum Sampler is set to play a pad as the page plays it (rkHit): from its start (a take from its own hit)
     for its length (start and length as shares of the whole sample), tape-tuned, and its decay (held 5 ms, then the
-    decay) or, with an end set, held until the end less 4 ms and faded over 4 ms, as the page fades it.
+    decay) or, with an end set, held until the end less 4 ms and faded over 4 ms, as the page fades it. Live's Decay
+    is the page's x als.DRUM_DECAY_RATIO (Calibration 4: the Drum Sampler falls 2.1 times as fast for the same
+    setting), so the two fall alike; the 4 ms fade too (Live's then reaches -40 dB at the page's end).
     -> drum_cell's {start, length, transpose, hold, decay}"""
     import soundfile as sf
+    from .als import DRUM_DECAY_RATIO
     info = sf.info(str(f))
     dur = info.frames / info.samplerate
     tune = float(x.get("tune") or 0)
@@ -2960,9 +3001,9 @@ def rack_pad_cell(x, f, take=False):
     span = max(0.0, min(float(end) - float(x.get("start") or 0) if end else dur - a, dur - a))
     decay = float(x.get("decay") or 0)
     if decay:
-        hold, dec = 0.005, decay
+        hold, dec = 0.005, decay * DRUM_DECAY_RATIO
     elif end:
-        hold, dec = max(0.001, span / rate - 0.004), 0.004
+        hold, dec = max(0.001, span / rate - 0.004), 0.004 * DRUM_DECAY_RATIO
     else:
         hold, dec = span / rate + 0.05, 0.25
     return dict(start=a / dur if dur else 0.0, length=span / dur if dur else 1.0, transpose=tune, hold=hold, decay=dec)
@@ -3302,16 +3343,22 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     Drum Sampler can (_rack_pads_midi), and a MIDI clip per scene or section with every hit of the pattern
     (rack_notes); the make-up an audio track puts in its clips' gain goes into a Utility after the Drum Rack. A pad
     muted wherever it plays is a muted pad with its notes; muted in only some sections, its notes are left out there.
-    "audio": the pattern rendered as a looping audio clip (rack_loop), the safe choice. With effects "rendered", or a
-    Live without what the MIDI form needs, racks are audio and the result's racks["note"] says why.
+    "groove": as "midi", but the notes on the grid (rack_notes straight; a flam's grace hit stays a note) and the
+    swing and humanize's timing in a groove in the set's Groove Pool (rack_groove), one per distinct setting, that
+    every clip of the rack points at: changeable in Live by the groove's Timing (100%: as the mixer) and Random. A
+    rack with neither gets no groove. A rack swung more than a groove can carry (als.groove_fits: Live reads a 16th
+    pushed past half a 16th as the next one) has its timing in the notes, as "midi", in that section; the result's
+    racks["baked"] names those racks and racks["note"] says why. "audio": the pattern rendered as a looping audio clip
+    (rack_loop), the safe choice. With effects "rendered", or a Live without what the MIDI form needs, racks are audio
+    and the result's racks["note"] says why; a Live without a groove to build on writes "groove" as "midi".
 
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     import shutil
     from .als import write_mashup
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
-    if racks not in ("midi", "audio"):
-        raise ValueError(f"unknown racks {racks!r}: midi or audio")
+    if racks not in ("midi", "groove", "audio"):
+        raise ValueError(f"unknown racks {racks!r}: midi, groove or audio")
     live = areas == "live"
     mode = {True: "live", False: "dry", None: "dry"}[effects] if isinstance(effects, (bool, type(None))) else effects
     if mode not in ("rendered", "live", "dry"):
@@ -3345,15 +3392,22 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     has_rack = any(((sec.get("roles") or {}).get(sid) or (p or {}).get("stem")) == "rack"
                    for sec in sections for sid, p in (sec.get("slots") or {}).items() if p)
     rk_note = None
-    if has_rack and racks == "midi" and mode == "rendered":
+    if has_rack and racks != "audio" and mode == "rendered":
         racks, rk_note = "audio", "as audio: the effects are rendered into it"
-    elif has_rack and racks == "midi":
+    elif has_rack and racks != "audio":
         from . import als as _als_rk
         try:
             _als_rk.drums_ok()
         except (FileNotFoundError, KeyError, OSError) as e:
             racks, rk_note = "audio", f"as audio: {e}"
+        if racks == "groove":
+            try:
+                _als_rk.groove_template()
+            except (FileNotFoundError, KeyError, OSError) as e:
+                racks, rk_note = "midi", f"timing in the notes: {e}"
     rack_reg = {}
+    rk_baked = {}   # (racks="groove": the racks swung too far for a groove, their timing in the notes: {name: swing %})
+    from .als import groove_fits as als_groove_fits
     roles_of = {}
     rev_kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
     rev_decay = (reverb or {}).get("decay")
@@ -3423,12 +3477,16 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 pn, every = int(p.get("n") or 1), int(p.get("every") or 1)
                 ar = [(a_ + 16 * pn * e, b_ + 16 * pn * e, sm) for e in range(every) for a_, b_, sm in clean_pr(p.get("pr"), 16 * pn)]
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (one-shot)"
-            elif role == "rack" and racks == "midi":  # a drum rack: a Drum Rack of its pads, its pattern as notes
+            elif role == "rack" and racks != "audio":  # a drum rack: a Drum Rack of its pads, its pattern as notes
                 if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
                     continue
                 reg = rack_reg.setdefault(sid, dict(pads=[], keys={}, names=set(), seen={}))
                 note_of = _rack_pads_midi(p, reg, parts)
-                notes, beats = rack_notes(p, bpm, lambda j, w: note_of.get((j, w)))
+                grooved = racks == "groove" and als_groove_fits(p.get("swing"))
+                if racks == "groove" and not grooved:
+                    rk_baked.setdefault(" — ".join(x_ for x_ in (p.get("artist"), p.get("title")) if x_) or f"drum rack {sid}",
+                                       round(float(p.get("swing") or 0) * 100))
+                notes, beats = rack_notes(p, bpm, lambda j, w: note_of.get((j, w)), straight=grooved)
                 pads_ = p.get("pads") or []
                 key_of = {j: next(q["variant"] for q in reg["pads"] if q["note"] == nt) for (j, w), nt in note_of.items() if w == 0}
                 for j, v_ in key_of.items():
@@ -3508,6 +3566,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 makeup = 1
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
+            if f is not None:
+                # Live's own fades at an audio clip's edges off, its Fade too: every part is a loop the mixer plays as
+                # it is. Calibration 4: the default fade-in cut a clip's first transient to -34.8 dB (Fade already off);
+                # with the edge fades off it was kept (0 dB). No click can come of it: a stem part is rendered with 2 ms
+                # in and out (render), and the one-shot, pad and rack loops wrap their tails round to the start.
+                tr["clips"][-1].update(fade=False, edge_fades=False)
+            if f is None and racks == "groove" and als_groove_fits(p.get("swing")):  # (its swing and humanize: a groove in the set's pool)
+                tr["clips"][-1]["groove"] = rack_groove(p, bpm)
             if f is None:  # (its notes, each with its pad's kind of pad and whether that pad is muted here: settled below)
                 tr["clips"][-1]["raw"] = [(t_, pt_, d_, v_, key_of.get(j_), bool(pads_[j_].get("mute"))) for t_, pt_, d_, v_, j_ in notes]
             n_areas += len(ar)
@@ -3583,7 +3649,16 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     res = dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
     if n_rk:
-        res["racks"] = dict(form=racks, tracks=n_rk, **(rk_out if racks == "midi" else {}), **({"note": rk_note} if rk_note else {}))
+        if racks == "groove":
+            from .als import groove_key
+            rk_out["grooves"] = len({groove_key(c["groove"]) for t_ in out_tracks for c in t_["clips"] if c.get("groove")})
+        if rk_baked:
+            from .als import GROOVE_SWING_MAX
+            rk_out["baked"] = sorted(rk_baked)
+            why = (f"timing in the notes for {', '.join(f'{k} (swing {v}%)' for k, v in sorted(rk_baked.items()))}: "
+                   f"a groove carries at most {round(GROOVE_SWING_MAX * 100)}% swing")
+            rk_note = f"{rk_note}; {why}" if rk_note else why
+        res["racks"] = dict(form=racks, tracks=n_rk, **(rk_out if racks != "audio" else {}), **({"note": rk_note} if rk_note else {}))
     return res
 
 

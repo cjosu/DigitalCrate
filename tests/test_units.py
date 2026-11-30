@@ -22,6 +22,7 @@ from digitalcrate.stretch import repitch, shift
     ("", None),
     (None, None),
 ])
+
 def test_from_tag(tag, fam):
     assert genre.from_tag(tag) == fam
 
@@ -801,7 +802,7 @@ def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
     assert v(slot(tr[3], 2), "Loop/LoopEnd") == "8"                          # C's bass is 2 bars: the clip loops 2 bars
     clips = list(ls.iter("AudioClip"))
     assert len(clips) == 7 and len({c.get("Id") for c in clips}) == 7
-    targets = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    targets = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
     assert len(targets) == len(set(targets)) and max(map(int, targets)) < int(ls.find("NextPointeeId").get("Value"))
     ET.tostring(ls)
 
@@ -931,7 +932,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
     assert np.array_equal(y.T, stems.reverb_ir("hall", 2.0))                 # the response as it is: one file for every track
     assert len(list((dest / "Parts").glob("Reverb*.wav"))) == 1
-    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    ids = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     ET.tostring(ls)
 
@@ -1199,7 +1200,7 @@ def test_live_calibration_set_is_written(tmp_path, monkeypatch):
     assert (f.parent / man["reverb"]["ir"]).exists() and "Convolution_IrSize" in man["tests"][-1]["written"]
     tp = ls.find("Transport")
     assert (float(tp.find("LoopStart").get("Value")), float(tp.find("LoopLength").get("Value")), tp.find("LoopOn").get("Value")) == (0, 22 * 32, "true")
-    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    ids = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     ET.tostring(ls)
 
@@ -1404,7 +1405,7 @@ def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
             assert (m["kind"] == "reference") == (not len(t.find("DeviceChain/DeviceChain/Devices")))  or m["params"].get("device") == "group"
             if m.get("expected"):
                 assert all((dest / e).exists() for e in (m["expected"].values() if isinstance(m["expected"], dict) else [m["expected"]]))
-        ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+        ids = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
         assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
         for e in ls.iter():
             if e.tag in ("Devices", "Branches", "Tracks", "Slots"):
@@ -1519,7 +1520,7 @@ def test_mashup_export_extras(tmp_path, monkeypatch):
     assert abs(float(main.find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 0.9) < 1e-6
     thr = [20 * np.log10(float(d.find("Threshold/Manual").get("Value"))) for d in main.find("DeviceChain/DeviceChain/Devices") if d.tag == "Compressor2"]
     assert abs(thr[0] - (-12 + 0.915)) < 0.01 and abs(thr[1] - (-3 + 0.915)) < 0.01
-    ids = [e.get("Id") for e in ls.iter() if (e.tag.endswith("Target") or e.tag == "Pointee") and e.get("Id")]
+    ids = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
     assert len(grp.find("Slots")) == len(ls.find("Scenes")) == 3
     some = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False, extras=["harmonics"], glue=False, master=False)
@@ -1715,7 +1716,7 @@ def _rack_track(ls):
 def _ids_ok(path):
     import collections, gzip, xml.etree.ElementTree as ET
     root = ET.parse(gzip.open(path)).getroot()
-    ids = collections.Counter(int(e.get("Id")) for e in root.iter() if "Id" in e.attrib and (e.tag.endswith("Target") or e.tag == "Pointee"))
+    ids = collections.Counter(int(e.get("Id")) for e in root.iter() if "Id" in e.attrib and als_pointee(e.tag))
     return not [k for k, v in ids.items() if v > 1] and max(ids) < int(root.find("LiveSet/NextPointeeId").get("Value"))
 
 
@@ -1760,9 +1761,11 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
     dur = 0.1
     assert par(cells[0], "Voice_Transpose") == 2 and abs(par(cells[0], "Voice_PlaybackStart") - 0.01 / dur) < 1e-5
     assert abs(par(cells[0], "Voice_PlaybackLength") - 0.05 / dur) < 1e-5 and abs(par(cells[0], "Voice_Envelope_Hold") - (0.05 / 2 ** (2 / 12) - 0.004)) < 1e-5
-    assert abs(par(cells[1], "Voice_Envelope_Decay") - 0.03) < 1e-6 and abs(par(cells[1], "Voice_Envelope_Hold") - 0.005) < 1e-6
+    assert abs(par(cells[1], "Voice_Envelope_Decay") - 0.03 * 2.1) < 1e-6 and abs(par(cells[1], "Voice_Envelope_Hold") - 0.005) < 1e-6   # (Live's falls 2.1x as fast)
+    assert abs(par(cells[0], "Voice_Envelope_Decay") - 0.004 * 2.1) < 1e-6                                # (the 4 ms fade at a set end too)
     assert abs(par(cells[2], "Voice_PlaybackStart") - stems.hit_start(sf.read(str(files[2]), always_2d=True)[0].T, SR) / 0.12) < 1e-5   # a take from its hit
     assert all(par(c, "Voice_VelocityToVolume") == 1 and c.find("Effect_On/Manual").get("Value") == "false" for c in cells)
+    assert all(abs(par(c, "Volume") + als.DRUM_SAMPLER_DB) < 1e-6 for c in cells)          # (Live's Drum Sampler plays 22.33 dB up)
     # the make-up, on the Utility: the delay's and the reverb's, as the audio tracks' clips have it
     makeup = (1 + 0.3) / als.reverb_wet(stems.REVERB_WET * 0.2)[1]
     assert abs(float(t.find(".//StereoGain/Gain/Manual").get("Value")) - makeup) < 1e-5
@@ -1771,7 +1774,7 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
     step, P = 60 / bpm / 4, stems.rack_passes(rack)
     assert P == 2
     q = dict(rack, pads=[dict(x, mute=False) for x in rack["pads"]])
-    want = sorted((round((k / 4 + dt * bpm / 60) % (4 * P), 6), [36, 37, 39][j] + w, max(1, min(127, round(v * 127))))
+    want = sorted((round((k / 4 + dt * bpm / 60) % (4 * P), 6), [36, 37, 39][j] + w, als.drum_velocity(v))
                   for k in range(16 * P) for j, dt, v, w, g in stems.rack_hits(q, k, step) if j < 3)
     assert any(g for k in range(16) for *_, g in stems.rack_hits(q, k, step))          # (a flam is in it)
     def notes(c):
@@ -1788,6 +1791,12 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
         assert int(c.find("Notes/NoteIdGenerator/NextId").get("Value")) == len(got) + 1
         assert sorted(int(n.get("NoteId")) for n in c.iter("MidiNoteEvent")) == list(range(1, len(got) + 1))
         assert not len(c.find("Envelopes/Envelopes"))                                        # the same level throughout
+    for c in sess[:2] + arr:                                     # every note ends before the next on its key
+        ev = sorted((float(n.get("Time")), int(kt.find("MidiKey").get("Value")), float(n.get("Duration")))
+                    for kt in c.iter("KeyTrack") for n in kt.iter("MidiNoteEvent"))
+        for key in {e[1] for e in ev}:
+            k_ = [e for e in ev if e[1] == key]
+            assert all(a_[0] + a_[2] < b_[0] for a_, b_ in zip(k_, k_[1:])) and k_[-1][0] + k_[-1][2] < k_[0][0] + 4 * P
     assert {n[1] for n in notes(arr[0])} == {36, 37, 38, 39}                                 # takes on their own note
     hat = [n[1] for n in notes(arr[0]) if n[1] in (37, 38)]
     assert hat == [37, 38, 37, 38, 37, 38]                                                   # in turn, hit by hit
@@ -1846,13 +1855,95 @@ def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch):
         stems.export("Unit forms", 100, "C", [A], reveal=False, racks="loop")
 
 
+def test_a_drum_rack_exports_with_an_editable_groove(tmp_path, monkeypatch):
+    """racks="groove": the notes on the grid (a flam's grace hit still 20 ms before its hit, the velocities as the
+    baked form's), the swing and humanize as a groove in the set's Groove Pool, one per distinct setting, named after
+    the swing: its reference bar has every other 16th where the mixer's swing puts it, base 1/16, Timing 100%, Random
+    from the humanize, Velocity and Quantize 0; every clip of a rack points at its groove; a rack with no swing and no
+    humanize gets none; the global groove amount at 100%. The baked form keeps the timing in the notes and no groove."""
+    from digitalcrate import als
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    _rack_lib(tmp_path, monkeypatch, stems)
+    rack = _rack_slot()
+    A["order"] += ["rk1", "rk2", "rk3"]
+    A["slots"].update(rk1=rack, rk2=_rack_slot(swing=0.1, human=0, seed=5), rk3=_rack_slot(swing=0, human=0))
+    B["order"].append("rk1"); B["slots"]["rk1"] = dict(rack)
+    bpm = 100
+    r = stems.export("Unit rack groove", bpm, "C", [A, B, C], reveal=False, layout="both", racks="groove")
+    dest = tmp_path / "ableton" / "Mashups" / "Unit rack groove"
+    assert r["racks"]["form"] == "groove" and r["racks"]["tracks"] == 3 and r["racks"]["grooves"] == 2
+    assert _ids_ok(dest / r["als"])
+    ls = _live_set(dest / r["als"])
+    own = als.groove_template()[0].get("Id")                     # (Live's empty set's own groove stays in the pool)
+    pool = {g.get("Id"): g for g in ls.find("GroovePool/Grooves")}
+    ours = {i: g for i, g in pool.items() if i != own}
+    assert sorted(g.find("Name").get("Value") for g in ours.values()) == ["DigitalCrate swing 10%", "DigitalCrate swing 25% humanize 50%"]
+    assert all(float(e.find("Manual").get("Value")) == 100 for e in ls.iter("GlobalGrooveAmount"))
+    by_name = {g.find("Name").get("Value"): (i, g) for i, g in ours.items()}
+    for name, swing, human in (("DigitalCrate swing 25% humanize 50%", 0.25, 0.5), ("DigitalCrate swing 10%", 0.1, 0)):
+        i, g = by_name[name]
+        v = lambda k: float(g.find(k).get("Value"))
+        assert v("Grid") == 3 and v("TimingAmount") == 100 and v("QuantizationAmount") == 0 and v("VelocityAmount") == 0
+        assert v("RandomAmount") == als.groove_random(human, bpm) and (v("RandomAmount") > 0) == bool(human)
+        assert v("RandomAmount") == (9.8 if human else 0)                        # (humanize 0.5 at 100 BPM: Random 9.8%)
+        ref = sorted(float(n.get("Time")) for n in g.iter("MidiNoteEvent"))
+        assert len(ref) == 16 and all(abs(t - (k / 4 + (swing / 4 if k % 2 else 0))) < 1e-6 for k, t in enumerate(ref))
+        assert g.find("Clip/Value/MidiClip/Loop/LoopEnd").get("Value") == "4"
+        assert g.find("Clip/Value/MidiClip/Name").get("Value") == name and not len(g.find("SourceContext"))
+    mt = [t for t in ls.find("Tracks") if t.tag == "MidiTrack"]
+    assert len(mt) == 3
+    clips = lambda t: [c for c in t.iter("MidiClip")]
+    gid = lambda c: c.find("GrooveSettings/GrooveId").get("Value")
+    grooves_of = {tuple(sorted({gid(c) for c in clips(t)})) for t in mt}
+    assert grooves_of == {(by_name["DigitalCrate swing 25% humanize 50%"][0],), (by_name["DigitalCrate swing 10%"][0],), ("-1",)}
+    rk1 = next(t for t in mt if {gid(c) for c in clips(t)} == {by_name["DigitalCrate swing 25% humanize 50%"][0]})
+    assert len(clips(rk1)) == 4                                                             # two scenes, two sections
+    # the notes: on the grid (grace hits 20 ms before), the baked form's velocities
+    step, P, bps = 60 / bpm / 4, stems.rack_passes(rack), bpm / 60
+    q = dict(rack, pads=[dict(x, mute=False) for x in rack["pads"]])
+    want = sorted((round((k / 4 - (0.02 * bps if g_ else 0)) % (4 * P), 6), [36, 37, 39][j] + w, als.drum_velocity(v))
+                  for k in range(16 * P) for j, dt, v, w, g_ in stems.rack_hits(q, k, step) if j < 3)
+    for c in clips(rk1):
+        got = sorted((float(n.get("Time")), int(kt.find("MidiKey").get("Value")), int(n.get("Velocity")))
+                     for kt in c.iter("KeyTrack") for n in kt.iter("MidiNoteEvent"))
+        assert len(got) == len(want) and all(abs(a[0] - b[0]) < 1e-6 and a[1:] == b[1:] for a, b in zip(got, want))
+        assert any(abs(t * 4 - round(t * 4)) > 1e-6 for t, *_ in got)                      # (the grace hits)
+        assert all(abs(t * 4 - round(t * 4)) < 1e-6 or abs((t + 0.02 * bps) * 4 - round((t + 0.02 * bps) * 4)) < 1e-6 for t, *_ in got)
+    # the baked form: the same racks with their timing in the notes and no groove of ours
+    r = stems.export("Unit rack groove", bpm, "C", [A, B, C], reveal=False, layout="both", racks="midi")
+    ls = _live_set(dest / r["als"])
+    assert r["racks"]["form"] == "midi" and "grooves" not in r["racks"]
+    assert [g.get("Id") for g in ls.find("GroovePool/Grooves")] == [own]
+    assert all(gid(c) == "-1" for c in ls.find("Tracks").iter("MidiClip"))
+    import gzip, xml.etree.ElementTree as ET
+    empty = ET.parse(gzip.open(als.template())).getroot()
+    assert [e.find("Manual").get("Value") for e in ls.iter("GlobalGrooveAmount")] == [e.find("Manual").get("Value") for e in empty.iter("GlobalGrooveAmount")]
+    # swung past what a groove carries (Live reads a 16th pushed past half a 16th as the next): that rack baked, named
+    A2 = dict(A, order=list(A["order"]), slots=dict(A["slots"], rk1=_rack_slot(swing=0.6)))
+    r = stems.export("Unit rack groove", bpm, "C", [A2], reveal=False, racks="groove")
+    assert r["racks"]["form"] == "groove" and r["racks"]["baked"] == ["Kit — Song"] and r["racks"]["grooves"] == 1
+    assert r["racks"]["note"] == "timing in the notes for Kit — Song (swing 60%): a groove carries at most 50% swing"
+    ls = _live_set(dest / r["als"])
+    (t1,) = [t for t in ls.find("Tracks") if t.tag == "MidiTrack" and {gid(c) for c in clips(t)} == {"-1"}
+             and any(abs(float(n.get("Time")) * 4 % 1 - 0.6) < 0.1 for n in t.iter("MidiNoteEvent"))]   # (its swing in the notes)
+    assert [g.find("Name").get("Value") for g in ls.find("GroovePool/Grooves") if g.get("Id") != own] == ["DigitalCrate swing 10%"]
+    # no groove to build on: the timing goes in the notes, and the result says so
+    monkeypatch.setattr(als, "groove_template", lambda: (_ for _ in ()).throw(FileNotFoundError("no groove")))
+    r = stems.export("Unit rack groove", bpm, "C", [A], reveal=False, racks="groove")
+    assert r["racks"]["form"] == "midi" and r["racks"]["note"] == "timing in the notes: no groove"
+
+
 def test_rack_check_set(tmp_path, monkeypatch):
-    """livecal.write_rack: one set with the same rack twice, phase-aligned: as a Drum Rack with MIDI in the first
-    stretch, rendered as audio in the second, the same effect on both; four pads, swing, a flam and a take."""
-    import json, xml.etree.ElementTree as ET
-    from digitalcrate import als, livecal
+    """livecal.write_rack: Calibration 3 answers the baked form's and the groove form's questions in one bounce. A
+    click pad at swing 0, 30 and 60% as baked MIDI, groove MIDI and rendered audio, the groove at Timing 50% too; the
+    groove's Random at three settings beside the mixer's humanize at the amounts they are taken to match, 64 hits each;
+    the small rack (4 pads, swing, a flam, a take, a Delay) as baked MIDI, groove MIDI and audio. Every test in its own
+    stretch on a bar, a locator at each, the grooves in the pool, all listed in the manifest; under 6 minutes."""
+    import json
+    import soundfile as sf
+    from digitalcrate import als, livecal, stems
     try:
-        als.template(); als.drums_ok()
+        als.template(); als.drums_ok(); als.groove_template()
     except (FileNotFoundError, KeyError):
         pytest.skip("needs Ableton Live installed")
     monkeypatch.setattr(livecal.C, "ABLETON_SAMPLES", tmp_path / "ableton")
@@ -1861,30 +1952,287 @@ def test_rack_check_set(tmp_path, monkeypatch):
     assert f.parent == livecal.default_dest3() and _ids_ok(f)
     ls = _live_set(f)
     man = json.loads((f.parent / "manifest rack.json").read_text())
-    tr = [t for t in ls.find("Tracks") if t.tag in ("MidiTrack", "AudioTrack")]
-    assert [t.tag for t in tr] == ["MidiTrack", "AudioTrack"]
-    rack = man["rack"]
-    assert len(rack["pads"]) == 4 and rack["swing"] and any(x.get("flam") for x in rack["pads"]) and any(x.get("takes") for x in rack["pads"])
-    (m,) = list(tr[0].iter("MidiClip")); (a,) = list(tr[1].iter("AudioClip"))
-    L = float(man["beats"])
-    assert (float(m.get("Time")), float(m.find("CurrentEnd").get("Value"))) == tuple(man["midi"])
-    assert (float(a.get("Time")), float(a.find("CurrentEnd").get("Value"))) == tuple(man["audio"])
-    assert man["midi"][1] - man["midi"][0] == man["audio"][1] - man["audio"][0] and man["audio"][0] % L == 0 and man["midi"][0] % L == 0
-    assert [d.tag for d in tr[0].find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Delay"]
-    assert [d.tag for d in tr[1].find("DeviceChain/DeviceChain/Devices")] == ["Delay"]
-    assert abs(float(a.find("SampleVolume").get("Value")) - float(tr[0].find(".//StereoGain/Gain/Manual").get("Value"))) < 1e-5
-    # analyze_rack on a bounce made here: the rendered loop in both stretches, the first 1 dB louder
-    import soundfile as sf
-    loop, sr = sf.read(str(f.parent / "Parts" / "Rack loop.wav"), dtype="float64", always_2d=True)
-    spb = 60 / man["bpm"] * sr
-    y = np.zeros((int(man["total_beats"] * spb), 2))
-    for (s0, s1), g in ((man["midi"], 10 ** (1 / 20)), (man["audio"], 1.0)):
-        for k in range(int((s1 - s0) / L)):
-            at = int(round((s0 + k * L) * spb))
-            y[at:at + len(loop)] += g * loop
+    assert man["version"] == 4 and man["seconds"] < 360
+    tr = {t.find("Name/EffectiveName").get("Value"): t for t in ls.find("Tracks") if t.tag in ("MidiTrack", "AudioTrack")}
+    assert list(tr) == ["Click baked", "Click groove", "Click audio", "Rack baked", "Rack groove", "Rack audio"]
+    assert [tr[k].tag for k in tr] == ["MidiTrack", "MidiTrack", "AudioTrack"] * 2
+    assert [d.tag for d in tr["Rack baked"].find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Delay"]
+    assert [d.tag for d in tr["Rack audio"].find("DeviceChain/DeviceChain/Devices")] == ["Delay"]
+    assert [d.tag for d in tr["Click groove"].find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice"]
+    tests = {t["name"]: t for t in man["tests"]}
+    kinds = [(t["kind"], t["form"]) for t in man["tests"]]
+    assert kinds.count(("timing", "baked")) == 3 and kinds.count(("timing", "audio")) == 3 and kinds.count(("timing", "groove")) == 5
+    assert kinds.count(("random", "groove")) == 3 and kinds.count(("random", "audio")) == 3
+    assert [t["form"] for t in man["tests"] if t["kind"] == "rack"] == ["baked", "groove", "audio"]
+    assert all(len(t["hits"]) >= 64 for t in man["tests"] if t["kind"] == "random")
+    assert [t["groove"]["random"] for t in man["tests"] if t["kind"] == "random" and t["form"] == "groove"] == [als.groove_random(h, livecal.BPM) for h in livecal.HUMANS]
+    # every stretch on a bar, apart, in time order, with its locator; the clips where the manifest says
+    spans = [(t["start"], t["end"]) for t in man["tests"]]
+    assert all(a % 4 == 0 for a, _ in spans) and all(b0 < a1 for (_, b0), (a1, _) in zip(spans, spans[1:]))
+    assert [(float(l.find("Time").get("Value")), l.find("Name").get("Value")) for l in ls.iter("Locator")] == [(t["start"], t["name"]) for t in man["tests"]]
+    for t in man["tests"]:
+        c = [c for c in tr[t["track"]].iter("MidiClip" if t["form"] != "audio" else "AudioClip") if float(c.get("Time")) == t["start"]]
+        assert len(c) == 1 and float(c[0].find("CurrentEnd").get("Value")) == t["end"]
+    # the grooves: one per setting, Timing 50% where asked, the clips pointing at theirs; groove clips on the grid
+    pool = {g.find("Name").get("Value"): g for g in ls.find("GroovePool/Grooves")}
+    for t in man["tests"]:
+        c = next(c for c in tr[t["track"]].iter("MidiClip" if t["form"] != "audio" else "AudioClip") if float(c.get("Time")) == t["start"])
+        if t["form"] == "audio":
+            continue
+        g = t["groove"]
+        gid = c.find("GrooveSettings/GrooveId").get("Value")
+        if g is None:
+            assert gid == "-1"
+            continue
+        el = pool[g["name"]]
+        assert el.get("Id") == gid and float(el.find("TimingAmount").get("Value")) == g["timing"] and float(el.find("RandomAmount").get("Value")) == g["random"]
+        if t["kind"] == "timing":
+            assert all(abs(float(n.get("Time")) * 4 - round(float(n.get("Time")) * 4)) < 1e-6 for n in c.iter("MidiNoteEvent"))
+    assert float(pool["DigitalCrate swing 60% timing 50%"].find("TimingAmount").get("Value")) == 50
+    # analyze_rack on a bounce made here: the audio tests as rendered; the baked clicks where the mixer puts them; the
+    # groove clicks 0.5 ms late at Timing 100%, half the swing at 50%; Random r spreading up to 0.3 x r ms either way;
+    # the rack's baked stretch 1 dB louder than its audio, the groove one the same
+    sr, bpm = man["sr"], man["bpm"]
+    spb = 60 / bpm * sr
+    y = np.zeros((int(man["total_beats"] * spb) + sr, 2))
+    click = sf.read(str(f.parent / "Samples" / "click.wav"), dtype="float64", always_2d=True)[0]
+    rng = np.random.default_rng(1)
+    def put(x, at):
+        at = int(round(at))
+        y[at:at + len(x)] += x
+    for t in man["tests"]:
+        if t["form"] == "audio" or t["kind"] == "rack":
+            ref = t["name"].replace(" baked", " audio").replace(" groove", " audio")    # (the rack's MIDI stretches: its audio)
+            loop = sf.read(str(f.parent / "Parts" / (("Rack " if t["kind"] == "rack" else "Click ") + ref + ".wav")), dtype="float64", always_2d=True)[0]
+            g = 10 ** (1 / 20) if t["name"] == "rack baked" else 1.0
+            for k in range(int(round((t["end"] - t["start"]) / t["beats"]))):
+                put(g * loop, (t["start"] + k * t["beats"]) * spb)
+            continue
+        g = t["groove"] or {}
+        for at, grid, s16, _ in t["hits"]:
+            if t["kind"] == "random":
+                at = grid + rng.uniform(-1, 1) * 0.0003 * g["random"]
+            elif g.get("timing") == 50:
+                at = grid + 0.5 * (at - grid)
+            elif t["form"] == "groove":
+                at += 0.0005
+            put(click, at * sr)
     sf.write(str(tmp_path / "bounce.wav"), y, sr, subtype="FLOAT")
     R = livecal.analyze_rack(tmp_path / "bounce.wav", f.parent / "manifest rack.json")
-    assert abs(R["difference_db"] - 1) < 0.01 and R["lag_samples"] == 0 and R["likeness"] > 0.999 and len(R["per_16th_db"]) == 16
+    T = R["tests"]
+    assert set(T) == {t["name"] for t in man["tests"] if t["kind"] != "rack"}
+    assert all(r["missing"] == 0 and r["clipped"] == 0 for r in T.values())
+    for k in ("swing 0 baked", "swing 30 baked", "swing 60 audio", "humanize 50 audio"):
+        assert abs(T[k]["offset"]["mean_ms"]) < 0.02 and T[k]["offset"]["sd_ms"] < 0.02 and T[k]["offset"]["n"] == len(tests[k]["hits"]), (k, T[k])
+    assert abs(T["swing 60 groove"]["offset"]["mean_ms"] - 0.5) < 0.02 and T["swing 60 groove"]["offset"]["sd_ms"] < 0.02
+    step_ms = 60 / bpm / 4 * 1000
+    assert abs(T["swing 30 audio"]["odd_late_ms"] - 0.3 * step_ms) < 0.02 and T["swing 30 audio"]["mixer_late_ms"] == round(0.3 * step_ms, 3)
+    for s in ("30", "60"):
+        L_ = R["timing_law"][f"swing {s} groove timing 50"]
+        assert abs(L_["share_at_50"] - 0.5) < 0.002 and abs(L_["share_of_mixer_at_100"] - 1) < 0.002
+    rnd = R["random"]
+    assert set(rnd["live_sd_ms"]) == {f"{als.groove_random(h, livecal.BPM):g}" for h in livecal.HUMANS} and set(rnd["humanize_sd_ms"]) == {"0.25", "0.5", "1"}
+    assert abs(rnd["sd_ms_per_humanize"] - 12 / np.sqrt(3)) < 0.8                       # the mixer's: up to 12 ms, uniform
+    assert abs(rnd["random_ms_at_100"] - 30) < 4 and abs(rnd["random_for_humanize_1"] - 40) < 7
+    assert rnd["random_ms_guess"] == round(als.groove_random_ms(livecal.BPM), 1)
+    rk = R["rack"]
+    assert abs(rk["rack baked"]["difference_db"] - 1) < 0.01 and abs(rk["rack groove"]["difference_db"]) < 0.01
+    assert all(v["lag_samples"] == 0 and v["likeness"] > 0.999 and len(v["per_16th_db"]) == 16 for v in rk.values())
+
+
+def test_drum_sampler_level_velocity_and_groove_limits():
+    """Calibration 4's laws: the Drum Sampler plays a sample -0.47 + vel_to_vol x 0.40 x (velocity - 70) dB louder
+    than it is at Volume 0 (22.33 at Vel > Vol 100% and velocity 127), so a hit's strength v becomes the velocity
+    127 + 20 log10(v) / (0.40 x vel_to_vol); Live's Random at 100% spreads up to 0.41 of a 16th either way, the
+    mixer's humanize 12 ms (so its Random changes with the tempo); a groove carries up to 50% swing."""
+    from digitalcrate import als
+    # the law against every note Calibration 4 measured (velocity, Vel > Vol, Volume: dB)
+    measured = [(127, 1, 0, 22.33), (112, 1, 0, 16.33), (96, 1, 0, 9.93), (80, 1, 0, 3.53), (64, 1, 0, -2.87), (48, 1, 0, -9.27),
+                (32, 1, 0, -15.67), (16, 1, 0, -22.07), (1, 1, 0, -28.07), (127, 0.5, 0, 10.93), (96, 0.5, 0, 4.73),
+                (64, 0.5, 0, -1.67), (32, 0.5, 0, -8.07), (1, 0.5, 0, -14.27), (127, 0.35, 0, 7.51), (64, 0.35, 0, -1.31),
+                (1, 0.35, 0, -10.13), (127, 0, 0, -0.47), (32, 0, 0, -0.47), (127, 0, -12, -12.47), (127, 1, -12, 10.33), (64, 1, -12, -14.87)]
+    assert all(abs(als.drum_sampler_db(k, v) + vol - db) < 0.011 for v, k, vol, db in measured)
+    assert abs(als.DRUM_SAMPLER_DB - 22.33) < 1e-9 and als.DRUM_SAMPLER_DB == als.drum_sampler_db(1.0, 127)
+    assert abs(als.drum_sampler_db(0.35) - 7.51) < 1e-9 and als.drum_sampler_db(0) == als.DRUM_FLOOR_DB == als.drum_sampler_db(1, 70)
+    assert [als.drum_velocity(v) for v in (1.0, 0.6, 0.5, 0.45, 0.3, 0.05, 0.0, 1.3)] == [127, 116, 112, 110, 101, 62, 1, 127]
+    assert [als.drum_velocity(v, 0.35) for v in (1.0, 0.6, 0.3, 0.05)] == [127, 95, 52, 1] and als.drum_velocity(0.5, 0) == 127
+    for k in (1.0, 0.5, 0.35):   # a strength comes out at its own gain, within half a velocity step
+        for v in np.linspace(10 ** (-126 * 0.4 * k / 20) * 1.01, 1, 40):
+            got = als.drum_sampler_db(k, als.drum_velocity(v, k)) - als.drum_sampler_db(k, 127)
+            assert abs(got - 20 * np.log10(v)) <= 0.2 * k + 1e-9
+    # Random: Calibration 3 (120 BPM) +-51.3 ms at 100%, Calibration 4 (90 BPM) +-68.2: both 0.41 of a 16th
+    assert abs(als.groove_random_ms(120) - 51.3) < 0.1 and abs(als.groove_random_ms(90) - 68.2) < 0.2
+    assert [als.groove_random(h, 120) for h in (0, 0.25, 0.5, 1)] == [0.0, 5.9, 11.7, 23.4]
+    assert [als.groove_random(h, 90) for h in (0, 0.25, 0.5, 1)] == [0.0, 4.4, 8.8, 17.6]
+    assert als.groove_random(1, 30) == 5.9 and als.groove_random(1, 600) == 100.0     # (in ms the same spread at any tempo, up to 100%)
+    assert als.GROOVE_SWING_MAX == 0.5
+    assert als.groove_fits(0) and als.groove_fits(0.3) and als.groove_fits(0.46) and als.groove_fits(0.5) and not als.groove_fits(0.51) and not als.groove_fits(0.6)
+    # the decay: Live's Decay at the page's x 2.1 (84 dB over Live's Decay against 40 over the page's)
+    assert als.DRUM_DECAY_RATIO == 2.1
+
+
+def test_rack_notes_end_before_the_next_on_their_key():
+    """A swung note that overlapped the next 16th's note on its key silenced it in Live (Calibration 3, swing 30 and
+    60% baked): every note ends 5 ms before the next on its key, round the loop too; velocities as the Drum Sampler
+    plays the page's strengths."""
+    from digitalcrate import als, stems
+    rack = dict(n=1, every=1, swing=0.6, human=0.5, seed=2, pads=[dict(sample="x.wav", steps=list(range(16)), vel={"3": 0.5}, flam=[8])])
+    notes, beats = stems.rack_notes(rack, 120, lambda j, w: 36)
+    assert beats == 4 and len(notes) == 17
+    for a, b in zip(notes, notes[1:] + [(notes[0][0] + beats,)]):
+        assert a[0] + a[2] <= b[0] - 0.005 * 2 + 1e-9
+    assert max(n[2] for n in notes) <= 0.225 and min(n[2] for n in notes) > 0
+    step = 60 / 120 / 4
+    assert sorted(n[3] for n in notes) == sorted(als.drum_velocity(v) for k in range(16) for _, _, v, _, _ in stems.rack_hits(rack, k, step))
+    plain = stems.rack_notes(dict(rack, swing=0, human=0, pads=[dict(rack["pads"][0], steps=[0, 8], flam=[])]), 120, lambda j, w: 36)[0]
+    assert [n[2] for n in plain] == [0.225, 0.225]                                          # room to spare: 0.9 of a 16th
+
+
+def test_click_times_marks_missing_hits():
+    """When the bounce has fewer clicks than hits, each click goes to its nearest hit (the closest first) and the hits
+    left without one are missing, not given a neighbor's click: Calibration 3's baked swing lost its even 16ths."""
+    from digitalcrate import livecal
+    sr = 44100
+    y = np.zeros(sr * 3)
+    click = livecal.click_signal(sr)[0]
+    peak = livecal.click_peak(click) / sr
+    hits = [(0.1 + k * 0.125 + (0.0375 if k % 2 else 0), 0.1 + k * 0.125, k % 16, False) for k in range(16)]
+    for k, h in enumerate(hits):
+        if k % 2 or k == 0:
+            a = int(round(h[0] * sr))
+            y[a:a + len(click)] += click
+    got = livecal.click_times(y, sr, hits, peak)
+    assert all(abs(g - h[0]) < 2e-5 for k, (g, h) in enumerate(zip(got, hits)) if k % 2 or k == 0)
+    assert all(g != g for k, g in enumerate(got) if k and not k % 2)
+    for h in hits:
+        a = int(round(h[0] * sr))
+        y[a:a + len(click)] += click * (0 if abs(h[0] - hits[2][0]) > 1e-9 else 1)
+    assert sum(g != g for g in livecal.click_times(y, sr, hits, peak)) == 6
+
+
+def test_calibration_4_set(tmp_path, monkeypatch):
+    """livecal.write_cal4: Calibration 4 asks what Calibration 3 left open, under 2 minutes at 90 BPM. The quiet tone on
+    Drum Sampler pads set apart (Vel > Vol, Volume, a float file, a louder tone, a chain at -6 dB, the export's own pad
+    at three strengths), the export's envelopes on a long tone, swing 60% baked and grooves at 46 and 50%, Random 40%,
+    an audio clip starting on a click with Live's edge fades as written and off, the rack baked and as audio at -6 dB.
+    analyze4 reads the laws back from a bounce made here."""
+    import json
+    import soundfile as sf
+    from digitalcrate import als, livecal, stems
+    try:
+        als.template(); als.drums_ok(); als.groove_template()
+    except (FileNotFoundError, KeyError):
+        pytest.skip("needs Ableton Live installed")
+    monkeypatch.setattr(livecal.C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    assert livecal.default_dest4() == tmp_path / "ableton" / "Mashups" / "_Calibration4"
+    f = livecal.write_cal4()
+    d = f.parent
+    assert f.name == "Calibration 4.als" and _ids_ok(f)
+    man = json.loads((d / "manifest 4.json").read_text())
+    assert man["seconds"] < 120 and man["bpm"] == 90 and man["sampler_db"] == als.DRUM_SAMPLER_DB
+    ls = _live_set(f)
+    tr = {t.find("Name/EffectiveName").get("Value"): t for t in ls.find("Tracks") if t.tag in ("MidiTrack", "AudioTrack")}
+    assert list(tr) == ["Tone audio", "Levels", "Click", "Click audio", "Rack baked", "Rack audio"]
+    cells = {b.find("Name/EffectiveName").get("Value"): b.find(".//DrumCell") for b in tr["Levels"].iter("DrumBranch")}
+    par = lambda c, k: float(c.find(f"{k}/Manual").get("Value"))
+    assert [(k, par(c, "Volume"), par(c, "Voice_VelocityToVolume")) for k, c in cells.items()][:6] == [
+        ("vel 100%", 0, 1), ("vel 50%", 0, 0.5), ("vel 35%", 0, 0.35), ("vel 0%", 0, 0), ("volume -12 vel 0%", -12, 0), ("volume -12 vel 100%", -12, 1)]
+    assert abs(par(cells["as exported"], "Volume") + als.DRUM_SAMPLER_DB) < 1e-6 and abs(par(cells["decay 60 ms"], "Voice_Envelope_Decay") - 0.06 * 2.1) < 1e-6
+    assert [round(float(b.find("MixerDevice/Volume/Manual").get("Value")), 4) for b in tr["Levels"].iter("DrumBranch")][8] == round(10 ** (-6 / 20), 4)
+    assert [n["velocity"] for n in man["tests"][1]["notes"] if n["pad"] == "as exported"] == [127, 116, 101]
+    fades = [c.find("Fades/IsDefaultFadeIn").get("Value") for c in tr["Click audio"].iter("AudioClip")]
+    assert fades == ["true", "false"]
+    pool = [g.find("Name").get("Value") for g in ls.find("GroovePool/Grooves")][1:]
+    assert pool == ["DigitalCrate swing 46%", "DigitalCrate swing 50%", "DigitalCrate random 40%"]
+    assert [round(float(t.find("DeviceChain/Mixer/Volume/Manual").get("Value")), 4) for k, t in tr.items() if k.startswith("Rack")] == [0.5012] * 2
+    # a bounce made here: Live's laws as Calibration 4 measured them, the envelopes as the page plays them
+    sr, spb = man["sr"], 60 / man["bpm"]
+    y = np.zeros(int(man["seconds"] * sr) + sr)
+    def put(x, t):
+        a = int(round(t * sr))
+        y[a:a + len(x)] += x[:len(y) - a]
+    S = lambda name: sf.read(str(d / "Samples" / name), always_2d=True)[0][:, 0]
+    T = {t["name"]: t for t in man["tests"]}
+    put(S("tone.wav"), T["tone reference"]["start"] * spb)
+    for n in T["levels"]["notes"]:
+        g = -0.47 + n["vel_to_vol"] * 0.4 * (n["velocity"] - 70) + (n["cell_db"] if n["cell_db"] is not None else -22.33) + 20 * np.log10(n["chain"])
+        put(10 ** (g / 20) * S(n["file"]), n["beat"] * spb)
+    for e in T["levels"]["envelopes"]:
+        put(stems._rk_voice(e["x"], sf.read(str(d / "Samples" / e["file"]), always_2d=True)[0].T.astype(np.float32), False, 1.0)[0], e["beat"] * spb)
+    click = S("click.wav")
+    for t in man["tests"]:
+        for k, h in enumerate(t.get("hits") or ()):
+            if t["kind"] == "edge" and k == 0 and t["name"].endswith("as written"):
+                put(click * 0.02, h[0])                                             # (Live's fade-in at the clip's start)
+            else:
+                put(click, h[0])
+    loop = sf.read(str(d / "Parts" / "Rack audio.wav"), always_2d=True)[0][:, 0]
+    for nm in ("rack baked", "rack audio"):
+        t = T[nm]
+        for k in range(int((t["end"] - t["start"]) / t["beats"])):
+            put(loop * (10 ** (1 / 20) if nm == "rack baked" else 1), (t["start"] + k * t["beats"]) * spb)
+    sf.write(str(tmp_path / "bounce.wav"), np.stack([y, y]).T, sr, subtype="FLOAT")
+    R = livecal.analyze4(tmp_path / "bounce.wav", dict(man, _dir=str(d)))
+    law = R["law"]
+    assert abs(R["reference_db"]) < 0.01 and abs(law["sampler_db"] - 22.33) < 0.01 and abs(law["sampler_db_vel_0"] + 0.47) < 0.01
+    assert abs(law["volume_minus_12"] + 12) < 0.01
+    assert abs(law["curve_100"]["64"] + 0.4 * 63) < 0.02 and abs(law["curve_50"]["64"] + 0.2 * 63) < 0.02 and law["curve_0"]["32"] == 0
+    assert abs(law["chain_minus_6"] + 6) < 0.01 and abs(law["float_file"]) < 0.01 and abs(law["low_tone"]) < 0.01
+    assert all(abs(v) < 0.1 for v in law["as_exported"].values()) and set(law["as_exported"]) == {"1", "0.6", "0.3"}
+    assert all(e["rms_diff_db"] < 0.01 and e["live_ms_to_minus_20"] == e["page_ms_to_minus_20"] for e in R["envelopes"].values())
+    assert all(r["missing"] == 0 and abs(r["offset"]["mean_ms"]) < 0.02 for r in R["tests"].values())
+    assert R["tests"]["swing 60 baked"]["offset"]["n"] == 32 and abs(R["tests"]["swing 60 baked"]["odd_late_ms"] - 100) < 0.02
+    assert R["edges"]["clip start, edges as written"]["first_db"] < -30 and abs(R["edges"]["clip start, edge fades off"]["first_db"]) < 0.01
+    assert abs(R["rack"]["difference_db"] - 1) < 0.01 and R["rack"]["clipped"] == 0
+
+
+def test_sketchpad_drum_rack_levels(tmp_path, monkeypatch):
+    """The drum lane's ⇩ MIDI + rack (drumexport, ableton.drum_rack): each Drum Sampler at Vel > Vol 100% with its
+    Volume so velocity 127 plays the pad at its level in the lane (its fader and normalizing: 0 dB at both is the
+    sample's own level), each step's strength at the velocity that plays it at that gain by Calibration 4's law (it was
+    Volume 0 at the factory kit's 35% with velocity strength x 127: +7.5 dB at a full hit, +4.7 at 0.55); the factory
+    kit's own Saturator and return Delay off. The chops' and kits' racks keep the kit's 35%, at its own level at 127."""
+    import gzip, re
+    import soundfile as sf
+    from digitalcrate import als, ableton, drumexport, edit
+    try:
+        ableton._template()
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live installed")
+    from digitalcrate import config as C
+    monkeypatch.setattr(C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    monkeypatch.setattr(edit, "render", lambda rel, p: (np.full((2, 4410), 0.1, np.float32), None))
+    pads = [dict(path="a.wav", label="kick", steps=[1, 0, 0.55, 0] * 4, flams=[0, 0, 0, 0, 1] + [0] * 11, db=-3, norm=2.0),
+            dict(path="b.wav", label="hat", steps=[0, 0.3] * 8, flams=[], takes=["c.wav"], norm=0.5, tknorm={"c.wav": 4.0}),
+            dict(path="d.wav", label="off", steps=[1] * 16, mute=True)]
+    r = drumexport.drum_export("Unit lane", 120, 1, 0.0, pads, reveal=False)
+    x = gzip.open(Path(r["dest"]) / r["rack"][0]).read().decode()
+    man = lambda tag: [float(v) for v in re.findall(rf'<{tag}>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', x)]
+    cells = x[x.index("<DrumBranchPreset"):x.rindex("</DrumBranchPreset>")]
+    vols = [float(v) for v in re.findall(r'<DrumCell .*?<Volume>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', cells, re.S)]
+    assert len(vols) == 3                                          # kick, hat, hat's take (the muted pad left out)
+    want = [20 * np.log10(2.0) - 3, 20 * np.log10(0.5), 20 * np.log10(4.0)]
+    assert all(abs(v - (w - als.DRUM_SAMPLER_DB)) < 1e-3 for v, w in zip(vols, want))
+    assert [float(v) for v in re.findall(r'<Voice_VelocityToVolume>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', cells)] == [1.0] * 3
+    for dev in ("Saturator", "Delay"):                             # (the factory kit's own effects: off)
+        i = x.index(f"<{dev} Id=")
+        assert re.search(r'<On>.*?<Manual Value="(\w+)"', x[i:], re.S).group(1) == "false"
+    import pretty_midi
+    notes = pretty_midi.PrettyMIDI(str(Path(r["dest"]) / r["midi"])).instruments[0].notes
+    vel = sorted({(n.pitch, n.velocity) for n in notes})
+    assert vel == [(36, als.drum_velocity(0.45)), (36, als.drum_velocity(0.55)), (36, 127), (37, als.drum_velocity(0.3)), (38, als.drum_velocity(0.3))]
+    assert [als.drum_velocity(v) for v in (0.45, 0.55, 0.3)] == [110, 114, 101]
+    # what each plays at, by the law: the strength's gain plus the pad's level, within half a velocity step
+    for (pitch, v), s_ in zip(vel, (0.45, 0.55, 1, 0.3, 0.3)):
+        got = als.drum_sampler_db(1.0, v) + vols[pitch - 36]
+        assert abs(got - (20 * np.log10(s_) + want[pitch - 36])) <= 0.2 + 1e-9
+    # a rack of chops or a kit: the factory kit's Vel > Vol (35%), velocity 127 at the sample's own level
+    f = tmp_path / "one.wav"
+    sf.write(str(f), np.zeros((100, 2)), 44100)
+    x = gzip.open(ableton.drum_rack([(f, "one"), (f, "two", 1, -6.0)], "Unit kit", tmp_path / "kit.adg")).read().decode()
+    assert man("Voice_VelocityToVolume") == [0.35, 0.35]
+    vols = [float(v) for v in re.findall(r'<DrumCell .*?<Volume>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', x, re.S)]
+    assert [round(v, 2) for v in vols] == [-7.51, -13.51]
 
 
 def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
@@ -1900,6 +2248,8 @@ def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
     for c in ls.iter("AudioClip"):
         assert c.find("SampleRef/FileRef/RelativePath").get("Value").startswith("My set Parts/")
         assert Path(c.find("SampleRef/FileRef/Path").get("Value")).exists()
+        # Live's own fades off (Calibration 4: its default fade-in cut a clip's first hit to -35 dB); the parts don't click
+        assert [c.find(k).get("Value") for k in ("Fade", "Fades/IsDefaultFadeIn", "Fades/IsDefaultFadeOut")] == ["false"] * 3
     r = stems.export("Unit mash", 100, "C", [A], reveal=False)
     assert Path(r["dest"]) / r["als"] == stems.export_default("Unit mash")
 
@@ -2728,3 +3078,94 @@ def test_a_drum_rack_loop_plays_what_the_page_plays(tmp_path, monkeypatch):
     late = lambda z: float(np.abs(z[cut + int(0.25 * SR):cut + int(0.4 * SR)]).max())
     _, y0 = render(pads=[pad("long", [0]), pad("a", [4])])
     assert late(y) < 1e-4 and late(y0) > 0.3
+
+
+# ---------------------------------------------------------------- saved drum-rack beats
+
+def _beats_db(tmp_path):
+    import sqlite3
+    from digitalcrate.db import SCHEMA
+    con = sqlite3.connect(tmp_path / "beats.sqlite")
+    con.executescript(SCHEMA)
+    return con
+
+
+def _beat_rack(samples, hits=((0, 8),), **kw):
+    kinds = ["kick", "snare", "hat", "perc", "clap", "tom"]
+    pads = [dict(sample=s, name=f"Song {j}", kind=kinds[j % len(kinds)], steps=list(hits[j % len(hits)]), db=0, mute=False)
+            for j, s in enumerate(samples)]
+    return dict(pads=pads, n=1, every=1, **kw)
+
+
+def test_a_beat_keeps_every_field_and_overwrites_only_when_asked(tmp_path):
+    from digitalcrate import beats
+    con = _beats_db(tmp_path)
+    pad = dict(sample="Percussion/a.wav", name="A — Song", label="Boom", kind="kick", steps=[0, 6, 16], vel={"6": 0.6},
+               flam=[16], pins={"0": 2}, db=-3.5, mute=True, tune=-2, start=0.012, end=0.4, decay=0.3, choke=2,
+               takes=["Percussion/a2.wav"], order="shuffle", seed=11)
+    rack = dict(pads=[pad, dict(sample="Percussion/b.wav", name="B", kind="snare", steps=[4, 12], db=0, mute=False)],
+                n=2, every=2, swing=0.25, human=0.5, seed=7, artist="Some Artist", title="Some Song", _junk=1)
+    b = beats.save("Night groove", rack, bpm=92, con=con)
+    assert (b["pads"], b["hits"], b["bars"], b["swing"], b["bpm"]) == (2, 5, 2, 0.25, 92)
+    got = beats.get("Night groove", con)
+    assert got["state"]["pads"][0] == pad and got["state"]["pads"][1]["steps"] == [4, 12]
+    assert {k: got["state"][k] for k in ("n", "every", "swing", "human", "seed", "artist", "title")} == \
+        dict(n=2, every=2, swing=0.25, human=0.5, seed=7, artist="Some Artist", title="Some Song")
+    assert "_junk" not in got["state"] and got["created_at"] and got["updated_at"]
+    # the same name again: only with overwrite
+    other = _beat_rack(["Percussion/a.wav", "Percussion/b.wav"], hits=((0,),))
+    assert beats.save("Night groove", other, con=con) == dict(exists=True, name="Night groove")
+    assert beats.get("Night groove", con)["hits"] == 5
+    assert beats.save("Night groove", other, bpm=100, overwrite=True, con=con)["hits"] == 2
+    assert beats.get("Night groove", con)["bpm"] == 100 and len(beats.kits(con)[0]["beats"]) == 1
+    with pytest.raises(ValueError):
+        beats.save("  ", other, con=con)
+    with pytest.raises(ValueError):
+        beats.save("Empty", dict(pads=[]), con=con)
+
+
+def test_beats_group_by_kit_whatever_the_pad_order(tmp_path):
+    from digitalcrate import beats
+    con = _beats_db(tmp_path)
+    k1 = ["P/kick.wav", "P/snare.wav", "P/hat.wav"]
+    beats.save("one", _beat_rack(k1), con=con)
+    beats.save("two", _beat_rack(list(reversed(k1))), kit_name="Dusty kit", con=con)   # the same kit, its pads the other way round
+    beats.save("three", _beat_rack(["P/kick2.wav", "P/snare.wav"]), con=con)
+    beats.save("four", _beat_rack(k1[:1] + k1[1:]), con=con)                           # a new beat on a named kit takes its name
+    assert beats.kit_sig(k1) == beats.kit_sig(reversed(k1)) != beats.kit_sig(k1[:2])
+    g = beats.kits(con)
+    assert [x["kit_name"] for x in g] == ["Dusty kit", ""]
+    assert [b["name"] for b in g[0]["beats"]] == ["four", "two", "one"] and g[0]["samples"] == sorted(k1)   # newest first
+    assert all(b["kit_name"] == "Dusty kit" for b in g[0]["beats"])
+    assert beats.name_kit(g[1]["kit"], "Thin kit", con) == 1 and beats.kits(con)[1]["kit_name"] == "Thin kit"
+
+
+def test_beats_for_a_kit_exact_first_then_most_shared(tmp_path):
+    from digitalcrate import beats
+    con = _beats_db(tmp_path)
+    beats.save("exact", _beat_rack(["k", "s", "h", "p"]), con=con)
+    beats.save("two shared", _beat_rack(["k", "s", "x"]), con=con)
+    beats.save("three shared", _beat_rack(["k", "s", "h", "y", "z"]), con=con)
+    beats.save("none shared", _beat_rack(["q"]), con=con)
+    beats.save("one shared", _beat_rack(["p", "w"]), con=con)
+    got = beats.for_kit(["p", "h", "s", "k"], con)
+    assert [(g["beats"][0]["name"], g["exact"], g["shared"]) for g in got] == [
+        ("exact", True, 4), ("three shared", False, 3), ("two shared", False, 2), ("one shared", False, 1), ("none shared", False, 0)]
+    assert [g["shared"] for g in beats.for_kit([], con)] == [0] * 5 and not any(g["exact"] for g in beats.for_kit([], con))
+
+
+def test_beats_rename_and_delete(tmp_path):
+    from digitalcrate import beats
+    con = _beats_db(tmp_path)
+    beats.save("a", _beat_rack(["k"]), con=con)
+    beats.save("b", _beat_rack(["k"]), con=con)
+    with pytest.raises(ValueError):
+        beats.rename("a", "b", con)
+    assert beats.rename("a", "c", con)["name"] == "c" and beats.get("a", con) is None and beats.get("c", con)["pads"] == 1
+    assert beats.delete("c", con) == 1 and beats.delete("c", con) == 0
+    assert [b["name"] for g in beats.kits(con) for b in g["beats"]] == ["b"]
+
+
+def als_pointee(tag):
+    from digitalcrate.als import pointee
+    return pointee(tag)

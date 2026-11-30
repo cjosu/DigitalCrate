@@ -84,7 +84,11 @@ measured at 36 positions an octave, which gives its tuning (cents off the grid, 
 energy on each note, read on its own grid with the floor taken off. Each bar of the cycle gets a worth per note from
 what the other tracks play: 1 for a chord tone (the chords of the stem parts' own bars, shifted as the parts are, and
 the notes that stand out in the other one-shot and pad tracks), 0.25 for another note of the key, 0 for a note of the
-key a semitone above a chord tone, -1 for a note outside the key. The fit is the sample's shares times those worths,
+key a semitone above a chord tone, -1 for a note outside the key. A chord tone a semitone from another chord tone of
+the bar counts 0.5: two tracks whose chords disagree (a D chord over an F#m bass) make both notes of the rub chord tones,
+and counted in full a sample on D and C# tied at 95-100% with one on the F# and A both chords share (in one mix the
+40 best all sat at 95-100%; with the rub counted half, the 40 best had 60% less of their sound a semitone or a tritone
+from the bed's main notes, rendered and measured). The fit is the sample's shares times those worths,
 cut to 0..1. A sample that sits steadily 8 cents or more off the other tracks' tuning is dealt with the cents that
 bring it in; where that retune crosses half a semitone (+40 cents raised 42) its notes are counted a semitone up,
 where they will sound. The other one-shot and pad tracks' notes are counted where they play now: shifted from the
