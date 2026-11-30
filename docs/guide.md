@@ -172,6 +172,9 @@ Hover over the song for the full name and why that part was picked.
 - **Even** holds down stray bass peaks. It eases heavy sub when there is enough bass above it to balance against.
   It brings bass parts closer in loudness by ear. New bass parts start with Even on, and older parts open with it
   off. **FX** leaves Even as you set it. The dry Ableton export uses the same bass render.
+- **Clean** (Other and Vocals tracks) takes out drum hits that leaked into the part when the song was separated,
+  the quiet ticks behind a pad or a voice. Click again for a stronger pass (**Clean+**), once more for off. It can
+  soften the part's own attacks, so compare with it off; the setting is the track's and a new part keeps it.
 - **GLUE**, beside **MASTER**, holds the loudest hits a little across Drums and Tops together. The number shows how
   much it is taking off while you play. Glue starts on and stays as set when you switch **FX**. When a drum part is
   prepared, its gain follows a −8 dBFS peak ceiling on its source kit.

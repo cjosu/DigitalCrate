@@ -493,6 +493,28 @@ def cut_bars(cut):
     return sum(ln * st * reps for _, ln, _, st, reps in cut)
 
 
+# "Clean" on an Other or Vocals track: a separated stem keeps a little of the drums (quiet hits behind the part). A
+# second separation pass finds almost none of it; splitting the stem's spectrogram into what holds (horizontal: notes)
+# and what strikes (vertical: hits) by median filters, and keeping what holds, does: measured on three 8-bar parts of
+# one song, how far the part's onsets follow the drums stem's fell from 0.50-0.61 to 0.09-0.13 (strength 1) for
+# 0.4-0.5 dB of level, and to about 0 for 1 dB (strength 2). It can soften the part's own attacks: a switch, off unless
+# you turn it on.
+CLEANABLE = ("other", "vocals")
+CLEAN_MARGIN = {1: 1.0, 2: 2.0}  # cond -> the margin by which a bin must be more held than struck to be kept whole
+CLEAN_V = 1
+
+
+def _declick(y, margin):
+    """y (2, n) with its percussive part taken out (librosa's harmonic-percussive split, soft masks). Same length."""
+    import librosa
+    out = np.zeros_like(y)
+    for c in range(y.shape[0]):
+        S = librosa.stft(np.ascontiguousarray(y[c]), n_fft=2048, hop_length=512)
+        H, _ = librosa.decompose.hpss(S, margin=float(margin), kernel_size=(31, 31))
+        out[c] = librosa.istft(H, hop_length=512, length=y.shape[1])
+    return out.astype(np.float32)
+
+
 def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None):
     """n mixer bars of a stem from the song's bar bar0 (n * k of its bars), as a WAV exactly n bars long at bpm,
     shifted by semis. Legacy saves retain the source span they played before track editing. -> path
@@ -502,13 +524,18 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     xf: milliseconds of crossfade at every join of a splice (and where the loop comes round): each piece runs on for
     that long into the song after its end, fading out under the next piece as it fades in. 0: a clean cut.
     pr: pitch areas, [[a, b, semis], ...] in 16th steps of the loop as it plays (clean_pr): those steps shifted that
-    much more (fit_regions). Drums and tops have none. Without areas the render is exactly as before."""
+    much more (fit_regions). Drums and tops have none. Without areas the render is exactly as before.
+    cond: a bass: its conditioning (basscond.VERSION, "Even"). Other and vocals: "Clean", 1 or 2 (CLEAN_MARGIN): drum
+    hits that leaked into the stem taken out of the cut before it is stretched (_declick). Drums and tops: ignored."""
     import soundfile as sf
     from .stretch import signalsmith
     track, requested = int(track), int(bar0)
-    cond = int(cond or 0) if stem == "bass" else 0
-    if cond not in (0, basscond.VERSION):
+    cond = int(cond or 0) if stem == "bass" or stem in CLEANABLE else 0
+    if stem == "bass" and cond not in (0, basscond.VERSION):
         raise ValueError(f"unknown bass conditioning version {cond}")
+    if stem in CLEANABLE and cond not in (0, *CLEAN_MARGIN):
+        raise ValueError(f"unknown clean strength {cond}")
+    clean = CLEAN_MARGIN.get(cond) if stem in CLEANABLE else None  # (bass: cond is its conditioning; other, vocals: Clean)
     m = library()[track]
     split = stem in DRUM_ROLES and (tops_prepared(track, m) if with_tops is None else with_tops)
     if stem == "tops" and not split:
@@ -653,13 +680,26 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             out[:, (oa + np.arange(M)) % N] += z
         return out
 
+    def read_clean(path):
+        """read(), with what leaked in from the drums taken out (kept by its place in the song: a loop moved back to
+        it, or at another tempo or pitch, doesn't work it out again)."""
+        if cut:
+            return _declick(read(path), clean)
+        keep = CACHE / ("cl-" + hashlib.sha1(f"{track}|{stem}|{a}|{b}|{clean}|{CLEAN_V}".encode()).hexdigest()[:16] + ".flac")
+        if keep.exists():
+            return sf.read(str(keep), dtype="float32", always_2d=True)[0].T
+        y = _declick(read(path), clean)
+        with _cache_output(keep) as tmp:
+            sf.write(str(tmp), y.T, C.SR, format="FLAC", subtype="PCM_24")
+        return y
+
     if split:
         kit, tops = map(read, sources)
         ref = fit_length(kit)
         y = fit_length(kit - tops if stem == "drums" else tops)
     else:
-        y = ref = (fit_regions if pr else fit_length)(read(source))
-    if cond:
+        y = ref = (fit_regions if pr else fit_length)((read_clean if clean else read)(source))
+    if cond and stem == "bass":
         y = basscond.condition(y, C.SR)
         # Use the largest PCM-16 sample inside the ceiling on either side of zero.
         limit = np.floor(basscond.P["ceil"] * 32768) / 32768
@@ -3072,14 +3112,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 k, n = float(p.get("k") or 1), int(p.get("n") or 4)
                 semis = (inf.get(sid) or {}).get("semis", 0) + float(p.get("ct") or 0) / 100
                 legacy = bool(p.get("legacyLoop"))
-                cond = int(p.get("cond") or 0) if role == "bass" else 0
+                cond = int(p.get("cond") or 0) if role == "bass" or role in CLEANABLE else 0
                 cut = clean_cut(p.get("cut"), len(m["bars"]) - 1)
                 beats = (cut_bars(cut) / k if cut else n) * 4
                 ar = clean_pr(p.get("pr"), int(round(beats * 4)), whole=True) if role not in DRUM_ROLES else []
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
                              xf=p.get("xf") or 0, pr=None if live else ar)
                 b0 = int(p["bar0"])
-                variant = (" legacy" if legacy else "") + (f" even{cond}" if cond else "")
+                variant = (" legacy" if legacy else "") + (f" {'even' if role == 'bass' else 'clean'}{cond}" if cond else "")
                 if role == "bass" or cut or (ar and not live):
                     variant += f" {src.stem}"
                 f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]

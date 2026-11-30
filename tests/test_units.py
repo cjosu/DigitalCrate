@@ -1558,6 +1558,56 @@ def test_the_reverb_impulse_response_is_the_pages():
     assert abs(float(np.abs(stems.reverb_ir("room")).max()) - float(np.abs(stems.reverb_ir("room", 0.7)).max())) < 1e-9
 
 
+def test_clean_takes_leaked_drum_hits_out_of_a_part(tmp_path, monkeypatch):
+    """Clean on an Other (or Vocals) part: the render with cond 1 (and 2, stronger) is another file of exactly the
+    same length in which a click train that leaked into the stem is mostly gone and a held tone stays within about a
+    dB. Drums never get it; an unknown strength is refused; the Live export writes the cleaned part."""
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    bar = 240.0 / 110
+    n = int(24 * bar * SR)
+    t = np.arange(n) / SR
+    tone = (0.2 * np.sin(2 * np.pi * 330 * t)).astype(np.float32)
+    rng = np.random.default_rng(3)
+    clicks = np.zeros(n, np.float32)
+    for k in range(24 * 4):                                                 # a hit on every beat: 6 ms of noise
+        a0 = int(k * bar / 4 * SR) + 500
+        clicks[a0:a0 + 265] = rng.standard_normal(265).astype(np.float32) * 0.2 * np.hanning(265)
+    y = tone + clicks
+    sf.write(str(stems.DIR / "t2" / "other.flac"), np.stack([y, y]).T, SR, format="FLAC", subtype="PCM_16")
+    raw = np.stack([y, y])[:, :int(8 * bar * SR)]
+    def parts_of(x):                                                       # (the tone's level, the hits' level above 3 kHz)
+        X = np.abs(np.fft.rfft(x[0])) ** 2; f = np.fft.rfftfreq(x.shape[1], 1 / SR)
+        return 10 * np.log10(X[(f > 300) & (f < 360)].sum()), 10 * np.log10(X[f > 3000].sum() + 1e-12)
+    t0, c0 = parts_of(raw)
+    for margin, least in ((1.0, 10), (2.0, 12)):
+        z = stems._declick(raw, margin)
+        t1, c1 = parts_of(z)
+        assert z.shape == raw.shape and abs(t1 - t0) < 1.0 and c0 - c1 > least, (margin, t1 - t0, c0 - c1)
+    read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0].T
+    r0 = stems.render(2, "other", 4, 4, 110, 0)
+    r1 = stems.render(2, "other", 4, 4, 110, 0, cond=1)
+    r2 = stems.render(2, "other", 4, 4, 110, 0, cond=2)
+    assert len({r0, r1, r2}) == 3 and stems.render(2, "other", 4, 4, 110, 0, cond=1) == r1
+    a, b, c = read(r0), read(r1), read(r2)
+    assert a.shape == b.shape == c.shape
+    rel = lambda x: (lambda tc: tc[1] - tc[0])(parts_of(x))                 # the hits beside the tone (the part is leveled)
+    assert rel(a) - rel(b) > 10 and rel(a) - rel(c) > 12
+    assert stems.render(2, "vocals", 4, 4, 110, 0, cond=1) != stems.render(2, "vocals", 4, 4, 110, 0)
+    assert stems.render(1, "drums", 4, 4, 110, 0, cond=1) == stems.render(1, "drums", 4, 4, 110, 0)   # ignored
+    with pytest.raises(ValueError):
+        stems.render(2, "other", 4, 4, 110, 0, cond=3)
+    assert len(list(stems.CACHE.glob("cl-*.flac"))) == 3                     # the cleaned cuts are kept (other 1, 2; vocals 1)
+    stems.render(2, "other", 4, 4, 100, 2, cond=1)                           # another tempo and pitch: the same cleaned cut
+    assert len(list(stems.CACHE.glob("cl-*.flac"))) == 3
+    A2 = dict(A, order=["other"], slots=dict(other=part("other", 2, cond=1)))
+    r = stems.export("Unit clean", 110, "C", [A2], reveal=False, effects="dry")
+    ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit clean" / r["als"])
+    (clip,) = list(ls.iter("AudioClip"))
+    f = clip.find("SampleRef/FileRef/Path").get("Value")
+    assert " clean1" in f and rel(a) - rel(read(f)) > 10
+
+
 def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
     """The mashups folder is a setting of its own (config key "mashups"): export_root(folder) writes it to the config
     file and exports go there at once, each in a folder of its own."""
@@ -1953,7 +2003,7 @@ def test_new_bass_parts_are_rendered_even_and_old_ones_as_before(tmp_path, monke
     crest = lambda a: 20 * np.log10(np.abs(a).max() / np.sqrt(np.mean(a ** 2)))
     assert even != raw and crest(read(even)) < crest(read(raw)) - 4 and len(read(even)) == len(read(raw))
     assert stems.render(1, "bass", 0, 4, 100) == raw and raw.read_bytes() == before  # 4. an old part: the same file
-    assert stems.render(1, "other", 0, 4, 100, cond=1) == stems.render(1, "other", 0, 4, 100)
+    assert stems.render(1, "drums", 0, 4, 100, cond=1) == stems.render(1, "drums", 0, 4, 100)   # (drums have none; on other and vocals it is Clean)
     st = dict(bpm=100, key="C", slots={})
     assert stems.pick("bass", st, slot="bass")["cond"] == basscond.VERSION and "cond" not in stems.pick("other", st, slot="other")
     st["slots"]["bass"] = dict(stems.pick("bass", st, track=1, slot="bass"))

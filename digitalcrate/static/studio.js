@@ -3267,6 +3267,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         tail += device('even', toggle('even', 'Even', even,
           'Hold stray peaks, ease heavy sub and match loudness by ear. Renders the bass again.'), even);
       }
+      if (role === 'other' || role === 'vocals') {
+        const clean = p.cond || 0;
+        tail += device('clean', toggle('clean', clean === 2 ? 'Clean+' : 'Clean', !!clean,
+          'take out drum hits that leaked into this part; it can soften the part\'s own attacks. Click again for a stronger pass, once more for off. Renders the part again.'), !!clean);
+      }
       const duckLabel = BLEND.DUCKED[role];
       if (duckLabel) {
         const on = H.MX.duck[id]?.on !== false;
@@ -3817,6 +3822,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const F_=F;  // the library's sample fields (F is also a local name in places below)
  // (a pad track is a one-shot track that holds its sample: the same machinery, its own dice and search)
  const MAXT=36;  // tracks in a mashup
+ const CLEANED=new Set(['other','vocals']);  // tracks with a Clean switch (its setting is the track's: a new part keeps it)
  HELP.fx=['Effects in the Live set','<b>effects as Live devices</b> (the default): the audio is exported without the effects, and Live\'s own devices are set to match, fitted to the mixer by measuring them in Live. On each track that uses them: EQ Eight, Delay, Hybrid Reverb (playing the mixer\'s own impulse response), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). With GLUE on, Drums and Tops go into a group track with a Compressor; with MASTER on, the Main track gets an EQ Eight and two Compressors and its fader sits at -0.9 dB. You can change all of it in Live. It is close, not identical: the delay\'s echoes are a little duller around 4 to 5 kHz, and the compressors let go at their own pace. The devices are set as each track first plays; a snapshot\'s own settings are not carried.<br><br><b>effects rendered</b>: the exact but fixed alternative for EQ, delay and reverb. They are worked out here, as the mixer does, and written into each part\'s audio, the echoes and reverb that ring past the end of a loop coming round into its start, every snapshot\'s clip with its own settings. No devices; nothing to change in Live. Harmonics, glue and master are not in the audio.<br><br><b>dry</b>: no effects.<br><br>Not exported in any mode: the ducks (Live\'s devices can\'t follow the drums the way the mixer does) and the blends between snapshots.'];  // (the ? beside the export's effects select)
  const exFx=()=>['rendered','live','dry'].includes(MX.exFx)?MX.exFx:'live',
   exFxSaid=e=>{if(!e||typeof e!=='object'||e.mode==='dry')return 'dry'+(e&&e.note?` (${String(e.note).replace(/^none: /,'')})`:'');const l=['eq','delay','reverb'].filter(k=>e[k]).map(k=>`${k==='eq'?'EQ':k} on ${e[k]}`).join(', ');const x=e.extras||{},more=[x.harmonics?`harmonics on ${x.harmonics}`:'',x.duck?`duck on ${x.duck}`:'',x.glue?'glue':'',x.master?'master':''].filter(Boolean).join(', '),all=[l,more].filter(Boolean).join(', ');return all?`${all} ${e.mode==='live'?'as Live devices':'rendered in'}`:'no effects in use'};
@@ -4303,7 +4309,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const stem=role(id),bpm=MX.bpm,sig=ctxSig(id),cur=MX.pre[id];if(cur&&cur.sig===sig)return;
   const tok=MX.pre[id]={sig,ready:false};
   try{const r=await preApi('api/stems/pick',{stem,slot:id,state:state(),avoid:(MX.recent[id]||[]).slice(-60),n:p.n,deal:'pre'});if(!r.part||MX.pre[id]!==tok)return;
-   const q=r.part,rr=await preApi('api/stems/render',{track:q.track,stem,bar0:q.bar0,n:q.n,k:q.k||1,bpm,semis:TR.semis(q.semis||0,q),cond:q.cond});
+   const q=r.part;if(CLEANED.has(stem)&&p.cond)q.cond=p.cond;
+   const rr=await preApi('api/stems/render',{track:q.track,stem,bar0:q.bar0,n:q.n,k:q.k||1,bpm,semis:TR.semis(q.semis||0,q),cond:q.cond});
    if(rr.whole)q.kit=true;
    const buf=await decode(url(rr.url)),hc=await BLEND.harmMeasure(buf,'oct');
    if(MX.pre[id]===tok)Object.assign(tok,{part:q,buf,hc,sub:rr.sub||0,ready:true})}catch(e){if(MX.pre[id]===tok)delete MX.pre[id]}}
@@ -4315,9 +4322,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // via: how it was asked for (dice, all, down, new, find, best, role, add): the deal's record says so; with: {list, rank} of a best-fits pick
  async function roll(stem,quiet,track,via,with_){via=via||(track==null?'dice':'find');const old=MX.slots[stem];if(old&&old.lock&&track==null)return;leaving(stem);
   const rec=MX.recent[stem]||(MX.recent[stem]=[]);
-  const pre=track==null&&!isOS(stem)?MX.pre[stem]:null,hit=pre&&pre.ready&&pre.sig===ctxSig(stem)?pre:null;delete MX.pre[stem];
+  const pre=track==null&&!isOS(stem)?MX.pre[stem]:null,hit=pre&&pre.ready&&pre.sig===ctxSig(stem)&&(!CLEANED.has(role(stem))||(pre.part.cond||0)===((old||{}).cond||0))?pre:null;delete MX.pre[stem];  // (fetched ahead before Clean was switched: not that audio)
   let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:rec.slice(-60),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
   if(!r.part){if(!quiet)toast(isOS(stem)?'no one-shot found: the library has no short samples that fit':`no ${role(stem)} part fits this tempo${PITCHED.has(role(stem))?' and key':''}: try another tempo, or prepare more songs`);return}
+  if(CLEANED.has(role(stem))&&old&&old.cond&&r.part.track!=null)r.part.cond=old.cond;  // Clean is the track's: the new part is cleaned too
   if(has(old))out('replaced',stem,{by:via});const pre_=r.part.pre;delete r.part.pre;
   if(has(old)&&!(MX.hist[stem]||[]).length)hpush(stem);  // what was there before the first roll can be gone back to as well
   stopSrc(stem);const keep=old?{db:old.db,mute:old.mute,solo:old.solo,eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,_c:old._c,_v:old._v,_viewMode:old._viewMode,_preset:old._preset}  /* (harmonics follow the part: a new one decides again) */:{db:role(stem)==='vocals'?0:-2};
@@ -4612,6 +4620,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxrevon){const p=MX.slots[ds.mxrevon];p.revOn=p.revOn===false;apply(ds.mxrevon);save();draw();return}
   if(ds.mxhist){const [id,d]=ds.mxhist.split(':');hgo(id,+d);return}
   if(ds.mxdlyon){const p=MX.slots[ds.mxdlyon];p.dlyOn=p.dlyOn===false;apply(ds.mxdlyon);save();draw();return}
+  if(ds.mxclean){  // Other, Vocals: off -> Clean -> Clean+ -> off (the part's cond, as a bass's Even: rendered again)
+   const id=ds.mxclean,p=MX.slots[id];if(!p||!CLEANED.has(role(id)))return;
+   const c=((p.cond||0)+1)%3;if(c)p.cond=c;else delete p.cond;
+   const entry=MX.hist[id]?.[MX.hpos[id]];
+   if(sameHistoryPart(entry,snap(id,p)))entry.cond=p.cond;
+   save();markSave();await sync();return;
+  }
   if(ds.mxeven){
    const id=ds.mxeven,p=MX.slots[id];
    if(p.cond)delete p.cond;else p.cond=1;
@@ -4630,7 +4645,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(!p._alts||p._altk!==key){try{p._alts=(await api('api/stems/alts',{state:state(),slot:id})).alts;p._altk=key}catch(err){toast('mashup: '+err.message);return}}
    const A=p._alts||[];if(A.length<2){toast('no other good stretch of this in the song');return}
    const k=(Math.max(0,A.findIndex(a=>a.bar0===p.bar0))+1)%A.length,nx=A[k];out('replaced',id,{by:'alt'});p.bar0=nx.bar0;p.k=nx.k||1;if(nx.why)p.why=nx.why;
-   delete p._hkRequest;p.cond=nx.cond;p.alt=[k+1,A.length];delete p.legacyLoop;delete p._viewKey;p.cut=null;p.xf=0;delete p.pr;if(MX.pr&&MX.pr.id===id)MX.pr=null;p.since=performance.now();p.harm=null;delete p.hup;hpush(id);await sync();return}  // (a take is a loop of the song: a splice goes, as when you move the loop; the cents stay: the same song, the same tuning)
+   delete p._hkRequest;p.cond=CLEANED.has(role(id))?p.cond:nx.cond;p.alt=[k+1,A.length];delete p.legacyLoop;delete p._viewKey;p.cut=null;p.xf=0;delete p.pr;if(MX.pr&&MX.pr.id===id)MX.pr=null;p.since=performance.now();p.harm=null;delete p.hup;hpush(id);await sync();return}  // (a take is a loop of the song: a splice goes, as when you move the loop; the cents stay: the same song, the same tuning)
   if(ds.mxdel){const s=ds.mxdel;if(MX.slots[s]&&MX.slots[s].since&&(performance.now()-MX.slots[s].since)/1000<20)ev('remove',s);out('removed',s);retire(s);delete MX.slots[s];await sync();return}
   if(ds.mxprx){MX.pr=null;draw();return}
   if(ds.mxprpick!=null){prApply(+ds.mxprpick);return}
@@ -4936,7 +4951,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const id=box.dataset.mxwave,p=MX.slots[id],row=e.target.closest('.mxsax,.mxprb'),grid=e.target.closest('.mxsg');const open=!grid&&!row&&!e.target.closest('button');  // (the waveform under the steps: a plain drag selects there too)
    if(!prOK(id,p)||!(row||open||(grid&&e.shiftKey)))return;
    if(row||open)e.preventDefault();const q=e.altKey?4:1,s=stepAt(box,e.clientX,q);ad={id,box,q,s0:s,s1:s,moved:false,band:e.target.closest('[data-mxprband]')?.dataset.mxprband,ptr:e.pointerId}});
-  window.addEventListener('pointermove',e=>{if(!ad||e.pointerId!==ad.ptr)return;const s=stepAt(ad.box,e.clientX,ad.q);if(s===ad.s1&&!ad.moved)return;ad.s1=s;if(s!==ad.s0)ad.moved=true;if(!ad.moved)return;
+  window.addEventListener('pointermove',e=>{if(!ad||e.pointerId!==ad.ptr)return;
+   if(!ad.box.isConnected){const nb=document.querySelector(`.mxsteps[data-mxwave="${CSS.escape(ad.id)}"]`);if(nb)ad.box=nb}  // (the row was drawn again under the drag: carry on in the new one)
+   const s=stepAt(ad.box,e.clientX,ad.q);if(s===ad.s1&&!ad.moved)return;ad.s1=s;if(s!==ad.s0)ad.moved=true;if(!ad.moved)return;
    const L=+getComputedStyle(ad.box).getPropertyValue('--n')||16,a=Math.min(ad.s0,s),b=Math.max(ad.s0,s)+1/ad.q;
    let sel=ad.box.querySelector('.mxprsel');if(!sel){sel=document.createElement('span');sel.className='mxprsel';ad.box.appendChild(sel)}
    let tip=ad.box.querySelector('.trtip');if(!tip){tip=document.createElement('span');tip.className='trtip mxprtip';ad.box.appendChild(tip)}

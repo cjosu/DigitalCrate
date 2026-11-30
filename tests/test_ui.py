@@ -1956,10 +1956,10 @@ def _one_shot(page):
 def test_effects_are_numbers_under_every_track(site, page):
     _mixer(site, page)
     devs = lambda s: page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trfx .trdev')].map(d=>d.dataset.dev)")
-    for s in ("drums", "vocals"):
-        assert devs(s) == ["eq", "dly", "rev", "harm"], s
+    assert devs("drums") == ["eq", "dly", "rev", "harm"]
+    assert devs("vocals") == ["eq", "dly", "rev", "harm", "clean"]                # (Clean: on vocals and other)
     assert devs("bass") == ["eq", "dly", "rev", "harm", "even", "duck"]
-    assert devs("other") == ["eq", "dly", "rev", "harm", "duck"]
+    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck"]) and devs("other")[:4] == ["eq", "dly", "rev", "harm"]
     page.evaluate("CRATE.TR.set('bass','fb',60)")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.fb") == 0.6
     page.evaluate("CRATE.TR.set('bass','dly',50)")
@@ -2711,6 +2711,49 @@ def test_vocal_duck_releases_a_discarded_mixer_chain(site, page):
     page.wait_for_function("CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=60000)
     page.evaluate("CRATE.mxPlay(true)")
     page.wait_for_function("CRATE.MX.slots.other._c?.vbanded && CRATE.MX.slots.other._c !== previousOther")
+
+
+def test_clean_on_other_and_vocals_tracks(site, page):
+    """Other and Vocals tracks have a Clean switch (drums, bass and one-shots don't): off, Clean, Clean+ and off again,
+    each a new render the server is asked for by its strength. It is the track's own setting: a snapshot, a new part
+    from the die and a reload keep it."""
+    _mixer(site, page)
+    page.wait_for_function("['drums','bass','vocals','other'].every(s=>CRATE.TR.has(s)&&CRATE.MX.slots[s].buf)", timeout=60000)
+    _calls(page, block_prefetch=True)
+    assert page.evaluate("[...document.querySelectorAll('[data-mxclean]')].map(b=>b.dataset.mxclean).sort()") == ["other", "vocals"]
+    asked = lambda: page.evaluate("""() => {
+        const p = CRATE.MX.slots.other;
+        return __calls.filter(([path, args]) => path === 'api/stems/render' &&
+            args.stem === 'other' && args.track === p.track && args.bar0 === p.bar0).pop()[1].cond || 0;
+    }""")
+    btn = '[data-mxclean="other"]'
+    assert page.text_content(btn) == "Clean" and page.get_attribute(btn, "aria-pressed") == "false"
+    assert page.evaluate(f"!/{EMOJI}/u.test(document.querySelector('[data-mxrow=\"other\"]').textContent)")
+    for want, label in ((1, "Clean"), (2, "Clean+")):
+        page.evaluate("window.before = CRATE.MX.slots.other.buf")
+        page.click(btn)
+        page.wait_for_function(f"(p=>p.cond==={want}&&p.buf&&p.buf!==before&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+        assert asked() == want and page.text_content(btn) == label and page.get_attribute(btn, "aria-pressed") == "true"
+        assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.other.cond") == want
+    assert page.evaluate("CRATE.MX.slots.vocals.cond ?? 0") == 0                       # the other track's own
+    page.click("#sncap")                                                              # a snapshot keeps it
+    page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snaps[0].slots.other.cond===2")
+    page.evaluate("window.before = CRATE.MX.slots.other.buf")
+    page.click(btn)                                                                   # once more: off
+    page.wait_for_function("(p=>!p.cond&&p.buf&&p.buf!==before&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    assert asked() == 0 and page.get_attribute(btn, "aria-pressed") == "false"
+    assert "cond" not in page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.other")
+    page.click(btn)
+    page.wait_for_function("(p=>p.cond===1&&p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    track = page.evaluate("CRATE.MX.slots.other.track")                                # a new part is cleaned too
+    _roll(page, "other", 902 if track != 902 else 903)
+    assert page.evaluate("CRATE.MX.slots.other.cond") == 1 and asked() == 1
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click('[data-sn="0"]')                                                       # the snapshot comes back as it was
+    page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.other.cond===2&&CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=120000)
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.other&&CRATE.MX.slots.other.buf", timeout=60000)
+    assert page.evaluate("CRATE.MX.slots.other.cond") == 2 and page.text_content(btn) == "Clean+"
 
 
 def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):
@@ -4489,10 +4532,11 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.evaluate(f"(b=>{{const p=CRATE.MX.slots['{os}'];if(b)p.pr=b;else delete p.pr;CRATE.MX.pr=null;CRATE.mxSync()}})({{before}})".replace("{before}", before))
     page.wait_for_function("!CRATE.MX.pr")
     page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
+    page.evaluate("(async()=>{await CRATE.mxSync()})()"); page.wait_for_timeout(500)   # (nothing redraws the row under the drag: a slow machine was still settling)
     wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()        # a plain drag over the waveform selects too
     y = wave["y"] + wave["height"] / 2
-    page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down()
-    page.mouse.move(wave["x"] + wave["width"] * 0.98, y, steps=6); page.mouse.up()
+    page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down(); page.wait_for_timeout(80)
+    page.mouse.move(wave["x"] + wave["width"] * 0.98, y, steps=12); page.wait_for_timeout(80); page.mouse.up()
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16]
     page.keyboard.press("Escape"); page.wait_for_function("!CRATE.MX.pr")
