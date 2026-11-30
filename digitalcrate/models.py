@@ -118,9 +118,23 @@ def roformer_vocals(path, n_samples, engine="roformer"):
 
 class Clap:
     def __init__(self):
+        import os
+        from pathlib import Path
+        # once the model is on this machine it is loaded from there without contacting the hub: no network needed,
+        # nothing sent, and no "unauthenticated requests" warning (the hub reads this setting when first imported)
+        cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache/huggingface") / "hub" / ("models--" + CLAP_MODEL.replace("/", "--"))
+        have = (cache / "snapshots").is_dir()
+        if have:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
         from transformers import ClapModel, ClapProcessor
-        self.model = ClapModel.from_pretrained(CLAP_MODEL).eval().to(DEVICE)
-        self.proc = ClapProcessor.from_pretrained(CLAP_MODEL)
+        try:
+            self.model = ClapModel.from_pretrained(CLAP_MODEL, local_files_only=have).eval().to(DEVICE)
+            self.proc = ClapProcessor.from_pretrained(CLAP_MODEL, local_files_only=have)
+        except Exception:  # (the copy is incomplete: fetched again)
+            import huggingface_hub.constants as hc
+            hc.HF_HUB_OFFLINE = False
+            self.model = ClapModel.from_pretrained(CLAP_MODEL).eval().to(DEVICE)
+            self.proc = ClapProcessor.from_pretrained(CLAP_MODEL)
         self._text_cache = {}
 
     @staticmethod

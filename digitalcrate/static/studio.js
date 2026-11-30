@@ -3269,7 +3269,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       }
       if (role === 'other' || role === 'vocals') {
         const clean = p.cond || 0;
-        tail += device('clean', toggle('clean', clean === 2 ? 'Clean+' : 'Clean', !!clean,
+        tail += device('clean', toggle('clean', p._cleaning ? 'Cleaning…' : clean === 2 ? 'Clean+' : 'Clean', !!clean,
           'take out drum hits that leaked into this part; it can soften the part\'s own attacks. Click again for a stronger pass, once more for off. Renders the part again.'), !!clean);
       }
       const duckLabel = BLEND.DUCKED[role];
@@ -4622,10 +4622,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxdlyon){const p=MX.slots[ds.mxdlyon];p.dlyOn=p.dlyOn===false;apply(ds.mxdlyon);save();draw();return}
   if(ds.mxclean){  // Other, Vocals: off -> Clean -> Clean+ -> off (the part's cond, as a bass's Even: rendered again)
    const id=ds.mxclean,p=MX.slots[id];if(!p||!CLEANED.has(role(id)))return;
+   if(p._cleaning)return;  // (still rendering the last click: a second one would skip a setting unseen)
    const c=((p.cond||0)+1)%3;if(c)p.cond=c;else delete p.cond;
    const entry=MX.hist[id]?.[MX.hpos[id]];
    if(sameHistoryPart(entry,snap(id,p)))entry.cond=p.cond;
-   save();markSave();await sync();return;
+   p._cleaning=true;save();markSave();draw();  // the switch says so while the part is rendered again (a couple of seconds the first time)
+   try{await sync()}finally{delete p._cleaning;draw()}return;
   }
   if(ds.mxeven){
    const id=ds.mxeven,p=MX.slots[id];

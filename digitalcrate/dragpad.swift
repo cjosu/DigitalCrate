@@ -77,10 +77,37 @@ final class Carrier: NSView, NSDraggingSource {
         let d = NSDraggingItem(pasteboardWriter: item(url))
         d.setDraggingFrame(NSRect(x: 4, y: 4, width: 40, height: 40), contents: NSWorkspace.shared.icon(forFile: url.path))
         v.beginDraggingSession(with: [d], event: ev, source: v)
+        watchRelease()
+    }
+
+    // The press that began this drag went to the browser, so its release is delivered there too and the drag here may
+    // never hear of it (Live showed the drop as possible, then nothing landed). So the button is watched, and when it
+    // comes up a mouse-up is handed to this app where the pointer is, which ends the drag as a drop.
+    static var watch: Timer?
+    static func watchRelease() {
+        watch?.invalidate()
+        let t = Timer(timeInterval: 0.015, repeats: true) { timer in
+            guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
+            timer.invalidate(); watch = nil
+            let at = NSEvent.mouseLocation
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: CGPoint(x: at.x, y: top - at.y),
+                    mouseButton: .left)?.postToPid(getpid())
+            if let w = win, let up = NSEvent.mouseEvent(with: .leftMouseUp, location: w.convertPoint(fromScreen: at), modifierFlags: [],
+                                                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+                NSApp.postEvent(up, atStart: false)
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)  // (.common: it must tick while the drag is being tracked)
+        watch = t
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
-    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { Carrier.win?.orderOut(nil) }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        Carrier.watch?.invalidate(); Carrier.watch = nil
+        Carrier.win?.orderOut(nil)
+    }
 }
 
 final class Closer: NSObject, NSWindowDelegate {

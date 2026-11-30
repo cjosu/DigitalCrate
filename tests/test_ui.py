@@ -2731,8 +2731,12 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     assert page.evaluate(f"!/{EMOJI}/u.test(document.querySelector('[data-mxrow=\"other\"]').textContent)")
     for want, label in ((1, "Clean"), (2, "Clean+")):
         page.evaluate("window.before = CRATE.MX.slots.other.buf")
+        page.evaluate("(()=>{const api=CRATE.api;CRATE.api=(p,b)=>p==='api/stems/render'&&b.stem==='other'?new Promise(r=>setTimeout(r,700)).then(()=>api(p,b)):api(p,b);window.__unslow=()=>{CRATE.api=api}})()")
         page.click(btn)
-        page.wait_for_function(f"(p=>p.cond==={want}&&p.buf&&p.buf!==before&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+        page.wait_for_function(f"document.querySelector('{btn}').textContent==='Cleaning…'", timeout=5000)   # it says so while it renders
+        page.click(btn)                                                          # a click meanwhile does nothing
+        page.evaluate("__unslow()")
+        page.wait_for_function(f"(p=>p.cond==={want}&&p.buf&&p.buf!==before&&!p._loading&&!p._cleaning)(CRATE.MX.slots.other)", timeout=60000)
         assert asked() == want and page.text_content(btn) == label and page.get_attribute(btn, "aria-pressed") == "true"
         assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.other.cond") == want
     assert page.evaluate("CRATE.MX.slots.vocals.cond ?? 0") == 0                       # the other track's own
@@ -2740,11 +2744,11 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snaps[0].slots.other.cond===2")
     page.evaluate("window.before = CRATE.MX.slots.other.buf")
     page.click(btn)                                                                   # once more: off
-    page.wait_for_function("(p=>!p.cond&&p.buf&&p.buf!==before&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    page.wait_for_function("(p=>!p.cond&&p.buf&&p.buf!==before&&!p._loading&&!p._cleaning)(CRATE.MX.slots.other)", timeout=60000)
     assert asked() == 0 and page.get_attribute(btn, "aria-pressed") == "false"
     assert "cond" not in page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.other")
     page.click(btn)
-    page.wait_for_function("(p=>p.cond===1&&p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
+    page.wait_for_function("(p=>p.cond===1&&p.buf&&!p._loading&&!p._cleaning)(CRATE.MX.slots.other)", timeout=60000)
     track = page.evaluate("CRATE.MX.slots.other.track")                                # a new part is cleaned too
     _roll(page, "other", 902 if track != 902 else 903)
     assert page.evaluate("CRATE.MX.slots.other.cond") == 1 and asked() == 1
