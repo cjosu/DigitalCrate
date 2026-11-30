@@ -130,7 +130,10 @@ Hover over the song for the full name and why that part was picked.
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
   lasts the whole cycle, going round the sample's seamless loop where the library found one, with a soft fade in and
   out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
-  re-attack the pad, and trim, fades and effects apply.
+  re-attack the pad, and trim, fades and effects apply. A held hit lasts until the next one, so the sample sounds
+  longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
+  of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
+  length.
 - **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
@@ -192,12 +195,12 @@ Hover over the song for the full name and why that part was picked.
   low one-shots.
 - **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another chord of the key. **Pitch**
   (beside Shape) opens the choices for the whole cycle. For a part only, drag across the
-  waveform under the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths; a Shift-click on a
+  waveform under the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths (hold **⌥** as you start the drag for a quarter of a 16th, to catch one syllable or note); a Shift-click on a
   single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
   chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
   single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
   fit with the other tracks first, then **as it is**; a **free** box takes any shift from -12 to 12 semitones, and
-  **clear** puts the area back. The area shows as a band on the track; click it to change it. An area shifts
+  **clear** puts the area back. The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end a quarter step at a time, the area going with them; a fine area is named by the points it begins and ends at (1.3.1½: bar 1, beat 3, halfway into its first 16th). An area shifts
   the part of the sound that lies under it and leaves its timing alone (each shift is rendered; until the render has
   come, a moment, it plays faster or slower instead): a hit starts at the pitch of the area it starts in and, held
   or just ringing, changes pitch where an area begins or ends, going on from where the sample had got to, with a
@@ -222,7 +225,7 @@ Hover over the song for the full name and why that part was picked.
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
-  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. By default parts and set go to `Mashups/<name>/` in your
+  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual place (for example on an external drive; it is the `mashups` line of the config file). Folders of earlier exports can be moved there in Finder. By default parts and set go to `Mashups/<name>/` in your
   Ableton samples folder. Your effects come along one of two ways (the **?** beside
   the choice explains them). **effects as Live devices** (the default) sets Live's own devices to match, fitted to the
   mixer by measuring them in Live: on each track that uses them an EQ Eight, a Delay, a Hybrid Reverb playing the

@@ -525,7 +525,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     if cut:
         legacy = False
     L = int(round(16 * (cut_bars(cut) / k if cut else n)))  # the loop's 16th steps, as it plays
-    pr = [] if stem in DRUM_ROLES else clean_pr(pr, L)
+    pr = [] if stem in DRUM_ROLES else clean_pr(pr, L, whole=True)  # (a stem's areas: whole steps)
 
     def cached(start, pitch, version):
         key = f"{track}|{stem}|{start}|{n}|{k}|{float(bpm):.2f}|{pitch}|{version}"
@@ -881,7 +881,7 @@ def info(state):
         m = lib[int(p["track"])]
         sm = _semis(state, s, p, lib, tk)
         out[sid] = dict(semis=sm, src_bpm=m["bpm"], key=songkeys.name(*_part_key(m, p)))
-        pr = clean_pr(p.get("pr"), round(16 * _line(m, p)[0])) if s in PITCHED and p.get("pr") else []
+        pr = clean_pr(p.get("pr"), round(16 * _line(m, p)[0]), whole=True) if s in PITCHED and p.get("pr") else []
         if pr:
             con = _db()
             sh = _stem_shift(con, state, sid, p, lib, tk, _cycle_long(state, int(p.get("n") or 4), sid, lib, con)[1])
@@ -1424,7 +1424,7 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 6  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 7  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
             # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
@@ -1691,18 +1691,31 @@ def _sample_slots(state, skip=None):
 PR_MAX = 12  # semitones an area can move, either way
 
 
-def clean_pr(pr, L):
+def _pr_n(v):
+    """A place in 16th steps, to a quarter of a step: a whole number where it is one (so whole-step areas read and
+    write as they always did)."""
+    v = round(float(v) * 4) / 4
+    return int(v) if v == int(v) else v
+
+
+def clean_pr(pr, L, whole=False):
     """Areas as they play: [[a, b, semis], ...] inside 0..L, sorted, not overlapping (a later area wins where it
-    overlaps an earlier one), equal neighbours merged, 0 dropped; [] for none."""
+    overlaps an earlier one), equal neighbours merged, 0 dropped; [] for none.
+    a and b are 16th steps, to a quarter of a step on a one-shot or pad track (whole numbers stay whole numbers).
+    whole: a stem track's areas, on whole steps only (its loop is re-rendered beat by beat): fractions are cut off."""
     L = max(0, int(L))
-    at = [0] * L
+    rows = []
     for x in pr or ():
         try:
-            a, b, sm = int(x[0]), int(x[1]), int(round(float(x[2])))
-        except (TypeError, ValueError, IndexError):
+            a, b, sm = float(x[0]), float(x[1]), int(round(float(x[2])))
+            a, b = (int(a), int(b)) if whole else (_pr_n(a), _pr_n(b))
+        except (TypeError, ValueError, IndexError, OverflowError):
             continue
-        sm = max(-PR_MAX, min(PR_MAX, sm))
-        for i in range(max(0, a), min(L, b)):
+        rows.append((a, b, max(-PR_MAX, min(PR_MAX, sm))))
+    q = 4 if any(a != int(a) or b != int(b) for a, b, _ in rows) else 1
+    at = [0] * (L * q)
+    for a, b, sm in rows:
+        for i in range(max(0, int(round(a * q))), min(L * q, int(round(b * q)))):
             at[i] = sm
     out = []
     for i, sm in enumerate(at):
@@ -1710,20 +1723,20 @@ def clean_pr(pr, L):
             out[-1][1] = i + 1
         elif sm:
             out.append([i, i + 1, sm])
-    return out
+    return out if q == 1 else [[_pr_n(a / q), _pr_n(b / q), sm] for a, b, sm in out]
 
 
 def pr_key(pr):
-    """'0-16+3,32-48-2': the areas as text (parse_pr reads it back)."""
-    return ",".join(f"{a}-{b}{sm:+d}" for a, b, sm in pr or ())
+    """'0-16+3,32-48-2': the areas as text (parse_pr reads it back); a quarter step as '8.5-9.25+12'."""
+    return ",".join(f"{_pr_n(a)}-{_pr_n(b)}{int(sm):+d}" for a, b, sm in pr or ())
 
 
 def parse_pr(text):
     out = []
     for t in str(text or "").split(","):
-        m = re.fullmatch(r"(\d+)-(\d+)([+-]\d+)", t.strip())
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)([+-]\d+)", t.strip())
         if m:
-            out.append([int(m[1]), int(m[2]), int(m[3])])
+            out.append([_pr_n(m[1]), _pr_n(m[2]), int(m[3])])
     return out
 
 
@@ -1858,7 +1871,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         ln, at = _line(m, p)
         M, P = _tone_masks(m), max(1, int(round(Q * ln)))
         sh = semis + _named(tq, ct, cents)  # (a retune the short way past the others' grid lands a semitone off)
-        pr = clean_pr(p.get("pr"), round(16 * ln)) if p.get("pr") else ()
+        pr = clean_pr(p.get("pr"), round(16 * ln), whole=True) if p.get("pr") else ()
         tones = []
         for q in range(P):  # (in a pitch area: moved as the render moves it, by the step in the middle of the beat)
             b, r = at((q + 0.5) / Q), _pr_at(pr, q * 4 + 2)
@@ -2036,6 +2049,12 @@ def _with_song(con, O, sample, song):
     return O["rows"] + more, (np.vstack([O["ch"], c]) if len(O["rows"]) else c)
 
 
+# The dice for one-shot, vocal-shot and pad tracks draw by rank from the best DRAW_OVER by fit and taste (half the
+# draws come from about the best 50). It was the best 40 (one-shots) and 60 with most draws from the best 20 (pads):
+# the same few samples kept coming back (the user, 2026-11-29). (POLICY 7.)
+DRAW_OVER, DRAW_RANK = 240, 70.0
+
+
 def _fit_where_played(F, cur, n, bar, long):
     """One fit a sample from its fit to each bar (F: samples x n). A track that has hits placed keeps them when its
     sample changes, so a sample is judged where those hits would sound: each hit's bars, by how long the sample (long:
@@ -2107,19 +2126,19 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         if not ok.any():
             return None
         cand = np.where(ok)[0]
-        best40 = cand[np.argsort(-score[cand])[:40]]
-        p = np.exp((score[best40] - score[best40].max()) / 0.35)
+        best40 = cand[np.argsort(-score[cand])[:DRAW_OVER]]
+        p = np.exp(-np.arange(len(best40)) / DRAW_RANK)  # by rank, as the pads: it moves through the best DRAW_OVER
         k = int(rng.choice(best40, p=p / p.sum()))
     if rec is not None and not top:
         if path is not None:
             _sample_rec(rec, "oneshot", state, slot, n, target, rows, [k], [1.0], 0, score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode, draw=None))
         else:
-            rest = cand[np.argsort(-score[cand])[40:]]
+            rest = cand[np.argsort(-score[cand])[DRAW_OVER:]]
             _sample_rec(rec, "oneshot", state, slot, n, target, rows, list(best40) + list(rest),
                         list(p / p.sum()) + [0.0] * len(rest), list(best40).index(k), score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode,
-                             draw=dict(over=len(best40), score_temp=0.35)),
+                             draw=dict(over=len(best40), rank_temp=DRAW_RANK)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
     def part(k):
         r = rows[k]
@@ -2206,8 +2225,8 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
         cand = np.where(ok)[0]
         if top:  # the best fits, in order (top_fits)
             return [_pad_part(rows, int(i), n, semis, F, z, holds, cts) for i in cand[np.argsort(-F.mean(1)[cand])[:top]]]
-        best60 = cand[np.argsort(-score[cand])[:60]]
-        p = np.exp(-np.arange(len(best60)) / 20.0)  # by rank: it moves through the best sixty
+        best60 = cand[np.argsort(-score[cand])[:DRAW_OVER]]
+        p = np.exp(-np.arange(len(best60)) / DRAW_RANK)  # by rank: it moves through the best DRAW_OVER
         k = int(rng.choice(best60, p=p / p.sum()))
     if rec is not None:
         pol = dict(model="stems.pad", version=POLICY, fit=fmode,
@@ -2219,7 +2238,7 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
             order = cand[np.argsort(-score[cand])]  # (the same sort as best60: stable, so the same order)
             _sample_rec(rec, "pad", state, slot, n, target, rows, list(order),
                         list(p / p.sum()) + [0.0] * (len(order) - len(best60)), list(best60).index(k), score, F.mean(1),
-                        z, semis, dict(pol, draw=dict(over=len(best60), rank_temp=20.0)),
+                        z, semis, dict(pol, draw=dict(over=len(best60), rank_temp=DRAW_RANK)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
     return _pad_part(rows, k, n, semis, F, z, holds, cts)
 
@@ -2258,7 +2277,7 @@ def sample_fits(state):
                                np.array([sh + x for x in rs]), sid, ct=[p.get("ct") or 0] * len(rs))
         fit = []
         for j in range(n):  # (a bar: at the pitch most of it plays at)
-            cover = [sum(_pr_at(pr, j * 16 + t) == x for t in range(16)) for x in rs]
+            cover = [sum(_pr_at(pr, j * 16 + t / 4) == x for t in range(64)) for x in rs]  # (by quarter steps: an area can be that fine)
             fit.append(round(float(F[int(np.argmax(cover)), j]), 3))
         out[sid] = dict(n=n, fit=fit, semis=sh - off)
         if pr:
@@ -2389,13 +2408,18 @@ def pitch_options(state, slot, a, b, span=5):
     else:
         n = max(1, int(p.get("n") or 1))
         L = 16 * n
-    a, b = max(0, min(int(a), L - 1)), max(1, min(int(b), L))
-    if b <= a:
-        a, b = b - 1, a + 1
-    pr = clean_pr(p.get("pr"), L)
+    if stem:
+        a, b = max(0, min(int(a), L - 1)), max(1, min(int(b), L))
+        if b <= a:
+            a, b = b - 1, a + 1
+    else:  # (a one-shot or pad track: to a quarter of a step)
+        a, b = sorted((max(0, min(_pr_n(a), L)), max(0, min(_pr_n(b), L))))
+        if b <= a:
+            a, b = (a, _pr_n(a + 0.25)) if a < L else (_pr_n(L - 0.25), L)
+    pr = clean_pr(p.get("pr"), L, whole=stem)
     cover = {}
-    for t in range(a, b):
-        x = _pr_at(pr, t)
+    for k in range(int(round(a * 4)), int(round(b * 4))):
+        x = _pr_at(pr, k / 4)
         cover[x] = cover.get(x, 0) + 1
     now = max(cover.items(), key=lambda kv: kv[1])[0]
     if stem:
@@ -2425,10 +2449,11 @@ def pitch_options(state, slot, a, b, span=5):
         fits = _stem_area_fits(m, p, a, b, sh, cand, tgt)
     else:
         steps = [int(x) for x in (p.get("steps") if p.get("steps") is not None else [0]) if int(x) < L]
+        over = sorted(range(int(a // 16), int(-(-b // 16))))  # (the bars the area lies in)
         if p.get("hold"):
-            bars = sorted(range(a // 16, (b - 1) // 16 + 1))
+            bars = over
         else:
-            bars = sorted({x // 16 for x in steps if a <= x < b}) or sorted(range(a // 16, (b - 1) // 16 + 1))
+            bars = sorted({x // 16 for x in steps if a <= x < b}) or over
         fits = _area_fits(con, state, slot, p, n, cand, bars, target)
     opts = []
     for d, f in zip(cand, fits):
@@ -2722,6 +2747,9 @@ def oneshot_loop(p, bpm, key, out, areas=True):
     loop = np.zeros((2, N), np.float32)
     step = 60.0 / float(bpm) / 4 * C.SR
     steps_ = sorted(int(v) for v in p.get("steps") or [])
+    sub = 4 if any(a_ != int(a_) or b_ != int(b_) for a_, b_, _ in pr) else 1  # (an area on quarter steps: looked for that finely)
+    u = step / sub
+
     def ring(st, frac):
         """A hit that isn't held, as it rings: it starts at its step's shift and changes pitch wherever an area begins
         or ends while it sounds, going on from where the sample had got to (as the mixer plays it)."""
@@ -2731,19 +2759,19 @@ def oneshot_loop(p, bpm, key, out, areas=True):
         total = max(1, int(y.shape[1] * frac))  # (the piece is as long at any shift)
         rate = lambda r: 1.0
         runs, used, j = [], 0.0, 0
-        while used < total and j < 16 * n * every * 2:
-            r = _pr_at(pr, (st + j) % (16 * n))
+        while used < total and j < 16 * n * every * 2 * sub:
+            r = _pr_at(pr, (st + j / sub) % (16 * n))
             if runs and runs[-1][1] == r:
                 runs[-1][0] += 1
             else:
                 runs.append([1, r])
-            used += step * rate(r)
+            used += u * rate(r)
             j += 1
         if len(runs) < 2:
             return hit(frac, at(r0))
         xf_, pos, parts = int(0.012 * C.SR), 0.0, []
         for i, (c, r) in enumerate(runs):
-            take = c * step * rate(r)
+            take = c * u * rate(r)
             lim = total if i == len(runs) - 1 else min(total, int(pos + take) + int(xf_ * rate(r)))
             src = at(r)
             piece = src[:, int(pos):lim]
@@ -2751,7 +2779,7 @@ def oneshot_loop(p, bpm, key, out, areas=True):
                 break
             piece = piece.copy()
             if i < len(runs) - 1:
-                want = int(round(c * step)) + xf_
+                want = int(round(c * u)) + xf_
                 piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
             parts.append(piece)
             pos += take
@@ -2773,11 +2801,11 @@ def oneshot_loop(p, bpm, key, out, areas=True):
         a = int(round(st * step))
         if p.get("hold") and not warped and not p.get("back"):  # held until the next hit (or once round, with one hit)
             later = [s2 for s2 in steps_ if s2 > st]
-            g = (later[0] if later else steps_[0] + n * 16 * every) - st
+            g = (later[0] if later else n * 16 if every > 1 else steps_[0] + n * 16) - st  # (a track that rests every other time round: to the end of its turn)
             gap = g * step
-            runs = []  # [steps, shift]: the hold, split where the pitch changes
-            for j in range(int(g)):
-                r = _pr_at(pr, (st + j) % (16 * n))
+            runs = []  # [steps (quarter steps where an area is that fine), shift]: the hold, split where the pitch changes
+            for j in range(int(g * sub)):
+                r = _pr_at(pr, (st + j / sub) % (16 * n))
                 if runs and runs[-1][1] == r:
                     runs[-1][0] += 1
                 else:
@@ -2786,13 +2814,13 @@ def oneshot_loop(p, bpm, key, out, areas=True):
                 r = runs[0][1] if runs else 0
                 y1 = hit(1.0, _sustain(at(r), int(gap), p["sample"]))
             else:
-                full = _sustain(y, int(sum(c * step * 2 ** (r / 12) for c, r in runs)) + 64, p["sample"])
+                full = _sustain(y, int(sum(c * u * 2 ** (r / 12) for c, r in runs)) + 64, p["sample"])
                 xf_, pos, parts = int(0.012 * C.SR), 0.0, []
                 for c, r in runs:
-                    take = c * step * 2 ** (r / 12)
+                    take = c * u * 2 ** (r / 12)
                     piece = full[:, int(pos):int(pos + take) + int(xf_ * 2 ** (r / 12))]
                     piece = repitch(piece, r) if r else piece.copy()
-                    want = int(round(c * step)) + xf_
+                    want = int(round(c * u)) + xf_
                     piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
                     parts.append(piece)
                     pos += take
@@ -3008,7 +3036,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         dest, set_name = to.parent, _safe(to.stem)
         parts = dest / f"{set_name} Parts"
     else:
-        dest, set_name = C.ABLETON_SAMPLES / "Mashups" / _safe(name), _safe(name)
+        dest, set_name = C.MASHUPS_DIR / _safe(name), _safe(name)
         parts = dest / "Parts"
     parts.mkdir(parents=True, exist_ok=True)
     bars = max(1, int(bars))
@@ -3047,7 +3075,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 cond = int(p.get("cond") or 0) if role == "bass" else 0
                 cut = clean_cut(p.get("cut"), len(m["bars"]) - 1)
                 beats = (cut_bars(cut) / k if cut else n) * 4
-                ar = clean_pr(p.get("pr"), int(round(beats * 4))) if role not in DRUM_ROLES else []
+                ar = clean_pr(p.get("pr"), int(round(beats * 4)), whole=True) if role not in DRUM_ROLES else []
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
                              xf=p.get("xf") or 0, pr=None if live else ar)
                 b0 = int(p["bar0"])
@@ -3156,7 +3184,29 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
 def export_default(name):
     """Where export() writes a mashup's set when you don't choose: <Ableton samples>/Mashups/<name>/<name>.als"""
     from .export import _safe
-    return C.ABLETON_SAMPLES / "Mashups" / _safe(name) / f"{_safe(name)}.als"
+    return C.MASHUPS_DIR / _safe(name) / f"{_safe(name)}.als"
+
+
+def reveal_song(track):
+    """Show a song's own file (in your music folder) in Finder, selected. -> its path"""
+    import subprocess
+    r = connect().execute("SELECT path FROM tracks WHERE id=?", (int(track),)).fetchone()
+    f = Path(r["path"]) if r and r["path"] else None
+    if f is None or not f.exists():
+        raise ValueError("that song's file isn't where it was (is the drive connected?)")
+    subprocess.Popen(["open", "-R", str(f)])
+    return str(f)
+
+
+def export_root(folder=None):
+    """The folder Mashup exports go to (each in a folder of its own inside). folder: make it this one from now on
+    (written to the config file; takes effect at once). -> the folder"""
+    if folder:
+        from . import app
+        f = Path(folder).expanduser()
+        f.mkdir(parents=True, exist_ok=True)
+        C.MASHUPS_DIR = app.set_path("mashups", f)
+    return C.MASHUPS_DIR
 
 
 def export_ask(name):

@@ -782,13 +782,14 @@ const WORDS=D.words||{},WORDLESS=new Set(D.wordless||[]);
 const BORN=D.born||[],BATCH0=(()=>{const e=BORN.filter(x=>x).sort((a,b)=>b-a);let k=0;while(k+1<e.length&&e[k]-e[k+1]<360)k++;return e[k]||0})();
 const tabs={S:'tabS',A:'tabA',K:'tabK',F:'tabF',R:'tabR'};
 Object.entries(tabs).forEach(([k,id])=>$(id).onclick=()=>{st.tab=k;Object.values(tabs).forEach(t=>$(t).classList.toggle('on',t===id));render()});
-function filtered(){const q=$('search').value.toLowerCase().trim(),mq=+$('q').value,bmin=+$('bmin').value||0,bmax=+$('bmax').value||0,half=$('half').checked;
+function filtered(){const q=$('search').value.toLowerCase().trim(),qw=q.split(/\s+/).filter(w=>w&&!/^[-–—·|:]+$/.test(w)),  // every word must be there, in any order ("artist - title" finds it)
+ mq=+$('q').value,bmin=+$('bmin').value||0,bmax=+$('bmax').value||0,half=$('half').checked;
  const nb=st.key?(st.nbr?camNbrs(st.key):new Set([st.key])):null;$('qv').textContent=mq.toFixed(2);
  const okB=b=>{if(!bmin&&!bmax)return true;if(!b)return false;const t=[b];if(half)t.push(b*2,b/2);return t.some(x=>(!bmin||x>=bmin)&&(!bmax||x<=bmax))};
  let out=[];S.forEach((s,i)=>{if(s[F.q]<mq)return;if(st.tracks&&!st.tracks.has(String(s[F.tid])))return;if(st.cats.size&&!st.cats.has(s[F.cat]))return;if(st.subs.size&&!st.subs.has(s[F.sub]))return;if(st.kinds.size&&!st.kinds.has(s[F.kind]))return;if(st.genres.size&&!st.genres.has(s[F.genre]))return;if(st.excl.has(s[F.genre]))return;
  if(nb&&!(s[F.cam]&&nb.has(s[F.cam])))return;if(!okB(s[F.kind]==='loop'?s[F.bpm]:0)&&(bmin||bmax))return;
  if(st.moods.size&&![...st.moods].every(m=>s[F.tags].includes(m)))return;
- if(q&&!(`${s[F.artist]} ${s[F.title]} ${s[F.tags].join(' ')} ${s[F.inst]} ${s[F.id]} ${s[F.cat]} ${s[F.sub]} ${s[F.genre]} ${WORDS[i]||''}`.toLowerCase().includes(q)))return;out.push(i)});
+ if(qw.length){const hay=`${s[F.artist]} ${s[F.title]} ${s[F.tags].join(' ')} ${s[F.inst]} ${s[F.id]} ${s[F.cat]} ${s[F.sub]} ${s[F.genre]} ${WORDS[i]||''}`.toLowerCase();if(!qw.every(w=>hay.includes(w)))return}out.push(i)});
  const wv=$('wsel').value;if(wv)out=out.filter(i=>wv==='w'?WORDS[i]:WORDLESS.has(i));
  const secv=$('secsel').value,SECS=D.sections||{};if(secv)out=out.filter(i=>secv==='exposed'?['intro','outro','break','inst','bridge'].includes(SECS[i]):SECS[i]===secv);
  out=out.filter(i=>!TASTE.disliked.has(S[i][F.path])&&!GONE.has(i));

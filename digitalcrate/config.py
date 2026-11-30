@@ -1,7 +1,7 @@
 """Paths and tunable parameters for the sample miner.
 
 Paths come from `digitalcrate.toml` in the project root (copy `digitalcrate.example.toml`), overridable with environment
-variables DIGITALCRATE_MUSIC, DIGITALCRATE_LIBRARY, DIGITALCRATE_FOUND, DIGITALCRATE_ABLETON_SAMPLES.
+variables DIGITALCRATE_MUSIC, DIGITALCRATE_LIBRARY, DIGITALCRATE_FOUND, DIGITALCRATE_ABLETON_SAMPLES, DIGITALCRATE_MASHUPS.
 """
 import os
 import tomllib
@@ -29,6 +29,7 @@ LIB_ROOT = _path("library", "DIGITALCRATE_LIBRARY", "~/SampleLibrary")          
 FOUND_DIR = _path("found_sounds", "DIGITALCRATE_FOUND", LIB_ROOT.parent / "Found Sounds")  # downloads / references
 ABLETON_SAMPLES = _path("ableton_samples", "DIGITALCRATE_ABLETON_SAMPLES",
                         "~/Music/Ableton/User Library/Samples/DigitalCrate")  # export destination
+MASHUPS_DIR = _path("mashups", "DIGITALCRATE_MASHUPS", ABLETON_SAMPLES / "Mashups")   # Mashup exports (Live sets and their parts)
 DATA_DIR = LIB_ROOT / "_data"
 DB_PATH = DATA_DIR / "samples.sqlite"
 

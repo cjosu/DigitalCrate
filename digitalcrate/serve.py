@@ -707,6 +707,10 @@ class Handler(SimpleHTTPRequestHandler):
                                                 reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
                                                 to=req.get("to") or None, extras=req.get("extras"),
                                                 glue=req.get("glue", True) is not False, master=req.get("master", True) is not False))
+                if what == "source":  # the song a track's part comes from: its file, shown in Finder
+                    return self._json(dict(path=SM.reveal_song(req["track"])))
+                if what == "exportroot":  # where Mashup exports go from now on (no folder given: where they go now)
+                    return self._json(dict(root=str(SM.export_root(req.get("folder")))))
                 if what == "exportas":  # the save dialog: where to write the Live set (None: cancelled, "": the default)
                     return self._json(dict(to=SM.export_ask(req.get("name") or "Mashup")))
                 if what == "best":
@@ -734,7 +738,7 @@ class Handler(SimpleHTTPRequestHandler):
                     self._notes()
                     return self._json(dict(fits=fits))
                 if what == "shifts":  # what an area of a one-shot or pad track can be moved to (no deal)
-                    return self._json(SM.pitch_options(state, req["slot"], int(req["a"]), int(req["b"]),
+                    return self._json(SM.pitch_options(state, req["slot"], float(req["a"]), float(req["b"]),
                                                        int(req.get("span") or 5)))
                 if what == "alts":
                     return self._json(dict(alts=SM.alts(state, req["slot"])))

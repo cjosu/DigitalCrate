@@ -709,6 +709,7 @@ def _mash_env(tmp_path, monkeypatch):
     monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
     monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
     monkeypatch.setattr(stems.C, "ABLETON_SAMPLES", tmp_path / "ableton")
+    monkeypatch.setattr(stems.C, "MASHUPS_DIR", tmp_path / "ableton" / "Mashups")
     def _con():
         c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
         return c
@@ -1557,6 +1558,24 @@ def test_the_reverb_impulse_response_is_the_pages():
     assert abs(float(np.abs(stems.reverb_ir("room")).max()) - float(np.abs(stems.reverb_ir("room", 0.7)).max())) < 1e-9
 
 
+def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
+    """The mashups folder is a setting of its own (config key "mashups"): export_root(folder) writes it to the config
+    file and exports go there at once, each in a folder of its own."""
+    from digitalcrate import app
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text('music = "/x"\nmashups = "/old"\n')
+    monkeypatch.setattr(stems.C, "CONFIG_FILE", cfg)
+    monkeypatch.setattr(stems.C, "MASHUPS_DIR", tmp_path / "ableton" / "Mashups")
+    new = tmp_path / "drive" / "My mashups"
+    assert stems.export_root(str(new)) == new and stems.export_root() == new
+    assert cfg.read_text() == f'music = "/x"\nmashups = "{new}"\n'
+    r = stems.export("Unit mash", 100, "C", [A], reveal=False)
+    assert r["dest"] == str(new / "Unit mash") and (new / "Unit mash" / r["als"]).exists()
+    assert stems.export_default("Unit mash") == new / "Unit mash" / "Unit mash.als"
+    assert not (tmp_path / "ableton" / "Mashups").exists()
+
+
 def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
     """export(to=...): the set is written at that path under that name, its parts in "<name> Parts" beside it, the
     clips pointing there; nothing goes to the default Mashups folder. Without it, the default place (export_default)."""
@@ -2103,6 +2122,47 @@ def test_pitch_areas_are_kept_clean():
     pr = [[0, 16, 3], [32, 48, -2]]
     assert stems.pr_key(pr) == "0-16+3,32-48-2" and stems.parse_pr(stems.pr_key(pr)) == pr
     assert [stems._pr_at(pr, s) for s in (0, 15, 16, 32, 47, 48)] == [3, 3, 0, -2, -2, 0]
+
+
+def test_pitch_areas_to_a_quarter_step(tmp_path, monkeypatch):
+    """A one-shot or pad track's areas can begin and end on a quarter of a step: kept to quarters, whole numbers staying
+    whole (so whole-step areas read and key as before), as text and back; a stem's areas (whole=True) are cut to whole
+    steps. In the exported loop a ringing tone is an octave up from step 8.5 to 9.25 only, and the loop is as long."""
+    import soundfile as sf
+    from digitalcrate import conform, stems
+    assert stems.clean_pr([[8.5, 9.25, 12]], 16) == [[8.5, 9.25, 12]]
+    assert stems.clean_pr([[8.6, 9.3, 12], [9.25, 12, 12], [0, 4, 3]], 16) == [[0, 4, 3], [8.5, 12, 12]]   # to quarters, merged
+    got = stems.clean_pr([[0, 4.0, 3], [4, 8, -2]], 16)
+    assert got == [[0, 4, 3], [4, 8, -2]] and all(isinstance(v, int) for r in got for v in r)             # whole: whole numbers
+    assert stems.clean_pr([[8.5, 9.25, 12]], 16, whole=True) == [[8, 9, 12]] and stems.clean_pr([[8.25, 8.75, 5]], 16, whole=True) == []
+    pr = [[0, 4, 3], [8.5, 9.25, 12]]
+    assert stems.pr_key(pr) == "0-4+3,8.5-9.25+12" and stems.parse_pr(stems.pr_key(pr)) == pr
+    assert stems.pr_key([[0.0, 16.0, 3]]) == "0-16+3"
+    assert [stems._pr_at(pr, v) for v in (8.25, 8.5, 9, 9.25)] == [0, 12, 12, 0]
+
+    t = np.arange(int(3.0 * SR)) / SR
+    tone = (0.5 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    sample = tmp_path / "tone.wav"
+    sf.write(sample, np.stack([tone, tone]).T, SR, subtype="FLOAT")
+    monkeypatch.setattr(conform, "render", lambda path, key=None: (sample, None))
+    read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0][:, 0]
+    step = 60 / 100 / 4 * SR
+
+    def hz(y, s0, s1):
+        seg = y[int(s0 * step) + 700:int(s1 * step) - 700]
+        return np.argmax(np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 1 << 16))) * SR / (1 << 16)
+    part = dict(sample=sample.name, steps=[0], n=1, pr=[[8.5, 9.25, 12]])
+    stems.oneshot_loop(part, 100, None, tmp_path / "a.wav")
+    stems.oneshot_loop(dict(part, pr=None), 100, None, tmp_path / "b.wav")
+    a, b = read(tmp_path / "a.wav"), read(tmp_path / "b.wav")
+    assert len(a) == len(b)
+    assert abs(hz(a, 8.5, 9.25) - 440) < 25 and abs(hz(b, 8.5, 9.25) - 220) < 25
+    assert abs(hz(a, 7.5, 8.5) - 220) < 25 and abs(hz(a, 9.25, 10.25) - 220) < 25                  # either side: as it was
+    assert np.abs(a[int(8 * step):int(10 * step)])[:13200].reshape(-1, 220).max(1).min() > 0.2      # no hole at the joins
+    held = dict(sample=sample.name, steps=[0], n=1, hold=True, pr=[[8.5, 9.25, 12]])               # a held one, the same
+    stems.oneshot_loop(held, 100, None, tmp_path / "c.wav")
+    c = read(tmp_path / "c.wav")
+    assert len(c) == len(a) and abs(hz(c, 8.5, 9.25) - 440) < 25 and abs(hz(c, 9.25, 10.25) - 220) < 25
 
 
 def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypatch):

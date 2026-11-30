@@ -5,6 +5,7 @@ music = "~/Music/Library"                       # DIGITALCRATE_MUSIC     your re
 library = "~/SampleLibrary"                     # DIGITALCRATE_LIBRARY   samples, database and the browser are written here
 found_sounds = "~/Found Sounds"                 # DIGITALCRATE_FOUND     YouTube downloads and reference tracks
 ableton_samples = "~/Music/Ableton/User Library/Samples/DigitalCrate"   # DIGITALCRATE_ABLETON_SAMPLES  export destination
+# mashups = "/Volumes/Drive/Mashups"   # DIGITALCRATE_MASHUPS  where Mashup exports (Live sets and their parts) go; default: Mashups inside the folder above
 
 # Extra reference-only artists (never sampled, used only as style queries), e.g. your own releases.
 # reference_artists = ["Your Artist Name"]      # substring match

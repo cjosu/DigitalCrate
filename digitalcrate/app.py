@@ -92,6 +92,19 @@ def save_config(music, library):
     return dict(music=str(music), library=str(library))
 
 
+def set_path(key, value):
+    """One folder setting written to the config file (the line replaced, or added on top), for settings that take
+    effect without a restart. -> the folder"""
+    value = Path(value).expanduser()
+    q = '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    C.CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    old = C.CONFIG_FILE.read_text() if C.CONFIG_FILE.exists() else ""
+    line = f"{key} = {q}"
+    old = re.sub(rf"(?m)^{key}\s*=.*$", lambda m: line, old, count=1) if re.search(rf"(?m)^{key}\s*=", old) else line + "\n" + old
+    C.CONFIG_FILE.write_text(old)
+    return value
+
+
 def first_run(n_scout=400, n_mine=25):
     """Scan → scout a random sample of songs → mine the most promising → build the page."""
     from .scan import scan

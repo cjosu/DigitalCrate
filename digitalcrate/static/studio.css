@@ -239,3 +239,5 @@ body.mash .projbar{display:none}
 .mxtrimbox,.mxfind.mxprm{background:#1b2130;border-color:#3a4760;box-shadow:inset 3px 0 0 var(--acc)}
 .tbtn[data-mxtrimopen][aria-expanded="true"],.tbtn[data-mxpropen][aria-expanded="true"]{background:var(--acc);color:#000;border-color:var(--acc)}
 .snchip.next{border-color:var(--acc);border-style:dashed;animation:snnext .5s ease-in-out infinite alternate}@keyframes snnext{from{opacity:.55}to{opacity:1}}
+.mxprfine{display:inline-flex;align-items:center;gap:3px;margin-left:6px}.mxprfine output{font:10.5px ui-monospace,Menlo,monospace;color:var(--ink);min-width:44px;text-align:center}.mxprfine .tbtn{padding:0 4px}.mxprfine .mxlab{margin:0 0 0 5px}
+.mxsrcgo{cursor:pointer}.mxsrcgo:hover{text-decoration:underline dotted;text-underline-offset:3px}

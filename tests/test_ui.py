@@ -4379,6 +4379,68 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.wait_for_function("(p=>p.cut&&p.cut.length===2)(CRATE.MX.slots.other)", timeout=30000)
 
 
+def test_a_pitch_area_on_a_quarter_step(site, page):
+    """On a one-shot track, a drag with Option held chooses an area to a quarter of a step: it is named by the points it
+    begins and ends at, drawn there, and its ends can be moved a quarter step at a time in its menu (the area going
+    with them). A hit ringing through it changes to the area's render at those very times. Undo, redo and a reload
+    keep it; a whole-step area stays whole numbers."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    os = _keys_shot(page)
+    page.evaluate(f"(async()=>{{CRATE.mxPlay(false);const p=CRATE.MX.slots['{os}'];p.steps=[0];p.trim=null;p.hold=false;delete p.pr;p._next=null;await CRATE.mxSync()}})()")
+    page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
+    L = page.evaluate(f"16*CRATE.MX.slots['{os}'].n")
+    grid = page.locator(f'[data-mxwave="{os}"] .mxsg').bounding_box()
+    wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()
+    x = lambda step: grid["x"] + grid["width"] * step / L
+    y = wave["y"] + wave["height"] / 2
+    page.keyboard.down("Alt")
+    page.mouse.move(x(8.6), y); page.mouse.down()
+    page.mouse.move(x(9.1), y, steps=5)
+    assert "bar 1.3.1½ to 1.3.2¼" in page.inner_text(f'[data-mxwave="{os}"] .trtip')
+    page.mouse.up(); page.keyboard.up("Alt")
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8.5, 9.25]
+    assert "1.3.1½" in page.inner_text(".mxprm .mxprfine") and "⌥" in page.inner_text(".mxprm .mxprhint")
+    page.fill("[data-mxprn]", "12"); page.press("[data-mxprn]", "Enter")
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8.5,9.25,12]]'")
+    band = page.locator(f'[data-mxrow="{os}"] .mxprb')
+    assert band.count() == 1 and abs(float(page.evaluate(f"parseFloat(document.querySelector('[data-mxrow=\"{os}\"] .mxprb').style.left)")) - 8.5 / L * 100) < 0.01
+    assert page.evaluate(f"JSON.parse(localStorage.getItem('dcStems')).slots['{os}'].pr") == [[8.5, 9.25, 12]]
+    # its ends move by a quarter of a step, the area with them
+    page.click('[data-mxprnudge="b:1"]')
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8.5,9.5,12]]'&&CRATE.MX.pr.b===9.5")
+    page.click('[data-mxprnudge="a:-1"]'); page.click('[data-mxprnudge="a:-1"]')
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,9.5,12]]'")
+    page.click('[data-mxprnudge="a:1"]'); page.click('[data-mxprnudge="a:1"]'); page.click('[data-mxprnudge="b:-1"]')
+    page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8.5,9.25,12]]'&&CRATE.MX.pr.a===8.5")
+    assert page.locator(".mxprm").count() == 1                                       # the menu stays open through it
+    # a hit ringing through it: the area's render from step 8.5 to 9.25 exactly, from where the sample had got to
+    got = page.evaluate(f"""(async()=>{{const MX=CRATE.MX,p=MX.slots['{os}'];
+      for(let k=0;k<150&&!(p.abufs&&p.abufs[12]&&p.abufs[12].buf);k++)await new Promise(r=>setTimeout(r,100));
+      const ar=p.abufs&&p.abufs[12]&&p.abufs[12].buf,S=AudioBufferSourceNode.prototype,start=S.start,seen=[];p._next=null;
+      S.start=function(...a){{if(this.buffer===p.buf||this.buffer===ar)seen.push([+a[0].toFixed(4),+this.playbackRate.value.toFixed(4),+(a[1]||0).toFixed(4),this.buffer===ar]);return start.apply(this,a)}};
+      CRATE.mxPlay(true);await new Promise(r=>setTimeout(r,700));CRATE.mxPlay(false);S.start=start;
+      return {{seen:seen.slice(0,3),st:240/MX.bpm/16,ar:!!ar}}}})()""")
+    assert got["ar"]
+    (t1, r1, f1, a1), (t2, r2, f2, a2), (t3, r3, f3, a3) = got["seen"]
+    st_ = got["st"]
+    assert [a1, a2, a3] == [False, True, False] and r1 == r2 == r3
+    assert abs((t2 - t1) - 8.5 * st_) < 0.002 and abs((t3 - t1) - 9.25 * st_) < 0.002
+    assert abs((f2 - f1) - 8.5 * st_ * r1) < 0.005 and abs((f3 - f1) - 9.25 * st_ * r1) < 0.005
+    # undo, redo, a reload
+    page.locator("#mxsave").focus()
+    page.keyboard.press("Meta+z")
+    page.wait_for_function(f"JSON.stringify((CRATE.MX.slots['{os}']||{{}}).pr||null)!=='[[8.5,9.25,12]]'", timeout=30000)
+    page.keyboard.press("Meta+Shift+z")
+    page.wait_for_function(f"JSON.stringify((CRATE.MX.slots['{os}']||{{}}).pr||null)==='[[8.5,9.25,12]]'", timeout=30000)
+    page.reload()
+    page.wait_for_function(f"typeof st!=='undefined'&&st.tab==='M'&&!!CRATE.MX.slots['{os}']", timeout=30000)
+    assert page.evaluate(f"CRATE.MX.slots['{os}'].pr") == [[8.5, 9.25, 12]]
+    assert page.evaluate("JSON.stringify(CRATE.TR.prSet([[8.5,9.25,12]],0,16,3,16))") == "[[0,16,3]]"   # whole again: whole numbers
+    assert page.evaluate("[CRATE.TR.prKey([[8.5,9.25,12]]),CRATE.TR.prAt([[8.5,9.25,12]],9),CRATE.TR.prAt([[8.5,9.25,12]],9.25)]") == ["8.5-9.25+12", 12, 0]
+
+
 def test_a_pitch_area_on_a_one_shot(site, page):
     """Shift-drag across a one-shot's steps picks an area; its menu offers chords of the key (best fit first), a free
     number of semitones and clear. The area plays at its shift, shows as a band, and is kept by undo, snapshots and a
