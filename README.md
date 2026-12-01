@@ -90,10 +90,12 @@ fits what's playing, and learns from what you keep and throw out. Mine songs for
 - **Best fits…** lists a track's candidate parts in ranked order instead of a random deal.
 - **More from this song…** lists the other samples cut from a one-shot's song, best fit first.
 - **Splice pieces…** builds a part from pieces of its song: reorder, reverse, stretch, repeat, rests and crossfades.
+- A stem track's loop moves along its song in whole or half bars, and fades in and out with handles on its waveform.
 - **One-shot tracks** and **pad tracks** play library samples on a step grid, shifted to the key.
 - **Play it as a one-shot** turns any stem part into a one-shot track.
 - **📸 snapshots** keep a mix, and the **▶ play strip** blends from one to the next.
-- **+** and **−** rate a part on a track, and teach the dice for that part alone.
+- A heart and a thumbs-down on every track: the heart likes the part and keeps it in **Layers**, a panel of your
+  favorite parts grouped by kind, with tags and search, to put into any mashup.
 - **⇩ Ableton** writes the mashup as a Live set.
 
 The [guide](docs/guide.md#mashup) has the detail.

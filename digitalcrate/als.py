@@ -178,7 +178,7 @@ def _transpose(clip, target, areas):
     for t in sorted({x for a, b, _ in areas for x in (a, b) if x > 0}):
         merged.append((t, cur, at(t)))
         cur = at(t)
-    env = ET.SubElement(clip.find("Envelopes/Envelopes"), "ClipEnvelope", Id="0")
+    env = ET.SubElement(clip.find("Envelopes/Envelopes"), "ClipEnvelope", Id=str(len(clip.find("Envelopes/Envelopes"))))
     ET.SubElement(ET.SubElement(env, "EnvelopeTarget"), "PointeeId", Value=str(target))
     auto = ET.SubElement(env, "Automation")
     ev = ET.SubElement(auto, "Events")
@@ -906,6 +906,21 @@ def _envelope(clip, target, events):
     ET.SubElement(sp, "RightTime", Value="0")
 
 
+def fade_events(fi, fo, beats):
+    """A stem track's fade in and out (beats, stems.clean_fades) as the events of a clip envelope on a Utility's Gain
+    (linear: 0 silent, 1 as it is), over one pass of the clip's loop: from 0 up to 1 over the first fi beats, down to 0
+    over the last fo. A linked clip envelope goes round with the loop, so every pass fades, as the mixer plays it."""
+    far = -63072000
+    ev = [(far, 0.0), (0, 0.0), (fi, 1.0)] if fi else [(far, 1.0)]
+    if fo:
+        ev += [(beats - fo, 1.0), (beats, 0.0)]
+    out = []
+    for t, v in ev:   # (a fade in that ends where the fade out begins: one event there)
+        if not out or (t, v) != out[-1]:
+            out.append((t, v))
+    return out
+
+
 def _num(x):
     """A number as Live writes one: plain decimals (no exponent), up to 9 places."""
     s = f"{float(x):.9f}".rstrip("0").rstrip(".")
@@ -1123,7 +1138,9 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     or functions of `ids` (a {track index: its Id in the set} dict) returning one, for a device that listens to
     another track; a track's group: the index into groups of the group track it plays into. groups: [{label,
     devices}], each written before its first member. main: {devices, volume} for the Main track. A clip's fade:
-    False switches its Fade off.
+    False switches its Fade off. A track's fades: True puts a Utility first on it (before the effects, where the mixer
+    fades a part), and each of its clips' fades, [(beat, gain)] (fade_events), is a clip envelope on its Gain; a clip
+    without them holds it at 1.
     A track with rack: {pads (as drum_rack takes them), gain (None: no Utility)} is a MIDI track playing a Drum Rack
     of those pads, a Utility after it at that gain (where an audio track's clips have their gain), then the effects as
     above; its clips are MIDI clips: {notes: [(beat, pitch, length, velocity)], beats, start, end, scene, label, level
@@ -1193,7 +1210,10 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         if tr.get("solo"):
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
-        devs, util = [], None
+        devs, util, fader = [], None, None
+        if tr.get("fades") and rk is None:   # (a stem track's fade in and out: a Utility its clips' envelopes move)
+            fader = utility(1.0)
+            devs.append(fader)
         if rk is not None:  # a drum rack: the Drum Rack, then a Utility where an audio track has its clips' gain
             devs.append(drum_rack(rk["pads"], dest))
             if rk.get("gain") is not None:
@@ -1212,6 +1232,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
         level = util.find("Gain/AutomationTarget").get("Id") if util is not None else None
+        fgain = fader.find("Gain/AutomationTarget").get("Id") if fader is not None else None
 
         def ref(clip, c):
             if rk is not None:  # (a MIDI clip: its level, when the clips differ, as an envelope on the Utility's gain)
@@ -1229,6 +1250,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 _set(clip, "Fades/IsDefaultFadeIn", "false"); _set(clip, "Fades/IsDefaultFadeOut", "false")
             if c.get("pitch") and tpose is not None:
                 _transpose(clip, tpose.get("Id"), c["pitch"])
+            if fgain is not None:
+                _envelope(clip, fgain, c.get("fades") or [(-63072000, 1.0)])
             return clip
 
         make = (lambda cid_, c, a, b: midi_clip(cid_, dict(c, groove_id=gids[groove_key(c["groove"])] if c.get("groove") else -1), color, a, b)) \

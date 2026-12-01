@@ -2864,6 +2864,98 @@ def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypat
     assert sp != stems.render(1, "other", 0, 2, 100, cut=cut) and sf.info(str(sp)).frames == 2 * B
 
 
+def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch):
+    """A part from the middle of a bar (bar0 12.5) plays the song from there, its own cache file; a whole bar renders
+    the file it always did (a saved mashup's 4 and 4.0 both). Fades: the loop rises from silence over its first beats
+    and falls over its last, a straight line in level, the rest untouched; too long a fade is cut to the loop."""
+    import hashlib
+
+    import soundfile as sf
+    from digitalcrate import config as C, stems
+    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
+    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
+    stems._LIB.update(n=-1, lib={})
+    _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
+    sr, nb, bar = C.SR, len(stems.library()[1]["bars"]) - 1, round(2.4 * C.SR)
+    y = (0.2 * np.random.default_rng(3).standard_normal(nb * bar)).astype(np.float32)   # (no two half bars alike)
+    sf.write(str(stems.DIR / "t1" / "other.flac"), np.stack([y, y]).T, sr, format="FLAC", subtype="PCM_16")
+    assert (stems.half_bar(4), stems.half_bar(4.0), stems.half_bar("4.5"), stems.half_bar(4.26)) == (4, 4, 4.5, 4.5)
+    whole = stems.render(1, "other", 4.0, 1, 100)
+    assert whole == stems.render(1, "other", 4, 1, 100)
+    assert whole.name == hashlib.sha1(b"1|other|4|1|1.0|100.00|0.00|v4").hexdigest()[:16] + ".wav"   # (as before)
+    half = stems.render(1, "other", 4.5, 1, 100)
+    assert half != whole and half.name == hashlib.sha1(b"1|other|4.5|1|1.0|100.00|0.00|v4").hexdigest()[:16] + ".wav"
+    z = sf.read(str(half))[0][:, 0]
+    assert len(z) == bar
+    corr = lambda a, b: float(np.corrcoef(a[500:-500], b[500:-500])[0, 1])
+    assert corr(z, y[int(4.5 * bar):int(5.5 * bar)]) > 0.99            # from the middle of bar 5 (bar 4 counting from 0)
+    assert abs(corr(z, y[4 * bar:5 * bar])) < 0.1
+    assert stems._line(stems.library()[1], dict(bar0=4.5, n=1))[1](0.6) == 5   # (which of the song's bars plays there)
+    got = stems._shot_part("stem:1:other:4.5:1:1:0:0:0")                # turned into a one-shot, and learned from, as its bar
+    assert got[1]["bar0"] == 4.5 and stems.shot_source("stem:1:other:4.5:1:1:0:0:0", None, 100) == half
+    assert stems.RL.part(1, "other", 4.5, 1) == stems.RL.part(1, "other", "4", 1) == ("part", 1, "other", 4, 1)
+    from digitalcrate import layers
+    assert layers.layer_key("other", dict(track=1, bar0=4.5, n=1)) != layers.layer_key("other", dict(track=1, bar0=4, n=1))
+    assert layers.layer_key("other", dict(track=1, bar0=4.0, n=1)) == layers.layer_key("other", dict(track=1, bar0=4, n=1))
+    # fades, in beats: one in, half a beat out, on a one-bar loop at 100 bpm (a beat: 0.6 s)
+    assert stems.clean_fades((1, 0.5), 4) == (1, 0.5) and stems.clean_fades((3, 3), 4) == (3, 1) and stems.clean_fades(None, 4) == (0, 0)
+    assert stems.render(1, "other", 4.5, 1, 100, fade=(0, 0)) == half
+    f = stems.render(1, "other", 4.5, 1, 100, fade=(1, 0.5))
+    assert f != half and f == stems.render(1, "other", 4.5, 1, 100, fade=[1, 0.5])
+    w = sf.read(str(f))[0][:, 0]
+    beat = round(0.6 * sr)
+    assert len(w) == len(z) and np.allclose(w[beat + 10:bar - beat // 2 - 10], z[beat + 10:bar - beat // 2 - 10], atol=1e-4)
+    for at in (0.1, 0.5, 0.9):                                          # up over the first beat, down over the last half
+        g = np.sqrt(np.mean(w[int(at * beat) - 200:int(at * beat) + 200] ** 2) / np.mean(z[int(at * beat) - 200:int(at * beat) + 200] ** 2))
+        assert abs(g - at) < 0.03, (at, g)
+        e = bar - int(at * beat / 2)
+        g = np.sqrt(np.mean(w[e - 100:e + 100] ** 2) / np.mean(z[e - 100:e + 100] ** 2))
+        assert abs(g - at) < 0.05, (at, g)
+
+
+def test_mashup_export_places_half_bars_and_keeps_fades_editable(tmp_path, monkeypatch):
+    """A part from a half bar exports as the mixer renders it (named for its bars, 5.5-8.5). A track's fades: a Utility
+    first on its track and, on each of its clips, an envelope on its Gain from 0 up to 1 and back down over each pass
+    of the loop; the part itself is the plain one. A track without fades has neither. "effects rendered": the fades in
+    the audio, no envelope."""
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit fades"
+    A["slots"]["other"].update(bar0=4.5, fadein=1, fadeout=2)
+    r = stems.export("Unit fades", 100, "C", [A], reveal=False, layout="both")
+    assert r["fades"] == dict(clips=1, form="envelope")
+    ls = _live_set(dest / r["als"])
+    tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
+    (other,) = (dest / "Parts").glob("Other*")
+    assert " b5.5-8.5 " in other.name
+    semis = stems.info(dict(bpm=100, key="C", slots=A["slots"]))["slots"]["other"]["semis"] + 0.25
+    assert other.read_bytes() == stems.render(2, "other", 4.5, 4, 100, semis).read_bytes()
+    devs = list(tr["Other"].find("DeviceChain/DeviceChain/Devices"))
+    assert devs[0].tag == "StereoGain"                                         # (Utility), before the effects
+    gain = devs[0].find("Gain/AutomationTarget").get("Id")
+    clips = list(tr["Other"].iter("AudioClip"))
+    assert len(clips) == 2                                                     # the scene's and the arrangement's
+    for c in clips:
+        (env,) = c.findall("Envelopes/Envelopes/ClipEnvelope")
+        assert env.find("EnvelopeTarget/PointeeId").get("Value") == gain
+        ev = [(float(e.get("Time")), float(e.get("Value"))) for e in env.iter("FloatEvent")]
+        assert ev == [(-63072000, 0), (0, 0), (1, 1), (14, 1), (16, 0)] and c.find("Loop/LoopEnd").get("Value") == "16"
+    for name in ("Drums", "Bass", "Tops"):
+        assert not [d for d in tr[name].find("DeviceChain/DeviceChain/Devices") if d.tag == "StereoGain"]
+        assert not list(tr[name].iter("ClipEnvelope"))
+    targets = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
+    assert len(targets) == len(set(targets)) and max(map(int, targets)) < int(ls.find("NextPointeeId").get("Value"))
+
+    r = stems.export("Unit fades", 100, "C", [A], reveal=False, effects="rendered")
+    assert r["fades"] == dict(clips=1, form="rendered")
+    ls = _live_set(dest / r["als"])
+    assert not list(ls.iter("ClipEnvelope")) and not list(ls.iter("StereoGain"))
+    f = max((dest / "Parts").glob("Other*"), key=lambda q: q.stat().st_mtime)
+    y, plain = sf.read(str(f))[0][:, 0], sf.read(str(other))[0][:, 0]
+    beat = round(0.6 * SR)
+    assert len(y) == len(plain) and np.sqrt(np.mean(y[:beat // 4] ** 2)) < 0.3 * np.sqrt(np.mean(plain[:beat // 4] ** 2))
+
+
 def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):
     """A part made of pieces of the song, one after the other (half bars allowed): as long as they add up to."""
     import sqlite3
@@ -3262,3 +3354,45 @@ def test_song_draw_spreads_over_songs():
     assert all(rows[k]["path"].endswith("_0") for k in [pool[0]])  # each song offers its best sample
     _, _, k = SM._song_draw(rng, cand, score, rows, [f"s{t}_3" for t in range(300)])  # everything avoided: all back
     assert 0 <= k < len(rows)
+
+
+def test_a_favorite_layer_keeps_its_part_and_favoriting_it_again_updates_it(tmp_path):
+    from digitalcrate import layers as LY
+    con = _beats_db(tmp_path)
+    part = dict(stem="bass", track=901, bar0=4, n=4, k=1, off=0, ct=-12, db=-3.5, eq=[0, 1, 0], cond=1, artist="A", _c={},
+                buf=None, imp=55, cut=[[4, 2, 0], [8, 2, 1]], xf=1)
+    a = LY.save("bass", part, source="A — Song", bpm=92, song_key="Am", tags=[" Dark ", "dark", "late night"], con=con)
+    assert (a["role"], a["kind"], a["source"], a["bpm"], a["song_key"], a["tags"], a["fav"]) == \
+        ("bass", "stem", "A — Song", 92, "Am", ["dark", "late night"], True)
+    assert a["part"] == {k: v for k, v in part.items() if k not in ("_c", "buf", "imp")}
+    assert a["key"] == 'stem:bass:[901,4,4,1,[[4,2,0],[8,2,1]],1,0]' == LY.layer_key("bass", part)
+    b = LY.save("bass", dict(part, db=0, k=1.0), bpm=100, tags=["warm"], name="ignored", con=con)   # the same bars: the same layer
+    assert b["id"] == a["id"] and b["part"]["db"] == 0 and b["bpm"] == 100 and b["tags"] == ["dark", "late night", "warm"]
+    assert len(LY.layers(con)) == 1
+    c = LY.save("bass", dict(part, bar0=8), con=con)                                                  # other bars: another
+    assert c["id"] != a["id"] and [x["id"] for x in LY.layers(con)] == [c["id"], a["id"]]
+    with pytest.raises(ValueError):
+        LY.save("bass", dict(stem="bass"), con=con)
+    with pytest.raises(ValueError):
+        LY.save("nope", part, con=con)
+
+
+def test_layers_by_kind_role_order_tags_rename_unfav_and_remove(tmp_path):
+    from digitalcrate import layers as LY
+    con = _beats_db(tmp_path)
+    shot = LY.save("vox", dict(sample="Vocals/a.wav", steps=[0, 8], n=1, every=1, semis=2), key="sample:vox:[\"Vocals/a.wav\"]",
+                   tags="Airy, chop", con=con)
+    rack = LY.save("rack", dict(stem="rack", pads=[dict(sample="P/k.wav", kind="kick", steps=[8, 0])], n=1), con=con)
+    drums = LY.save("drums", dict(track=3, bar0=0, n=2), tags=["chop"], con=con)
+    assert (shot["kind"], rack["kind"], drums["kind"]) == ("sample", "rack", "stem")
+    assert shot["key"] == 'sample:vox:["Vocals/a.wav"]' and rack["key"] == 'rack:rack:[["P/k.wav",[0,8]]]'
+    assert [x["role"] for x in LY.layers(con)] == ["drums", "vox", "rack"]                            # the mixer's order
+    assert LY.all_tags(con) == [("chop", 2), ("airy", 1)]
+    assert LY.set_tags(shot["id"], ["Breathy", "breathy ", ""], con)["tags"] == ["breathy"]
+    assert LY.rename(shot["id"], "  Sigh ", con)["name"] == "Sigh"
+    assert LY.unfav(key=shot["key"], con=con) == 1 and [x["role"] for x in LY.layers(con)] == ["drums", "rack"]
+    assert len(LY.layers(con, all_=True)) == 3
+    again = LY.save("vox", dict(sample="Vocals/a.wav", steps=[4]), key=shot["key"], con=con)          # back, with its name and tags
+    assert (again["id"], again["name"], again["tags"], again["fav"], again["part"]["steps"]) == (shot["id"], "Sigh", ["breathy"], True, [4])
+    assert LY.unfav(rack["id"], con=con) == 1 and LY.remove(rack["id"], con) == 1 and LY.get(rack["id"], con) is None
+    assert LY.clean_tags("a,, B  c ,a") == ["a", "b c"]

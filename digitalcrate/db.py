@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS yt_scout (id TEXT PRIMARY KEY, query TEXT, url TEXT, 
 CREATE TABLE IF NOT EXISTS pair_votes (trial TEXT PRIMARY KEY, rating INTEGER, ts REAL);
 CREATE TABLE IF NOT EXISTS drum_labels (sample_id TEXT PRIMARY KEY, pieces TEXT, ts REAL);
 CREATE TABLE IF NOT EXISTS rack_beats (name TEXT PRIMARY KEY, kit TEXT, kit_name TEXT, state TEXT, bpm REAL, created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS mash_layers (id INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, role TEXT, kind TEXT,
+    name TEXT, key TEXT UNIQUE, part TEXT, bpm REAL, song_key TEXT, source TEXT, tags TEXT, fav INTEGER DEFAULT 1);
 """
 
 

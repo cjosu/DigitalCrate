@@ -204,14 +204,45 @@ Hover over the song for the full name and why that part was picked.
   page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for stems).
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
   **■ stop all** stops it too.
-- **Rating on a track:** a stem track has **+** and **−** (this part works here, or doesn't: they teach the
-  recommendations for that part alone); a one-shot track has **fav** and **no**, the library's favorite and
-  not-for-me for that sample. **Clear all** empties the mixer.
+- **Favorite and dislike on a track:** every track has a heart and a thumbs-down beside its song. The heart keeps
+  the track's part in **Layers** and likes it: on a stem track it teaches the recommendations to deal more parts like
+  this one, and on a one-shot, vocal one-shot or pad track it also stars the sample in your library, as in the Samples
+  tab. The thumbs-down is the dislike: fewer parts like this one on a stem track, not-for-me for a library sample. A
+  dislike takes a favorite back, and a second click on either takes it back. A small box opens after a favorite to tag
+  it there and then; it closes by itself if you leave it. **Clear all** empties the mixer.
+- **Layers** (the button in the top bar, with how many you have) opens a panel at the right with the parts you
+  favorited, grouped by what they are: Drums, Tops, Bass, Vocals, Other, One-shots, Vocal shots, Pads and Racks. Each
+  layer keeps its part as it was when you favorited it: the song's bars, splice and pitch areas, or the sample with
+  its steps, trim and shape, or the rack's pads and pattern, with its effects. Favoriting the same part again updates
+  it rather than adding another.
+  - **Find one:** type in the search box (names, songs, tags), or click tags at the top to show only the layers that
+    have all of them (click again to drop one).
+  - **On each layer:** **▶** plays it once at the mixer's tempo, in its own key. **put in** puts it in a track of its
+    kind: an empty one, else the first one that isn't locked (↶ on that track goes back to what was there), else a new
+    track. **＋ track** always adds a new track. Either way it follows the mashup's tempo and key, as any part you put
+    in does. **＋ tags** or **edit tags** adds tags (Enter after each; the ones you have used are offered as you type;
+    tags are kept in lowercase) and removes them (×). **rename** names it (Enter). The heart unfavorites it: it leaves
+    the panel and the track's heart goes off. Its name and tags are kept in case you favorite it again.
+  - Layers are kept in the library's database (the `mash_layers` table), so they are there in every mashup.
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
   gray to start the loop there. With the waveform focused, **← →** move it and **⇧← ⇧→** shorten or lengthen it.
   The edges snap to whole mixer bars, up to 16. Half-time snaps to every second song bar and double-time takes two
   mixer bars per song bar. The old loop keeps playing until the new one is ready.
+  - **Half bars:** set **Snap** to **½ bar** in the track's **⋯** menu. Dragging the loop, **← →** and a click on the
+    gray then move it in half bars, so the loop can start in the middle of a bar (the header then reads, say, "bars
+    12.5–15.5"). The loop's length stays whole bars: the edges still change it a bar at a time. Back on **1 bar**, a
+    loop that starts on a half bar moves a bar at a time and stays on the half bar. The snap is kept with the track.
+    Pitch areas already go by beats (two beats are half a bar), and splice pieces by half bars.
+- **Fade in and fade out.** Each Drums, Tops, Bass, Vocals and Other track can fade in at the start of its loop and
+  out at its end, every time round, like a clip's fades in a DAW. Drag the small white handle at the loop's top-left
+  corner to the right for a fade in, or the one at the top-right corner to the left for a fade out; the faded part
+  is dimmed and the line shows the level. Fades snap to quarter beats (hold **Shift** for sixteenths of a beat). The
+  **⋯** menu has **Fade in** and **Fade out** boxes in beats for exact values. Fades are in beats so they stay in time
+  with the loop when you change the tempo. The level follows a straight line, the fades together are never longer
+  than the loop, and the effects (delay, reverb) ring on after a fade out as they do after any sound. A new part from
+  the die keeps the track's fades. Snapshots, saves, undo, duplicates and Layers keep them. On a splice they are set
+  in the menu only.
 - **Zoom and pan.** Pinch or hold **⌘** or **Ctrl** while scrolling to zoom around the pointer, down to two bars.
   Swipe sideways or drag the gray to pan. Hover over a waveform for **Loop** and **Whole song**. **Loops** and
   **Whole song** at the top change the view across the mixer; tracks open on their loops, and your choice is
@@ -301,7 +332,10 @@ Hover over the song for the full name and why that part was picked.
   the devices are set as each track first plays. **effects rendered** writes EQ, delay and reverb into each part's
   audio exactly as you hear them here, the echoes and reverb wrapped round the loop, each snapshot with its own
   settings; nothing to change in Live, and no harmonics, glue or master. **dry**, or FX switched off, leaves them
-  out. The ducks and the blends between snapshots are not exported. A drum rack track becomes a Drum Rack with
+  out. The ducks and the blends between snapshots are not exported. A track's fades become a Utility first on its
+  track and, on each of its clips, an envelope on the Utility's Gain (Clip View, Envelopes, Utility, Gain) that fades
+  in and out every time the clip loops, so you can change them in Live; with **effects rendered** they are in the
+  audio instead. A loop that starts on a half bar is exported from that half bar. A drum rack track becomes a Drum Rack with
   MIDI clips, its swing and humanize in the notes (**racks as Drum Racks**, shown only when the mashup has one) or
   in a groove you can change (**racks as Drum Racks, groove editable**), or its pattern as an audio loop (**racks
   as audio**). With MIDI the level an audio track keeps in its clips' gain (the make-up for the delay's and
@@ -332,7 +366,7 @@ Hover over the song for the full name and why that part was picked.
   how widely the dice spreads its deals over the best songs is as before (it would otherwise keep dealing the same
   few songs you like most).
 - **Parts you turned down come back less:** a part you re-rolled within seconds (or 20 s of listening), removed or
-  rated 👎, and never kept, scores lower the next times, more for each time, fading by half in a week. The rest of
+  disliked, and never kept, scores lower the next times, more for each time, fading by half in a week. The rest of
   that song's stem gets a milder version. Anything you keep, lock, snapshot, save, rate 👍 or listen to for a minute
   clears it. (Before, a part re-rolled away was dealt again and re-rolled again 118 times out of 127.)
 - **It learns:** 👍 and 👎 rate the whole combination; a part you throw out within seconds counts a little against

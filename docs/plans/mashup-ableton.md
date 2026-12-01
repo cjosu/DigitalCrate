@@ -442,7 +442,9 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | Solo | carried over when sent (track) | same in every snapshot: the track's solo button; otherwise muted where soloed away. The page doesn't keep solo in a snapshot yet, so today it doesn't reach the export |
 | Track name, role color, clip names | carried over (track, clip) | role and song; the clip is named after its song and bars |
 | Loop position and length | carried over (baked, clip) | the bars are rendered; the clip loops over them |
+| Loop on a half bar | carried over (baked) | the part is rendered from the half bar; the clip starts where the loop does |
 | Half and double time | carried over (baked) | |
+| Stem track fades in and out | carried over (clip envelope, or baked) | a Utility first on the track; each clip's envelope on its Gain goes 0 to 1 over the fade in and back to 0 over the fade out, a straight line in gain as the mixer's, every pass of the loop. "effects rendered": in the audio. Not yet opened in Live |
 | Pitch offset and cents | carried over (baked) | |
 | Pitch areas | carried over (baked, or clip envelope) | by default rendered into the part, as the mixer plays them. As an option ("areas editable") left out of the audio and written as steps in the clip's Transposition envelope, pointing at the track's transposition target; Live's Complex Pro warp then does the shift. The envelope is not checked in Live yet |
 | Splices (pieces, rev, 2× and ½× long, repeats, rests, crossfade) | carried over (baked) | |

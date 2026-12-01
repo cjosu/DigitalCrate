@@ -7,7 +7,8 @@
     info(state)                   the key shift of each slot and how well the pitched parts fit together
     log(kind, state, stem)        what you did with a combination (the legacy log: stem_events)
 
-A part is (track, stem, bar0, n, k): n mixer bars of one stem starting at the song's bar bar0. k is how many of the
+A part is (track, stem, bar0, n, k): n mixer bars of one stem starting at the song's bar bar0 (a whole or a half bar:
+12.5 is the middle of bar 12). k is how many of the
 song's bars fill one mixer bar: 1 normally, 2 when the song is about twice the mixer's tempo (played "half-time": two
 of its bars per bar), 0.5 when it's about half (one of its bars over two). state is what the mixer is playing:
 {bpm, key, slots: {slot id: {stem, track, bar0, n, k, off}}} (off: your own semitone offset on top of the key
@@ -426,6 +427,34 @@ def src_bars(n, k):
     return max(1, int(n * k + 0.5))
 
 
+def half_bar(x):
+    """A part's first bar to the nearest half bar; an int when whole, so a whole bar's cache keys and file names are as
+    they were."""
+    v = round(float(x) * 2) / 2
+    return int(v) if v.is_integer() else v
+
+
+def clean_fades(fade, beats):
+    """A stem track's fade in and fade out, (in, out) in beats of its loop as it plays: neither below 0, the two
+    together no longer than the loop. (0, 0) for none."""
+    fi, fo = (list(fade or ()) + [0, 0])[:2]
+    fi = max(0.0, min(float(fi or 0), beats))
+    fo = max(0.0, min(float(fo or 0), beats - fi))
+    return round(fi, 4), round(fo, 4)
+
+
+def fade_loop(y, fi, fo, beat):
+    """y (channels, frames), a loop, faded in over its first fi beats and out over its last fo (beat: frames a beat),
+    each a straight line in level as the mixer plays it (TRACKS.faded) and the Live set's Utility draws it."""
+    y = y.copy()
+    a, b = int(round(fi * beat)), int(round(fo * beat))
+    if a:
+        y[:, :a] *= np.arange(a, dtype=np.float32) / a
+    if b:
+        y[:, -b:] *= np.arange(b, 0, -1, dtype=np.float32)[None, :] / b
+    return y
+
+
 @contextmanager
 def _cache_output(out):
     """Publish completed audio and picture files even when requests overlap."""
@@ -515,9 +544,14 @@ def _declick(y, margin):
     return out.astype(np.float32)
 
 
-def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None):
+def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None,
+           fade=None):
     """n mixer bars of a stem from the song's bar bar0 (n * k of its bars), as a WAV exactly n bars long at bpm,
-    shifted by semis. Legacy saves retain the source span they played before track editing. -> path
+    shifted by semis. bar0 can be a half bar (12.5: from the middle of bar 12). Legacy saves retain the source span
+    they played before track editing. -> path
+
+    fade: (in, out) beats (clean_fades): the loop faded in at its start and out at its end, as the mixer plays a track
+    with fades (the mixer fades its own copy; this is for the Live set's rendered parts). None or (0, 0): as before.
 
     cut: a splice, [[first bar, bars], ...] of the song (half bars allowed): those pieces one after the other instead
     of the one stretch from bar0; as long as they add up to at the tempo (their bars / k mixer bars).
@@ -529,7 +563,19 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     hits that leaked into the stem taken out of the cut before it is stretched (_declick). Drums and tops: ignored."""
     import soundfile as sf
     from .stretch import signalsmith
-    track, requested = int(track), int(bar0)
+    if fade and any(fade):
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
+        beat = 60.0 / float(bpm) * C.SR
+        fi, fo = clean_fades(fade, sf.info(str(plain)).frames / beat)
+        if not (fi or fo):
+            return plain
+        out = plain.with_name(f"{plain.stem}-f{fi:g}-{fo:g}.wav")
+        if not out.exists():
+            y = sf.read(str(plain), dtype="float32", always_2d=True)[0].T
+            with _cache_output(out) as tmp:
+                sf.write(str(tmp), fade_loop(y, fi, fo, beat).T, C.SR, subtype="PCM_16")
+        return out
+    track, requested = int(track), half_bar(bar0)
     cond = int(cond or 0) if stem == "bass" or stem in CLEANABLE else 0
     if stem == "bass" and cond not in (0, basscond.VERSION):
         raise ValueError(f"unknown bass conditioning version {cond}")
@@ -585,9 +631,9 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         if old.is_file():
             return old
     CACHE.mkdir(parents=True, exist_ok=True)
-    a, b = int(bt[bar0] * C.SR), int(bt[bar0 + ns] * C.SR)
-    N = int(round((cut_bars(cut) / k if cut else n) * 240.0 / float(bpm) * C.SR))
     at = lambda x: int(np.interp(x, np.arange(len(bt)), bt) * C.SR)  # a half bar: halfway between its bar lines
+    a, b = at(bar0), at(bar0 + ns)  # (a whole bar: its bar line, as before)
+    N = int(round((cut_bars(cut) / k if cut else n) * 240.0 / float(bpm) * C.SR))
     mean_bar = float(np.median(np.diff(bt))) * C.SR  # (a rest is this long a bar)
 
     def read(path):
@@ -1421,8 +1467,8 @@ def alts(state, slot):
     out = [dict(stem=stem, track=tid, bar0=b, n=n, k=k, semis=semis, artist=m["artist"], title=m["title"],
                 bars=len(m["bars"]) - 1, why=dict(zip(FEATURES, [round(float(v), 3) for v in x])), score=round(sc, 3))
            for sc, _, b, semis, x, k, _ in cands]
-    if not any(o["bar0"] == int(cur["bar0"]) for o in out):
-        out.insert(0, dict(stem=stem, track=tid, bar0=int(cur["bar0"]), n=n, k=float(cur.get("k") or 1), artist=m["artist"],
+    if not any(o["bar0"] == half_bar(cur["bar0"]) for o in out):
+        out.insert(0, dict(stem=stem, track=tid, bar0=half_bar(cur["bar0"]), n=n, k=float(cur.get("k") or 1), artist=m["artist"],
                            title=m["title"], bars=len(m["bars"]) - 1))
     if stem == "bass":
         for part in out:
@@ -1852,8 +1898,8 @@ def _line(m, p):
         return t0, at
     n = max(1, int(p.get("n") or 4))
     ns = min(src_bars(n, k), nb)
-    b0 = max(0, min(int(p.get("bar0") or 0), nb - ns))
-    return float(n), lambda t: min(b0 + int(t * ns / n), nb - 1)
+    b0 = max(0, min(half_bar(p.get("bar0") or 0), nb - ns))
+    return float(n), lambda t: min(int(b0 + t * ns / n), nb - 1)
 
 
 def _shot_part(sample):
@@ -1862,7 +1908,7 @@ def _shot_part(sample):
     try:
         _, track, stem, bar0, n, k, semis, *rest = str(sample).split(":")
         more = rest[2] if len(rest) > 2 else ""
-        part = dict(stem=stem, bar0=int(bar0), n=int(n), k=float(k), cut=parse_cut(more.partition("~")[0]))
+        part = dict(stem=stem, bar0=half_bar(bar0), n=int(n), k=float(k), cut=parse_cut(more.partition("~")[0]))
         return int(track), part, float(semis)
     except (ValueError, IndexError):
         return None
@@ -2382,7 +2428,7 @@ def _sample_chord(con, p, target):
         if not got or got[0] not in lib or got[1]["stem"] not in PITCHED:
             return None
         m, part, semis = lib[got[0]], got[1], got[2]
-        names = (m.get("chords") or [])[part["bar0"]:part["bar0"] + max(1, src_bars(part["n"], part["k"]))]
+        names = (m.get("chords") or [])[int(part["bar0"]):int(part["bar0"]) + max(1, src_bars(part["n"], part["k"]))]
         counts = {}
         for c in map(parse, names):
             if c:
@@ -2723,7 +2769,7 @@ def shot_source(sample, key, bpm):
         _, track, stem, bar0, n, k, semis, cond, legacy, *more = str(sample).split(":")
         pieces, _, xf = (more[0] if more else "").partition("~")
         cut = parse_cut(pieces)
-        return render(int(track), stem, int(bar0), int(n), float(bpm), float(semis), float(k), legacy=legacy == "1",
+        return render(int(track), stem, half_bar(bar0), int(n), float(bpm), float(semis), float(k), legacy=legacy == "1",
                       cond=int(cond or 0), cut=cut, xf=int(xf or 0))
     from .conform import render as conform
     return conform(sample, key=key or None)[0]
@@ -3360,6 +3406,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     areas: "baked" renders pitch areas into the parts as the mixer plays them (the clip then plays its file as it is).
     "live" leaves them out of the audio and writes each as a step in its clip's Transposition envelope, so it can be
     changed in Live: Live's Complex Pro warping then does the shift, which sounds different from the mixer.
+    A stem track's fades (fadein, fadeout: beats, clean_fades): a Utility first on its track whose Gain each clip's
+    envelope moves from 0 up and back down every pass of the loop (als.fade_events), which you can change in Live; with
+    effects "rendered", or a Live without Utility, rendered into the part before its effects. The result's fades: {clips,
+    form: "envelope" or "rendered"}.
 
     layout: "session" puts each section (a snapshot, or just the mixer as it is) in a scene of its own, its parts in
     their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
@@ -3482,7 +3532,20 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     parts.mkdir(parents=True, exist_ok=True)
     bars = max(1, int(bars))
     tracks, order = {}, []
-    locators, n_clips, n_areas = [], 0, 0
+    locators, n_clips, n_areas, n_fades = [], 0, 0, 0
+    from .als import fade_events
+
+    def fader_ok():
+        """Whether the installed Live has the Utility a track's fades are drawn on (else they are rendered in)."""
+        if "ok" not in fade_note:
+            try:
+                from . import als as _als_f
+                _als_f.device("Utility")
+                fade_note["ok"] = True
+            except (FileNotFoundError, KeyError, OSError) as e:
+                fade_note.update(ok=False, note=f"rendered: {e}")
+        return fade_note["ok"]
+    fade_note = {}
     keep, solo, off_all = _export_mutes(sections)
     for si, sec in enumerate(sections):
         start = si * bars * 4
@@ -3495,6 +3558,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             if not p or (si, sid) not in keep:
                 continue
             role = (sec.get("roles") or {}).get(sid) or p.get("stem") or sid
+            clip_fades = None
             if role in ("oneshot", "vox", "pad"):
                 if not p.get("sample") or not p.get("steps"):
                     continue
@@ -3545,19 +3609,26 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 cut = clean_cut(p.get("cut"), len(m["bars"]) - 1)
                 beats = (cut_bars(cut) / k if cut else n) * 4
                 ar = clean_pr(p.get("pr"), int(round(beats * 4)), whole=True) if role not in DRUM_ROLES else []
+                # the track's fades: rendered into the part with the effects, else a Utility's envelope (editable)
+                fades = clean_fades((p.get("fadein"), p.get("fadeout")), beats)
+                bake = any(fades) and (mode == "rendered" or not fader_ok())
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
-                             xf=p.get("xf") or 0, pr=None if live else ar)
-                b0 = int(p["bar0"])
+                             xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None)
+                b0 = half_bar(p["bar0"])
                 variant = (" legacy" if legacy else "") + (f" {'even' if role == 'bass' else 'clean'}{cond}" if cond else "")
-                if role == "bass" or cut or (ar and not live):
+                if role == "bass" or cut or (ar and not live) or bake:
                     variant += f" {src.stem}"
                 f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
-                                      + f" b{b0 + 1}-{b0 + src_bars(n, k)} {semis:+g}st{variant}.wav")
+                                      + f" b{b0 + 1:g}-{b0 + src_bars(n, k):g} {semis:+g}st{variant}.wav")
                 if not f.exists():
                     shutil.copy2(src, f)
                 if mode == "rendered":
                     f = baked(f, p, sid)
-                label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1}–{b0 + src_bars(n, k)}")
+                label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1:g}–{b0 + src_bars(n, k):g}")
+                if any(fades):
+                    n_fades += 1
+                    if not bake:
+                        clip_fades = fade_events(*fades, beats)
             else:
                 continue
             db = float(p.get("db") or 0)
@@ -3597,6 +3668,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 makeup = 1
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
+            if clip_fades:
+                tr["clips"][-1]["fades"] = clip_fades
+                tr["fades"] = True
             if f is not None:
                 # Live's own fades at an audio clip's edges off, its Fade too: every part is a loop the mixer plays as
                 # it is. Calibration 4: the default fade-in cut a clip's first transient to -34.8 dB (Fade already off);
@@ -3679,6 +3753,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         subprocess.run(["open", "-R", str(als)])
     res = dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
+    if n_fades:   # (how many clips fade, and how: a Utility's envelope you can change in Live, or in the audio)
+        res["fades"] = dict(clips=n_fades, form="rendered" if mode == "rendered" or fade_note.get("ok") is False else "envelope",
+                            **({"note": fade_note["note"]} if fade_note.get("note") else {}))
     if n_rk:
         if racks == "groove":
             from .als import groove_key

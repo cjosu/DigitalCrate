@@ -2286,6 +2286,128 @@ def test_loop_drags_and_snaps(site, page):
     assert abs(page.evaluate("CRATE.MX.slots.other.buf.duration") - 4 * 2.4) < 0.01
 
 
+# where a line of a stem track's song is on the page (12.5: halfway into bar 12), the waveform's top and middle height
+LINE_X = """([slot,x])=>{const p=CRATE.MX.slots[slot],s=CRATE.TR.song(p.track,CRATE.MX.roles[slot]||slot),r=document.querySelector(`[data-mxwave="${slot}"]`).getBoundingClientRect(),
+  [v0,v1]=p._v,i=Math.min(Math.floor(x),s.bars.length-2),t=s.bars[i]+(x-i)*(s.bars[i+1]-s.bars[i]);return {x:r.left+(t-v0)/(v1-v0)*r.width,top:r.top,y:r.top+r.height/2}}"""
+
+
+def test_a_loop_moves_in_half_bars_with_the_snap_at_half(site, page):
+    """The snap in a stem track's menu: at ½ bar, ← → move the loop half a bar, a drag moves it in half bars, a click on
+    the gray puts it on the half bar there; the render starts there; whole bars again keep a half bar's phase. A
+    Shift-drag across two beats chooses a half bar's pitch area. The snap is kept with the mix."""
+    _mixer(site, page)
+    page.click('#trview [data-trview="song"]')
+    page.wait_for_function("CRATE.TR.has('bass')", timeout=20000)
+    page.evaluate("CRATE.TR.setLoop('bass',4,2)")
+    page.wait_for_function("CRATE.MX.slots.bass.bar0===4&&CRATE.MX.slots.bass.n===2&&CRATE.MX.slots.bass.buf&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    _calls(page, block_prefetch=True)
+    _more(page, "bass")
+    assert page.locator('[data-mxrow="bass"] .trmenu [data-trsnap]').input_value() == "1"
+    page.select_option('[data-trsnap="bass"]', "0.5")
+    assert page.evaluate("CRATE.MX.slots.bass.half") is True
+    page.keyboard.press("Escape")
+    k = page.evaluate("CRATE.MX.slots.bass.k||1")
+    page.focus('[data-mxwave="bass"]'); page.keyboard.press("ArrowRight")
+    page.wait_for_function(f"CRATE.MX.slots.bass.bar0==={4 + 0.5 * (2 if k == 2 else 1)}&&CRATE.MX.slots.bass.n===2&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    page.evaluate("CRATE.TR.setLoop('bass',4.5,2)")
+    page.wait_for_function("CRATE.MX.slots.bass.bar0===4.5&&!CRATE.MX.slots.bass._loading&&CRATE.MX.slots.bass.buf", timeout=60000)
+    assert page.evaluate("__calls.some(c=>c[0]==='api/stems/render'&&c[1].stem==='bass'&&c[1].bar0===4.5)")
+    assert "bars 5.5" in page.inner_text('[data-mxrow="bass"] .trbars')
+    assert abs(page.evaluate("CRATE.MX.slots.bass.buf.duration") - 2 * 240 / page.evaluate("CRATE.MX.bpm")) < 0.01   # still two whole bars long
+    a, b = page.evaluate(LINE_X, ["bass", 5.25]), page.evaluate(LINE_X, ["bass", 6.75])   # a drag, a bar and a half on
+    _drag(page, a["x"], b["x"], a["y"])
+    page.wait_for_function("CRATE.MX.slots.bass.bar0===6&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    c = page.evaluate(LINE_X, ["bass", 1.7]); page.mouse.click(c["x"], c["y"])            # the gray: the half bar there
+    page.wait_for_function("CRATE.MX.slots.bass.bar0===1.5&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    # a pitch area of half a bar: Shift-drag across two beats of the loop
+    a, b = page.evaluate(LINE_X, ["bass", 1.6]), page.evaluate(LINE_X, ["bass", 1.9])
+    page.keyboard.down("Shift"); _drag(page, a["x"], b["x"], a["y"]); page.keyboard.up("Shift")
+    page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.id==='bass'", timeout=10000)
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [0, 8]
+    page.keyboard.press("Escape")
+    # whole bars again: a move keeps the half bar's phase
+    _more(page, "bass"); page.select_option('[data-trsnap="bass"]', "1"); page.keyboard.press("Escape")
+    assert not page.evaluate("CRATE.MX.slots.bass.half")
+    page.focus('[data-mxwave="bass"]'); page.keyboard.press("ArrowRight")
+    page.wait_for_function(f"CRATE.MX.slots.bass.bar0==={1.5 + (2 if k == 2 else 1)}&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    _more(page, "bass"); page.select_option('[data-trsnap="bass"]', "0.5"); page.keyboard.press("Escape")
+    assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.half") is True
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")                   # a snapshot keeps the half bar
+    assert page.evaluate("[CRATE.MX.snaps[0].slots.bass.bar0,CRATE.MX.snaps[0].slots.bass.half]") == [1.5 + (2 if k == 2 else 1), True]
+    page.evaluate("CRATE.TR.setLoop('bass',3,2)"); page.wait_for_function("CRATE.MX.slots.bass.bar0===3&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    page.click('[data-sn="0"]')
+    page.wait_for_function(f"CRATE.MX.slots.bass.bar0==={1.5 + (2 if k == 2 else 1)}&&CRATE.MX.slots.bass.buf&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    assert page.evaluate(f"__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='bass').pop()[1].bar0") == 1.5 + (2 if k == 2 else 1)
+
+
+def test_a_stem_track_fades_in_and_out(site, page):
+    """Fades on a stem track: drag the handle at the loop's top-left corner in for a fade in (quarter beats), type a
+    fade out in the track's menu. The loop plays faded (from silence at its start, to it at its end), the waveform
+    shows the line; the fades are an undo step, kept in a snapshot, in a saved mix, and in what the export sends."""
+    import json
+    _mixer(site, page)
+    page.wait_for_function("CRATE.TR.has('vocals')", timeout=20000)
+    page.evaluate("CRATE.TR.setLoop('vocals',4,2)")
+    page.wait_for_function("CRATE.MX.slots.vocals.bar0===4&&CRATE.MX.slots.vocals.buf&&!CRATE.MX.slots.vocals._loading", timeout=60000)
+    page.click('#trview [data-trview="loop"]'); page.wait_for_timeout(200)                  # (the view on the loop as it is now)
+    assert page.evaluate("CRATE.MX.slots.vocals._s.src.buffer===CRATE.MX.slots.vocals.buf")   # no fades: the part as it is
+    a = page.evaluate(LINE_X, ["vocals", 4]); half = page.evaluate(LINE_X, ["vocals", 4.5])["x"] - a["x"]
+    page.mouse.move(a["x"] + 30, a["y"])
+    assert page.evaluate("document.querySelector('[data-mxwave=\"vocals\"]').style.cursor") == "grab"
+    page.mouse.move(a["x"] + 4, a["top"] + 3)                                                  # the fade-in handle
+    assert page.evaluate("document.querySelector('[data-mxwave=\"vocals\"]').style.cursor") == "col-resize"
+    page.mouse.down()
+    for j in range(1, 6):
+        page.mouse.move(a["x"] + 4 + (half - 4) * j / 5, a["top"] + 3)
+    assert "fade in 2 beats" in page.inner_text('[data-mxwave="vocals"] .trtip')
+    page.mouse.up()
+    page.wait_for_function("CRATE.MX.slots.vocals.fadein===2&&CRATE.MX.slots.vocals.bar0===4&&CRATE.MX.slots.vocals.n===2")
+    assert page.evaluate("CRATE.MX.slots.vocals._s.src.buffer!==CRATE.MX.slots.vocals.buf")
+    lv = """()=>{const p=CRATE.MX.slots.vocals,f=p._s.src.buffer.getChannelData(0),d=p.buf.getChannelData(0),n=d.length,beat=n/8,
+      r=(x,a,b)=>{let s=0;for(let i=a;i<b;i++)s+=x[i]*x[i];return Math.sqrt(s/(b-a))+1e-9};
+      return [0.25,1,1.75,4,7.8].map(q=>{const a=Math.floor(q*beat)-200,b=a+400;return r(f,a,b)/r(d,a,b)})}"""
+    g = page.evaluate(lv)
+    assert abs(g[0] - 0.125) < 0.03 and abs(g[1] - 0.5) < 0.03 and abs(g[2] - 0.875) < 0.03 and abs(g[3] - 1) < 1e-3 and abs(g[4] - 1) < 1e-3
+    page.wait_for_timeout(700)                                                               # (its own undo step)
+    _more(page, "vocals")
+    assert page.locator('[data-trfade="vocals:in"]').input_value() == "2"
+    page.fill('[data-trfade="vocals:out"]', "1")
+    page.dispatch_event('[data-trfade="vocals:out"]', "change")
+    page.wait_for_function("CRATE.MX.slots.vocals.fadeout===1")
+    g = page.evaluate(lv)
+    assert abs(g[4] - 0.2) < 0.03 and abs(g[3] - 1) < 1e-3                                    # down over the last beat
+    page.keyboard.press("Escape")
+    # an undo step
+    page.wait_for_timeout(700)
+    page.locator("#mxsave").focus()
+    page.keyboard.press("Meta+z")
+    page.wait_for_function("CRATE.MX.slots.vocals&&!CRATE.MX.slots.vocals.fadeout&&CRATE.MX.slots.vocals.fadein===2", timeout=20000)
+    page.keyboard.press("Meta+Shift+z")
+    page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.fadeout===1", timeout=20000)
+    # a snapshot keeps them
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    assert page.evaluate("[CRATE.MX.snaps[0].slots.vocals.fadein,CRATE.MX.snaps[0].slots.vocals.fadeout]") == [2, 1]
+    # a saved mix keeps them: saved, cleared, opened again
+    page.fill("#mxname", "fade mix")
+    page.click("#mxsave")
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    page.click("#mxclear")
+    page.select_option("#mxload", "fade mix")
+    page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s", timeout=120000)
+    assert page.evaluate("[CRATE.MX.slots.vocals.fadein,CRATE.MX.slots.vocals.fadeout,CRATE.MX.snaps[0].slots.vocals.fadein]") == [2, 1, 2]
+    assert page.evaluate("CRATE.MX.slots.vocals._s.src.buffer!==CRATE.MX.slots.vocals.buf")
+    # what the export sends
+    sent = []
+    def _grab(route):
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8)))
+    page.route("**/api/stems/export", _grab)
+    page.route("**/api/stems/exportas", lambda route: route.fulfill(status=200, body=json.dumps(dict(to="/tmp/x.als"))))
+    page.click("#mxexport")
+    page.wait_for_function("document.querySelector('#mxexport')&&!document.querySelector('#mxexport').disabled", timeout=10000)
+    assert sent and sent[0]["sections"][0]["slots"]["vocals"]["fadein"] == 2 and sent[0]["sections"][0]["slots"]["vocals"]["fadeout"] == 1
+
+
 def test_a_half_time_loop_snaps_to_every_second_bar(site, page):
     _mixer(site, page, bpm=50)                                    # the songs are at 92 to 110: two of their bars to one
     page.wait_for_function("CRATE.TR.has('drums')&&CRATE.MX.slots.drums.k===2", timeout=20000)
@@ -4217,28 +4339,118 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
 
 
 def test_tracks_are_rated_where_they_play(site, page):
-    """A one-shot track has ★ and ✕ (the library's favorite and not-for-me); a stem track has 👍 and 👎, which teach
-    Mashup's recommendations for that part."""
+    """Every track has a heart (a favorite: kept in Layers and liked) and a thumb (a dislike). On a stem track they teach
+    Mashup's recommendations for that part; on a one-shot they are the library's favorite and not-for-me."""
     _mixer(site, page)
     sent = []
     # (watched, not intercepted: the page reloads your ratings from the server now and then, and must find them there)
     page.on("request", lambda r: sent.append(json.loads(r.post_data)) if r.url.endswith("/api/stems/event") else None)
-    page.click('[data-mxpart="bass:1"]')
-    page.wait_for_function("CRATE.MX.slots.bass.rated===1")
+    if page.evaluate("CRATE.MX.slots.bass.rated===1||document.querySelector('[data-mxfav=\"bass\"]').classList.contains('on')"):
+        page.click('[data-mxfav="bass"]')                                      # (another test may have kept it already)
+        page.wait_for_function("!document.querySelector('[data-mxfav=\"bass\"]').classList.contains('on')")
+    page.click('[data-mxfav="bass"]')
+    page.wait_for_function("CRATE.MX.slots.bass.rated===1&&document.querySelector('[data-mxfav=\"bass\"]').classList.contains('on')")
     assert any(e.get("kind") == "like" and e.get("stem") == "bass" for e in sent)
-    page.click('[data-mxpart="bass:-1"]')
-    page.wait_for_function("CRATE.MX.slots.bass.rated===-1")
+    page.click('[data-mxnope="bass"]')                                         # a dislike takes the favorite back
+    page.wait_for_function("CRATE.MX.slots.bass.rated===-1&&!document.querySelector('[data-mxfav=\"bass\"]').classList.contains('on')")
     assert any(e.get("kind") == "dislike" and e.get("stem") == "bass" for e in sent)
+    page.click('[data-mxnope="bass"]')
+    page.wait_for_function("CRATE.MX.slots.bass.rated===0&&!document.querySelector('[data-mxnope=\"bass\"]').classList.contains('on')")
     sid = _one_shot(page)
     path = page.evaluate(f"CRATE.MX.slots['{sid}'].sample")
     pj = json.dumps(path)
-    for btn, has in (("mxfav", f"FAV.has({pj})"), ("mxnope", f"TASTE.disliked.has({pj})")):   # (another test may have rated it already)
-        was = page.evaluate(has)
-        page.click(f'[data-{btn}="{sid}"]')
-        page.wait_for_function(f"{has}==={'false' if was else 'true'}&&document.querySelector('[data-{btn}=\"{sid}\"]').classList.contains('on')==={'false' if was else 'true'}", timeout=10000)
-        page.click(f'[data-{btn}="{sid}"]')
-        page.wait_for_function(f"{has}==={'true' if was else 'false'}", timeout=10000)
+    page.click(f'[data-mxfav="{sid}"]')
+    page.wait_for_function(f"FAV.has({pj})&&document.querySelector('[data-mxfav=\"{sid}\"]').classList.contains('on')", timeout=10000)
+    page.click(f'[data-mxfav="{sid}"]')
+    page.wait_for_function(f"!FAV.has({pj})&&!document.querySelector('[data-mxfav=\"{sid}\"]').classList.contains('on')", timeout=10000)
+    was = page.evaluate(f"TASTE.disliked.has({pj})")
+    page.click(f'[data-mxnope="{sid}"]')
+    page.wait_for_function(f"TASTE.disliked.has({pj})==={'false' if was else 'true'}", timeout=10000)
+    page.click(f'[data-mxnope="{sid}"]')
+    page.wait_for_function(f"TASTE.disliked.has({pj})==={'true' if was else 'false'}", timeout=10000)
     assert page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth")   # nothing pushed off the side
+
+
+def _layer_rows(page, role=None):
+    return page.evaluate("r=>[...document.querySelectorAll('#mxlayers '+(r?`[data-lygrp=\"${r}\"] `:'')+'.lyrow')].map(e=>e.innerText)", role)
+
+
+def test_favorite_layers_tags_and_put_back(site, page):
+    """The heart keeps a track's part in Layers, under its role; it can be tagged there or right away, found by a tag or
+    by text, renamed, put back into a mashup (at the mixer's tempo) and unfavorited. Track rows draw their icons."""
+    _mixer(site, page)
+    page.evaluate("CRATE.api('api/stems/layers',{}).then(r=>Promise.all(r.layers.map(x=>CRATE.api('api/stems/layer_remove',{id:x.id}))))")
+    page.reload(); page.click("#tabM"); _loaded(page)
+    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.locator('[data-mxfav="bass"] svg').count() == 1 and page.locator('[data-mxnope="bass"] svg').count() == 1
+    assert page.get_attribute('[data-mxfav="bass"]', "aria-label") == "Favorite" and "dislike" in page.get_attribute('[data-mxnope="bass"]', "title")
+    part = page.evaluate("(({track,bar0,n})=>({track,bar0,n}))(CRATE.MX.slots.bass)")
+    page.click('[data-mxfav="bass"]')
+    page.wait_for_selector("#lypop [data-lypopin]")                             # tag it right away (optional)
+    page.fill("#lypop [data-lypopin]", "Warm ")
+    page.press("#lypop [data-lypopin]", "Enter")
+    page.wait_for_function("CRATE.MX.ly.list&&CRATE.MX.ly.list.some(x=>x.role==='bass'&&x.tags.includes('warm'))")
+    page.press("#lypop [data-lypopin]", "Escape")
+    assert page.locator("#lypop").count() == 0
+    page.click('[data-mxfav="drums"]')
+    page.wait_for_function("CRATE.MX.ly.list.length===2")
+    page.click("#mxlayersbtn")
+    page.wait_for_selector("#mxlayers:not([hidden])")
+    assert page.evaluate("[...document.querySelectorAll('#mxlayers h4')].map(e=>e.firstChild.textContent.trim())") == ["Drums", "Bass"]
+    assert len(_layer_rows(page, "bass")) == 1 and len(_layer_rows(page, "drums")) == 1
+    page.click('#lytagbar [data-lysel="warm"]')                                 # the tag filter
+    assert len(_layer_rows(page)) == 1 and len(_layer_rows(page, "bass")) == 1
+    page.click('#lytagbar [data-lysel="warm"]')
+    assert len(_layer_rows(page)) == 2
+    drums_id = page.evaluate("CRATE.MX.ly.list.find(x=>x.role==='drums').id")
+    page.click(f'[data-lytags="{drums_id}"]')                                   # tags from the panel, with the ones you have offered
+    assert page.evaluate("[...document.querySelectorAll('#lytaglist option')].map(o=>o.value)") == ["warm"]
+    page.fill(f'[data-lytagin="{drums_id}"]', "Night Drive, warm")
+    page.press(f'[data-lytagin="{drums_id}"]', "Enter")
+    page.wait_for_function(f"CRATE.MX.ly.list.find(x=>x.id==={drums_id}).tags.join('|')==='night drive|warm'")
+    page.click("[data-lydone]")
+    page.click(f'[data-lyren="{drums_id}"]')
+    page.fill(f'[data-lyname="{drums_id}"]', "Dusty break")
+    page.press(f'[data-lyname="{drums_id}"]', "Enter")
+    page.wait_for_function(f"CRATE.MX.ly.list.find(x=>x.id==={drums_id}).name==='Dusty break'")
+    page.fill("#lyq", "dusty")
+    assert len(_layer_rows(page)) == 1 and "Dusty break" in _layer_rows(page)[0]
+    page.fill("#lyq", "")
+    # back into the mashup, at another tempo: the bass track has something else by then
+    page.fill("#mxbpm", "110"); page.dispatch_event("#mxbpm", "change")
+    _roll(page, "bass", 903 if part["track"] != 903 else 902)
+    bass_id = page.evaluate("CRATE.MX.ly.list.find(x=>x.role==='bass').id")
+    page.click(f'[data-lyput="{bass_id}"]')
+    page.wait_for_function(f"(p=>p.track==={part['track']}&&p.bar0==={part['bar0']}&&p.n==={part['n']}&&p.buf&&!p._loading)(CRATE.MX.slots.bass)", timeout=120000)
+    assert abs(page.evaluate("CRATE.MX.slots.bass.buf.duration") - part["n"] * 240 / 110) < 0.02
+    assert page.locator('[data-mxfav="bass"].on').count() == 1
+    n = page.evaluate("CRATE.MX.order.length")
+    page.click(f'[data-lynew="{bass_id}"]')                                     # or a new track of its role
+    page.wait_for_function(f"CRATE.MX.order.length==={n + 1}&&CRATE.MX.roles[CRATE.MX.order.at(-1)]==='bass'&&CRATE.MX.slots[CRATE.MX.order.at(-1)].track==={part['track']}")
+    page.click(f'[data-lyunfav="{bass_id}"]')                                   # unfavorite: out of the panel, the heart off
+    page.wait_for_function("!CRATE.MX.ly.list.some(x=>x.role==='bass')&&!document.querySelector('[data-mxfav=\"bass\"]').classList.contains('on')")
+    assert len(_layer_rows(page, "bass")) == 0
+    # a one-shot and a drum rack go under their own headings
+    sid = _one_shot(page)
+    page.click(f'[data-mxfav="{sid}"]')
+    page.wait_for_function("CRATE.MX.ly.list.some(x=>x.role==='oneshot')")
+    rid, row, _ = _rack(page)
+    page.click(f'[data-mxfav="{rid}"]')
+    page.wait_for_function("CRATE.MX.ly.list.some(x=>x.role==='rack')")
+    page.wait_for_selector('#mxlayers [data-lygrp="rack"] .lyrow')
+    assert len(_layer_rows(page, "oneshot")) == 1
+    page.click("[data-lyx]")                                                    # closed, the rows still fit at 1280
+    page.set_viewport_size({"width": 1280, "height": 800})
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    h = _box(page, f"{row} .trh")
+    assert page.evaluate(f"[...document.querySelectorAll('{row} .trh *')].every(e=>e.getBoundingClientRect().right<={h['r']}+1)")
+    page.click("#mxlayersbtn")
+    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    page.click(f'[data-mxfav="{sid}"]')                                         # (the sample's star goes with it)
+    page.wait_for_function("!CRATE.MX.ly.list.some(x=>x.role==='oneshot')")
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click("#tabS")                                                         # the drawer is Mashup's
+    page.wait_for_selector("#mxlayers", state="hidden")
 
 
 def _reco_db(site):

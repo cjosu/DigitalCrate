@@ -110,7 +110,7 @@ def _collections(con):
 
 
 def part(track, stem, bar0, n):
-    return ("part", int(track), str(stem), int(bar0), int(n))
+    return ("part", int(track), str(stem), int(float(bar0)), int(n))  # (a part from a half bar: its bar)
 
 
 def _stem_events(con):

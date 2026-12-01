@@ -765,6 +765,24 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "event":
                     n = SM.log(req["kind"], state, req.get("stem"))
                     return self._json(dict(logged=n, rated=SM.rated()))
+                if what.startswith("layer"):  # the layer library (layers.py): favorite track parts, with tags
+                    from . import layers as LY
+                    if what == "layer_save":
+                        x = LY.save(req.get("role"), req.get("part"), req.get("name") or "", req.get("source") or "",
+                                    req.get("bpm"), req.get("song_key") or "", req.get("tags"), req.get("key"))
+                    elif what == "layer_tags":
+                        x = LY.set_tags(req["id"], req.get("tags"))
+                    elif what == "layer_rename":
+                        x = LY.rename(req["id"], req.get("name"))
+                    elif what == "layer_unfav":
+                        x = dict(n=LY.unfav(req.get("id"), req.get("key")))
+                    elif what == "layer_remove":
+                        x = dict(n=LY.remove(req["id"]))
+                    elif what == "layers":
+                        x = None
+                    else:
+                        return self._json({"error": "unknown"}, 404)
+                    return self._json(dict(layer=x, layers=LY.layers(), tags=LY.all_tags()))
                 return self._json({"error": "unknown"}, 404)
             elif self.path.startswith("/api/beats/"):  # saved drum-rack beats (beats.py)
                 from . import beats as BT
