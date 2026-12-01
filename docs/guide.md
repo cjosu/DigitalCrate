@@ -229,10 +229,10 @@ Hover over the song for the full name and why that part was picked.
   gray to start the loop there. With the waveform focused, **← →** move it and **⇧← ⇧→** shorten or lengthen it.
   The edges snap to whole mixer bars, up to 16. Half-time snaps to every second song bar and double-time takes two
   mixer bars per song bar. The old loop keeps playing until the new one is ready.
-  - **Half bars:** set **Snap** to **½ bar** in the track's **⋯** menu. Dragging the loop, **← →** and a click on the
-    gray then move it in half bars, so the loop can start in the middle of a bar (the header then reads, say, "bars
-    12.5–15.5"). The loop's length stays whole bars: the edges still change it a bar at a time. Back on **1 bar**, a
-    loop that starts on a half bar moves a bar at a time and stays on the half bar. The snap is kept with the track.
+  - **Half and quarter bars:** set **Snap** to **½ bar** or **¼ bar** in the track's **⋯** menu. Dragging the loop,
+    **← →** and a click on the gray then move it in half or quarter bars, so the loop can start inside a bar (the header
+    then reads, say, "bars 12.5–15.5" or "bars 12.25–15.25"). The loop's length stays whole bars: the edges still change
+    it a bar at a time. Back on **1 bar**, a loop that starts inside a bar moves a bar at a time and keeps its offset. The snap is kept with the track.
     Pitch areas already go by beats (two beats are half a bar), and splice pieces by half bars.
 - **Fade in and fade out.** Each Drums, Tops, Bass, Vocals and Other track can fade in at the start of its loop and
   out at its end, every time round, like a clip's fades in a DAW. Drag the small white handle at the loop's top-left

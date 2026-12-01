@@ -3066,10 +3066,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const step = k => k === 2 ? 2 : 1;
   const nOf = (s, k) => s / k;
-  // a loop's place in its song moves in whole bars, or in half bars with the track's snap at ½ (p.half: the menu); its
-  // length stays whole mixer bars. A half bar is halfway between its bar lines (stems.render: bar0 12.5)
-  const halves = x => Math.round(x * 2) / 2;
-  TR.snapOf = p => p?.half ? 0.5 : 1;
+  // a loop's place in its song moves in whole bars, or in half or quarter bars with the track's snap at ½ or ¼ (p.half:
+  // the menu; true or 0.5 = ½, 0.25 = ¼); its length stays whole mixer bars. A part bar is that far between its bar
+  // lines (stems.render: bar0 12.5, 12.25)
+  const halves = x => Math.round(x * 4) / 4;
+  TR.snapOf = p => p?.half ? (p.half === 0.25 ? 0.25 : 0.5) : 1;
 
   TR.MAXN = 16;
   TR.srcBars = (n, k = 1) => Math.max(1, Math.round(n * k));
@@ -3431,7 +3432,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // handles at the waveform's top corners)
   const loopMenu = (id, p) => {
     const [fi, fo] = TR.fades(p), fade = (w, v) => `<label>Fade ${w} <span><input type="number" class="trfade" data-trfade="${id}:${w}" min="0" max="${TR.loopBeats(p)}" step="0.25" value="${Number(v.toFixed(3))}" aria-label="Fade ${w}, beats"> beats</span></label>`;
-    return `<label title="how the loop moves along the song: by dragging it, ← →, or a click on the gray (its length stays whole bars)">Snap <select data-trsnap="${id}" aria-label="Move the loop in">${[[1, '1 bar'], [0.5, '½ bar']].map(([v, l]) => `<option value="${v}" ${TR.snapOf(p) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    return `<label title="how the loop moves along the song: by dragging it, ← →, or a click on the gray (its length stays whole bars)">Snap <select data-trsnap="${id}" aria-label="Move the loop in">${[[1, '1 bar'], [0.5, '½ bar'], [0.25, '¼ bar']].map(([v, l]) => `<option value="${v}" ${TR.snapOf(p) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       ${fade('in', fi)}${fade('out', fo)}`;
   };
   const menuOpen = (row, on) => {
@@ -3467,7 +3468,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (sn) {
         const p = H.part(sn.dataset.trsnap);
         if (!p) return;
-        if (sn.value === '0.5') p.half = true; else delete p.half;
+        if (sn.value === '0.5') p.half = true; else if (sn.value === '0.25') p.half = 0.25; else delete p.half;
         H.save();
       } else if (fd) {
         const [id, w] = fd.dataset.trfade.split(':'), p = H.part(id), v = parseFloat(String(fd.value).replace(',', '.'));
@@ -3756,7 +3757,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   const cursors = { start: 'ew-resize', end: 'ew-resize', move: 'grab', out: 'pointer', fin: 'col-resize', fout: 'col-resize' };
   // the bar (or, snapping to ½, the half bar) the pointer is in
-  const snapAt = (p, bars, t) => p.half ? Math.floor(lineAt(bars, t) * 2) / 2 : TR.floorBar(bars, t);
+  const snapAt = (p, bars, t) => { const q = TR.snapOf(p); return q < 1 ? Math.floor(lineAt(bars, t) / q) * q : TR.floorBar(bars, t); };
   // a track's fade in and out (p.fadein, p.fadeout: beats of its loop as it plays), never more than the loop together
   TR.loopBeats = p => TR.prLen(p) / 4;
   TR.fades = p => {

@@ -2879,7 +2879,7 @@ def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch):
     sr, nb, bar = C.SR, len(stems.library()[1]["bars"]) - 1, round(2.4 * C.SR)
     y = (0.2 * np.random.default_rng(3).standard_normal(nb * bar)).astype(np.float32)   # (no two half bars alike)
     sf.write(str(stems.DIR / "t1" / "other.flac"), np.stack([y, y]).T, sr, format="FLAC", subtype="PCM_16")
-    assert (stems.half_bar(4), stems.half_bar(4.0), stems.half_bar("4.5"), stems.half_bar(4.26)) == (4, 4, 4.5, 4.5)
+    assert (stems.half_bar(4), stems.half_bar(4.0), stems.half_bar("4.5"), stems.half_bar(4.26)) == (4, 4, 4.5, 4.25)
     whole = stems.render(1, "other", 4.0, 1, 100)
     assert whole == stems.render(1, "other", 4, 1, 100)
     assert whole.name == hashlib.sha1(b"1|other|4|1|1.0|100.00|0.00|v4").hexdigest()[:16] + ".wav"   # (as before)
@@ -3396,3 +3396,9 @@ def test_layers_by_kind_role_order_tags_rename_unfav_and_remove(tmp_path):
     assert (again["id"], again["name"], again["tags"], again["fav"], again["part"]["steps"]) == (shot["id"], "Sigh", ["breathy"], True, [4])
     assert LY.unfav(rack["id"], con=con) == 1 and LY.remove(rack["id"], con) == 1 and LY.get(rack["id"], con) is None
     assert LY.clean_tags("a,, B  c ,a") == ["a", "b c"]
+
+
+def test_a_part_bar_rounds_to_a_quarter():
+    from digitalcrate.stems import half_bar
+    assert half_bar(4) == 4 and isinstance(half_bar(4.0), int) and half_bar(4.5) == 4.5
+    assert half_bar(4.25) == 4.25 and half_bar(4.3) == 4.25 and half_bar(4.9) == 5

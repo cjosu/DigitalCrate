@@ -2338,6 +2338,17 @@ def test_a_loop_moves_in_half_bars_with_the_snap_at_half(site, page):
     page.click('[data-sn="0"]')
     page.wait_for_function(f"CRATE.MX.slots.bass.bar0==={1.5 + (2 if k == 2 else 1)}&&CRATE.MX.slots.bass.buf&&!CRATE.MX.slots.bass._loading", timeout=60000)
     assert page.evaluate(f"__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='bass').pop()[1].bar0") == 1.5 + (2 if k == 2 else 1)
+    # a quarter bar: ← → move the loop a quarter bar, and the render starts there
+    _more(page, "bass"); page.select_option('[data-trsnap="bass"]', "0.25"); page.keyboard.press("Escape")
+    assert page.evaluate("CRATE.MX.slots.bass.half") == 0.25
+    b0 = page.evaluate("CRATE.MX.slots.bass.bar0")
+    page.focus('[data-mxwave="bass"]'); page.keyboard.press("ArrowRight")
+    want = b0 + 0.25 * (2 if k == 2 else 1)
+    page.wait_for_function(f"CRATE.MX.slots.bass.bar0==={want}&&CRATE.MX.slots.bass.buf&&!CRATE.MX.slots.bass._loading", timeout=60000)
+    assert page.evaluate(f"__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='bass').pop()[1].bar0") == want
+    _more(page, "bass")
+    assert page.locator('[data-mxrow="bass"] .trmenu [data-trsnap]').input_value() == "0.25"
+    page.keyboard.press("Escape")
 
 
 def test_a_stem_track_fades_in_and_out(site, page):

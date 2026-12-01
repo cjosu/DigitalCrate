@@ -428,9 +428,9 @@ def src_bars(n, k):
 
 
 def half_bar(x):
-    """A part's first bar to the nearest half bar; an int when whole, so a whole bar's cache keys and file names are as
-    they were."""
-    v = round(float(x) * 2) / 2
+    """A part's first bar to the nearest quarter bar (the track's snap: 1, 1/2 or 1/4 bar); an int when whole, so a whole
+    bar's cache keys and file names are as they were."""
+    v = round(float(x) * 4) / 4
     return int(v) if v.is_integer() else v
 
 
