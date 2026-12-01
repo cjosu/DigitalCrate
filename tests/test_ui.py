@@ -4373,6 +4373,13 @@ def test_a_part_is_spliced_from_pieces(site, page):
     page.evaluate("(()=>{const e=document.querySelector('[data-mxpcxf=\"vocals\"]');e.value=60;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))})()")
     page.wait_for_function(f"(p=>p.xf===60&&p.buf&&!p._loading&&p._key.endsWith('~60')&&Math.abs(p.buf.duration-{1.5 * bar})<0.02)(CRATE.MX.slots.vocals)", timeout=120000)
     assert page.evaluate("__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='vocals'&&c[1].cut).pop()[1].xf") == 60
+    # drawn on the strip as Live draws one: right after each join, the shared span with the two levels' curves
+    white = """(()=>{const c=document.querySelector('.mxpcstrip canvas'),W=c.width,H=c.height,d=c.getContext('2d').getImageData(0,0,W,H).data,
+      x0=Math.round(W*2/3)+2,x1=x0+Math.max(3,Math.round(W*0.02));let n=0;for(let x=x0;x<x1;x++)for(let y=18;y<H;y++){const i=(y*W+x)*4;if(d[i]>235&&d[i+1]>235&&d[i+2]>235)n++}return n})()"""
+    lit = page.evaluate(white)
+    page.evaluate("(()=>{const e=document.querySelector('[data-mxpcxf=\"vocals\"]');e.value=0;e.dispatchEvent(new Event('input',{bubbles:true}))})()")
+    assert page.evaluate(white) + 5 < lit                                            # (dragging the slider redraws it at once)
+    page.evaluate("(()=>{const e=document.querySelector('[data-mxpcxf=\"vocals\"]');e.value=60;e.dispatchEvent(new Event('input',{bubbles:true}))})()")
     assert page.get_attribute('[data-mxpcb="vocals:0"]', "step") == "0.5"          # the arrows step by half a bar
     # ⌥-click on the waveform: the bar under the pointer becomes the next piece
     box = page.locator('[data-mxwave="vocals"]').bounding_box()

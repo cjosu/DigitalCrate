@@ -4781,7 +4781,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   let at=0;cut.forEach((pc,i)=>{const l=TR.pieceBars(pc),x0=Math.round(at/T*W),x1=Math.round((at+l)/T*W);at+=l;g.fillStyle='rgba(255,255,255,.04)';g.fillRect(x0,0,x1-x0,H);
    if(fresh||(!cutKey(p)&&p.buf)){const d=p.buf.getChannelData(0),per=d.length/W;g.fillStyle=TR.PIECE[i%TR.PIECE.length];
     for(let x=x0;x<x1;x++){let m=0;for(let k=Math.floor(x*per),e=Math.min(d.length,Math.floor((x+1)*per));k<e;k+=Math.max(1,Math.floor(per/40)))m=Math.max(m,Math.abs(d[k]));const h=Math.max(1,m*(H-18)*2.2);g.fillRect(x,18+(H-18-Math.min(H-18,h))/2,1,Math.min(H-18,h))}}
-   g.fillStyle='#0b0d10';g.fillRect(x1-1,0,2,H)})}
+   g.fillStyle='#0b0d10';g.fillRect(x1-1,0,2,H)});xfDraw(g,p,cut,T,W,H,dpr)}
+ // the crossfades at the joins, as Live draws them: the shared span shaded, the outgoing piece's level falling and the
+ // next one's rising (equal power, as stems.render). Each piece runs on xf past its end, under the next one's first xf
+ // (and the last one's into the start, where the loop comes round); never more than half the shortest piece
+ function xfDraw(g,p,cut,T,W,H,dpr){const ms=p._xfLive??p.xf??0;if(!ms||!cut.length||!barLenM())return;
+  const X=Math.min(ms/1000/barLenM(),Math.min(...cut.map(c=>TR.pieceBars(c)))/2)/T*W,top=18,bot=H-2*dpr;if(X<0.5)return;
+  let at=0;cut.forEach(c=>{const x=at/T*W;at+=TR.pieceBars(c);
+   g.fillStyle='rgba(255,255,255,.12)';g.fillRect(x,top,X,bot-top);
+   const curve=up=>{g.beginPath();for(let k=0;k<=24;k++){const f=k/24,v=up?Math.sin(f*Math.PI/2):Math.cos(f*Math.PI/2),xx=x+f*X,yy=bot-v*(bot-top);k?g.lineTo(xx,yy):g.moveTo(xx,yy)}g.stroke()};
+   g.lineWidth=1.2*dpr;g.strokeStyle='rgba(255,255,255,.9)';curve(true);g.setLineDash([3*dpr,2*dpr]);curve(false);g.setLineDash([])})}
  function trimHTML(stem){const p=MX.slots[stem];if(MX.trimOpen!==stem||!p)return'';if(!isOS(stem))return p.track!=null?TR.shapeHTML(stem):'';
   const nb=(w,d,l)=>`<button class="tbtn" data-mxnudge="${stem}:${w}:${d}" title="${w?'end':'start'} ${d<0?'earlier':'later'} by 5 ms (shift-click: 1 ms)">${l}</button>`;
   return `<div class="mxtrimbox"><canvas class="mxtrim big" data-mxtrim="${stem}"></canvas>
@@ -5106,7 +5115,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(t.id==='mxq'){MX.find.q=t.value;draw();return}if(t.id==='mxname'){MX.name=t.value;return}
   if(ds.mxdb){MX.slots[ds.mxdb].db=+t.value;apply(ds.mxdb);t.title=dbv(+t.value)+' · double-click for 0 dB'}
   else if(ds.mxfade){const [id,w]=ds.mxfade.split(':'),p=MX.slots[id];p[w]=+t.value;t.nextElementSibling.textContent=t.value+' ms';osTrimDraw(id,p)}
-  else if(ds.mxpcxf){t.nextElementSibling.textContent=t.value+' ms'}
+  else if(ds.mxpcxf){t.nextElementSibling.textContent=t.value+' ms';const p=MX.slots[ds.mxpcxf];if(p){p._xfLive=+t.value;spliceDraw(ds.mxpcxf)}}
   else if(t.id==='mxrvdecay'){t.parentNode.querySelector('output').textContent=(+t.value).toFixed(1)+' s'}markSave()});
  L.addEventListener('keydown',e=>{if(st.tab!=='M'||e.key!=='Enter'||!e.target.dataset||e.target.dataset.mxprn==null)return;e.preventDefault();prApply(+e.target.value)});
  L.addEventListener('change',async e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset;
@@ -5127,7 +5136,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    await roll(id,false,undefined,'role');if(MX.slots[id]&&MX.slots[id]._blank){retire(id);delete MX.slots[id];await sync()}return}
   if(t.id==='mxload'){const m=(MX.saved||[]).find(x=>x.name===t.value);if(!m)return;await openSaved(m);return}
   if(ds.mxbestn){MX.bestN=+t.value;await bestLoad(ds.mxbestn,MX.best&&MX.best.song);return}
-  if(ds.mxpcxf){const p=MX.slots[ds.mxpcxf];p.xf=+t.value;await setCut(ds.mxpcxf,cutOf(p));return}
+  if(ds.mxpcxf){const p=MX.slots[ds.mxpcxf];p.xf=+t.value;delete p._xfLive;await setCut(ds.mxpcxf,cutOf(p));return}
   if(ds.mxpcb||ds.mxpcl||ds.mxpcs||ds.mxpcn){const [id,i]=(ds.mxpcb||ds.mxpcl||ds.mxpcs||ds.mxpcn).split(':'),cut=cutOf(MX.slots[id]);
    if(ds.mxpcb){const v=parseFloat(t.value);if(!Number.isFinite(v))return;cut[+i][0]=v-1}else if(ds.mxpcl)cut[+i][1]=+t.value;
    else if(ds.mxpcs){cut[+i][2]=cut[+i][2]||0;cut[+i][3]=+t.value}else{cut[+i][2]=cut[+i][2]||0;cut[+i][3]=cut[+i][3]||1;cut[+i][4]=+t.value}
