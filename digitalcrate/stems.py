@@ -1464,12 +1464,13 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 8  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 9  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
             # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
             # count less, CLEAR_T; 6: a one-shot's or pad's fit likewise by how much of the sample stands out as
-            # notes, SAMPLE_CLEAR_T; 7: drawn from the best DRAW_OVER; 8: chord tones a semitone apart count CLASH)
+            # notes, SAMPLE_CLEAR_T; 7: drawn from the best DRAW_OVER; 8: chord tones a semitone apart count CLASH;
+            # 9: one-shots and pads drawn over songs, _song_draw)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -2098,6 +2099,41 @@ def _with_song(con, O, sample, song):
 # draws come from about the best 50). It was the best 40 (one-shots) and 60 with most draws from the best 20 (pads):
 # the same few samples kept coming back (the user, 2026-11-29). (POLICY 7.)
 DRAW_OVER, DRAW_RANK = 240, 70.0
+# Since POLICY 9 the draw is over songs, as the stem dice's: each song offers its best sample, the best DRAW_SONGS
+# songs are in it, by rank (DRAW_SONG_RANK), and the songs dealt lately on any one-shot, vocal-shot or pad track sit
+# out (up to a quarter of the songs on offer). Drawn over samples, 362 rolls came from 133 songs, ten of them a
+# quarter of the rolls: a song's many cuts of one choir or piano sound alike (the user, 2026-11-30).
+DRAW_SONGS, DRAW_SONG_RANK = 200, 60.0
+
+
+def _song_draw(rng, cand, score, rows, avoid):
+    """The dice over songs: cand (sample indices) by score, each song's best sample, the best DRAW_SONGS songs drawn
+    by rank; songs of the samples in avoid sit out (the latest, up to a quarter of the songs on offer; all of them
+    back if nothing else is left). -> (pool: each song's best sample, best first, then every other candidate;
+    chances for the pool; the drawn sample)"""
+    order = cand[np.argsort(-score[cand], kind="stable")]
+    song = lambda i: ("p", rows[i]["path"]) if rows[i].get("track_id") is None else rows[i]["track_id"]
+    firsts, seen = [], set()
+    for i in order:
+        t = song(int(i))
+        if t not in seen:
+            seen.add(t)
+            firsts.append(int(i))
+    by_path = {r["path"]: song(j) for j, r in enumerate(rows)}
+    out = []
+    for a in reversed(list(avoid)):  # (newest last in the page's list)
+        t = by_path.get(a)
+        if t is not None and t not in out:
+            out.append(t)
+    out = set(out[:max(1, len(firsts) // 4)])
+    pool = [i for i in firsts if song(i) not in out] or firsts
+    top = pool[:DRAW_SONGS]
+    p = np.exp(-np.arange(len(top)) / DRAW_SONG_RANK)
+    p /= p.sum()
+    k = int(rng.choice(top, p=p))
+    inpool = set(top)
+    rest = [int(i) for i in order if int(i) not in inpool]
+    return top + rest, list(p) + [0.0] * len(rest), k
 
 
 def _fit_where_played(F, cur, n, bar, long):
@@ -2165,25 +2201,23 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         # the dice goes by harmony, so it leaves single drum hits out (you can still choose one yourself)
         # (shifting to the key is tape-style, so it changes the length: down a tritone is 41% longer)
         long = np.array([r["dur"] for r in rows]) * 2.0 ** (-semis / 12.0)
-        ok = np.array([long[i] <= 2 * bar + 0.05 and r["path"] not in bad and r["path"] not in avoid
+        aset = set(avoid)
+        ok = np.array([long[i] <= 2 * bar + 0.05 and r["path"] not in bad and r["path"] not in aset
                        and r["category"] != "Percussion" and r["kind"] != "loop"
                        and (only is None or r["category"] in only) for i, r in enumerate(rows)])  # a loop isn't a hit
         if not ok.any():
             return None
         cand = np.where(ok)[0]
-        best40 = cand[np.argsort(-score[cand])[:DRAW_OVER]]
-        p = np.exp(-np.arange(len(best40)) / DRAW_RANK)  # by rank, as the pads: it moves through the best DRAW_OVER
-        k = int(rng.choice(best40, p=p / p.sum()))
+        if not top:
+            pool, probs, k = _song_draw(rng, cand, score, rows, avoid)
     if rec is not None and not top:
         if path is not None:
             _sample_rec(rec, "oneshot", state, slot, n, target, rows, [k], [1.0], 0, score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode, draw=None))
         else:
-            rest = cand[np.argsort(-score[cand])[DRAW_OVER:]]
-            _sample_rec(rec, "oneshot", state, slot, n, target, rows, list(best40) + list(rest),
-                        list(p / p.sum()) + [0.0] * len(rest), list(best40).index(k), score, fitv, z, semis,
+            _sample_rec(rec, "oneshot", state, slot, n, target, rows, pool, probs, pool.index(k), score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode,
-                             draw=dict(over=len(best40), rank_temp=DRAW_RANK)),
+                             draw=dict(songs=DRAW_SONGS, rank_temp=DRAW_SONG_RANK)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
     def part(k):
         r = rows[k]
@@ -2216,7 +2250,7 @@ def _pads(con):
         cols = {r[1] for r in con.execute("PRAGMA table_info(samples)")}
         loop = "s.loop_q" if "loop_q" in cols else "NULL"
         rows = con.execute(rf"""SELECT s.id, s.path, s.category, s.subtype, s.kind, s.dur, s.key, s.scale, s.key_from,
-                                s.chroma, {loop} loop_q, t.artist, t.title FROM samples s JOIN tracks t ON t.id = s.track_id
+                                s.chroma, s.track_id, {loop} loop_q, t.artist, t.title FROM samples s JOIN tracks t ON t.id = s.track_id
                                 WHERE s.parent_id IS NULL AND s.path NOT LIKE '\_Reference%' ESCAPE '\'
                                 AND s.chroma IS NOT NULL AND s.dur >= 1.5
                                 AND s.category IN ({','.join('?' * len(PAD_CATS))})""", PAD_CATS).fetchall()
@@ -2264,15 +2298,14 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
             return None
         k = idx[0]
     else:
-        ok = np.array([r["path"] not in bad and r["path"] not in avoid for r in rows])
+        aset = set(avoid)
+        ok = np.array([r["path"] not in bad and r["path"] not in aset for r in rows])
         if not ok.any():
             return None
         cand = np.where(ok)[0]
         if top:  # the best fits, in order (top_fits)
             return [_pad_part(rows, int(i), n, semis, F, z, holds, cts) for i in cand[np.argsort(-F.mean(1)[cand])[:top]]]
-        best60 = cand[np.argsort(-score[cand])[:DRAW_OVER]]
-        p = np.exp(-np.arange(len(best60)) / DRAW_RANK)  # by rank: it moves through the best DRAW_OVER
-        k = int(rng.choice(best60, p=p / p.sum()))
+        pool, probs, k = _song_draw(rng, cand, score, rows, avoid)
     if rec is not None:
         pol = dict(model="stems.pad", version=POLICY, fit=fmode,
                    score=f"{FIT_W[fmode]:g} fit + 0.35 taste + 0.3 holds + 0.15 pad - 0.15 |semis|/6")
@@ -2280,10 +2313,8 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
             _sample_rec(rec, "pad", state, slot, n, target, rows, [k], [1.0], 0, score, F.mean(1), z, semis,
                         dict(pol, draw=None))
         else:
-            order = cand[np.argsort(-score[cand])]  # (the same sort as best60: stable, so the same order)
-            _sample_rec(rec, "pad", state, slot, n, target, rows, list(order),
-                        list(p / p.sum()) + [0.0] * (len(order) - len(best60)), list(best60).index(k), score, F.mean(1),
-                        z, semis, dict(pol, draw=dict(over=len(best60), rank_temp=DRAW_RANK)),
+            _sample_rec(rec, "pad", state, slot, n, target, rows, pool, probs, pool.index(k), score, F.mean(1),
+                        z, semis, dict(pol, draw=dict(songs=DRAW_SONGS, rank_temp=DRAW_SONG_RANK)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
     return _pad_part(rows, k, n, semis, F, z, holds, cts)
 

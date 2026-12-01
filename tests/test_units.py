@@ -3244,3 +3244,21 @@ def test_beats_rename_and_delete(tmp_path):
 def als_pointee(tag):
     from digitalcrate.als import pointee
     return pointee(tag)
+
+
+def test_song_draw_spreads_over_songs():
+    """The one-shot and pad dice draw over songs (each its best sample), and songs dealt lately sit out."""
+    import numpy as np
+    from digitalcrate import stems as SM
+    rows = [dict(path=f"s{t}_{j}", track_id=t) for t in range(300) for j in range(10)]
+    score = np.array([-(t + j * 0.01) for t in range(300) for j in range(10)], float)
+    cand, rng, avoid, songs = np.arange(len(rows)), np.random.default_rng(0), [], []
+    for _ in range(200):
+        pool, p, k = SM._song_draw(rng, cand, score, rows, avoid)
+        assert abs(sum(p) - 1) < 1e-9 and len(pool) == len(rows) and k in pool
+        avoid.append(rows[k]["path"])
+        songs.append(rows[k]["track_id"])
+    assert len(set(songs)) >= 120  # (drawn over samples: ten songs took a quarter of the rolls)
+    assert all(rows[k]["path"].endswith("_0") for k in [pool[0]])  # each song offers its best sample
+    _, _, k = SM._song_draw(rng, cand, score, rows, [f"s{t}_3" for t in range(300)])  # everything avoided: all back
+    assert 0 <= k < len(rows)

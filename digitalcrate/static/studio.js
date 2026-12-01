@@ -4457,7 +4457,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  async function roll(stem,quiet,track,via,with_){if(role(stem)==='rack')return rackRoll(stem,quiet,via);via=via||(track==null?'dice':'find');const old=MX.slots[stem];if(old&&old.lock&&track==null)return;leaving(stem);
   const rec=MX.recent[stem]||(MX.recent[stem]=[]);
   const pre=track==null&&!isOS(stem)?MX.pre[stem]:null,hit=pre&&pre.ready&&pre.sig===ctxSig(stem)&&(!CLEANED.has(role(stem))||(pre.part.cond||0)===((old||{}).cond||0))?pre:null;delete MX.pre[stem];  // (fetched ahead before Clean was switched: not that audio)
-  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:rec.slice(-60),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
+  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:osRecent(stem),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
   if(!r.part){if(!quiet)toast(isOS(stem)?'no one-shot found: the library has no short samples that fit':`no ${role(stem)} part fits this tempo${PITCHED.has(role(stem))?' and key':''}: try another tempo, or prepare more songs`);return}
   if(CLEANED.has(role(stem))&&old&&old.cond&&r.part.track!=null)r.part.cond=old.cond;  // Clean is the track's: the new part is cleaned too
   if(has(old))out('replaced',stem,{by:via});const pre_=r.part.pre;delete r.part.pre;
@@ -4468,6 +4468,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(pre_){const np=MX.slots[stem];api('api/stems/dealt',{pre:pre_,via}).then(x=>{if(x&&x.imp&&!np.imp)np.imp=x.imp}).catch(()=>{})}  // a prefetched deal is recorded once it plays (its id is kept with the next save)
   if(hit){const p=MX.slots[stem];p.buf=hit.buf;p.sub=hit.sub;p._hc=hit.hc;initHarm(stem);p._key=renderKey(p,MX.bpm,TR.semis(p.semis||0,p));p._playingLoop={track:p.track,bar0:p.bar0,n:p.n,k:p.k};startSrc(stem);draw()}  // it's playing already; sync only confirms
   await sync()}
+ // the samples dealt lately on every one-shot, vocal-shot and pad track (this one's last: the newest), so the dice
+ // leaves their songs out wherever they were dealt (stems._song_draw)
+ const osRecent=id=>{const mine=(MX.recent[id]||[]).slice(-60);return Object.entries(MX.recent).filter(([k,v])=>k!==id&&Array.isArray(v)).flatMap(([,v])=>v.filter(x=>typeof x==='string').slice(-40)).slice(-140).concat(mine)};
  async function rollAll(via){const pr={drums:0,tops:1,rack:1.5,other:2,bass:3,vocals:4,oneshot:5,vox:5,pad:6};  // 'other' before bass and vocals: it sets the key they fit to
   for(const s of MX.order.slice().sort((a,b)=>(pr[role(a)]??7)-(pr[role(b)]??7)))  // (a drum rack too: new sounds, your pattern stays with each kind; "Keep on all" keeps it)
   if(!(MX.slots[s]&&MX.slots[s].lock))await roll(s,true,undefined,via||'all');if(!MX.on&&MX.order.some(s=>has(MX.slots[s])))play(true)}

@@ -734,7 +734,8 @@ class Handler(SimpleHTTPRequestHandler):
                     pad = req.get("kind") == "pad"
                     rec = {} if deal else None
                     fn = SM.pad if pad else SM.oneshot
-                    part = fn(state, req.get("n") or (4 if pad else 1), set(req.get("avoid") or []), path=req.get("path"),
+                    part = fn(state, req.get("n") or (4 if pad else 1), list(req.get("avoid") or []),  # (in order: newest last)
+                              path=req.get("path"),
                               rec=rec, slot=req.get("slot"), **(dict(only=SM.VOX_CATS) if req.get("kind") == "vox" else {}))
                     self._notes()
                     if part and rec:
