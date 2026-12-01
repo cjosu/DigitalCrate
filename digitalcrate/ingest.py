@@ -3,6 +3,7 @@
     python -m digitalcrate ingest "https://www.youtube.com/watch?v=..."   [--drums] [--vocals demucs|roformer]
     python -m digitalcrate ingest "/path/to/song.mp3"
     python -m digitalcrate ingest "/path/to/folder"
+    python -m digitalcrate ingest "/path/to/folder one" "/path/to/folder two"     (mined together, one rebuild)
 
 Downloads go to <found_sounds>/YouTube (see digitalcrate.toml). Files/folders are catalogued in place (not copied).
 Everything then runs through the normal pipeline (vocals/pads, optional percussion) and the library is rebuilt.
@@ -84,21 +85,31 @@ def catalogue(paths, meta=None):
     return ids
 
 
-def ingest(target, drums=False, vocals="roformer", separate="always", rebuild=True, reprocess=False):
-    target = target.strip().strip('"').strip("'")
-    if is_url(target):
-        f, meta = download(target)
-        ids = catalogue([f], meta)
-    else:
-        p = Path(target).expanduser()
-        if not p.exists():
-            raise FileNotFoundError(target)
-        if p.is_dir():
-            files = [q for q in p.rglob("*") if q.suffix.lower() in C.AUDIO_EXTS and not q.name.startswith("._")]
-            log(f"found {len(files)} audio files in {p}")
+def audio_files(target):
+    """The audio files a local target names: the file itself, or every audio file under a folder."""
+    p = Path(target).expanduser()
+    if not p.exists():
+        raise FileNotFoundError(target)
+    if p.is_dir():
+        files = sorted(q for q in p.rglob("*") if q.suffix.lower() in C.AUDIO_EXTS and not q.name.startswith("._"))
+        log(f"found {len(files)} audio files in {p}")
+        return files
+    return [p]
+
+
+def ingest(targets, drums=False, vocals="roformer", separate="always", rebuild=True, reprocess=False):
+    """Mine one or more sources together (URLs, files, folders), rebuilding the library once at the end."""
+    if isinstance(targets, (str, Path)):
+        targets = [targets]
+    ids = []
+    for target in targets:
+        target = str(target).strip().strip('"').strip("'")
+        if is_url(target):
+            f, meta = download(target)
+            new = catalogue([f], meta)
         else:
-            files = [p]
-        ids = catalogue(files)
+            new = catalogue(audio_files(target))
+        ids += [i for i in new if i not in ids]
     if not ids:
         log("nothing to process"); return
     con = connect()

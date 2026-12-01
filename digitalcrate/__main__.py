@@ -104,6 +104,8 @@ def main():
     sm.add_argument("--limit", type=int, help="at most N songs this run")
     sm.add_argument("--new-artists", action="store_true",
                     help="--random N songs by artists Mashup has nothing from yet, one song an artist (favorites' artists first)")
+    sm.add_argument("folder", nargs="*", help="prepare every mined song under these folders (or these files) that "
+                    "Mashup doesn't have yet, instead of favorites' sources and random songs")
     sm.add_argument("--no-separate", action="store_true", help="tests: rough stand-in stems, no separator")
     sm.add_argument("--tops-only", action="store_true", help="make Tops for songs already prepared")
     sm.add_argument("--chords-only", action="store_true",
@@ -163,8 +165,8 @@ def main():
     dr.add_argument("--artist", nargs="*", default=[]); dr.add_argument("--match", nargs="*", default=[])
     dr.add_argument("--top", type=int, help="N best drum tracks (acoustic genres, drums present; capped per album)")
     dr.add_argument("--limit", type=int); dr.add_argument("--redo", action="store_true")
-    ig = sub.add_parser("ingest", help="add a YouTube URL, an audio file, or a folder and mine it")
-    ig.add_argument("target"); ig.add_argument("--drums", action="store_true")
+    ig = sub.add_parser("ingest", help="add YouTube URLs, audio files or folders (one or more) and mine them")
+    ig.add_argument("target", nargs="+"); ig.add_argument("--drums", action="store_true")
     ig.add_argument("--vocals", choices=["demucs", "roformer", "bleedless"], default="roformer")
     ig.add_argument("--separate", choices=["auto", "always", "never"], default="always")
     ig.add_argument("--no-build", action="store_true")
@@ -315,7 +317,7 @@ def main():
     elif a.cmd == "stems":
         from .stems import prepare
         prepare(a.random, a.limit, separate=not a.no_separate, tops_only=a.tops_only, new_artists=a.new_artists,
-                chords_only=a.chords_only)
+                chords_only=a.chords_only, folders=a.folder)
     elif a.cmd == "grain":
         if a.recut:
             from .grain import recut

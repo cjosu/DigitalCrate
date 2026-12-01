@@ -3511,3 +3511,47 @@ def test_a_part_bar_rounds_to_a_quarter():
     from digitalcrate.stems import half_bar
     assert half_bar(4) == 4 and isinstance(half_bar(4.0), int) and half_bar(4.5) == 4.5
     assert half_bar(4.25) == 4.25 and half_bar(4.3) == 4.25 and half_bar(4.9) == 5
+
+
+
+def test_stems_for_named_folders(monkeypatch, tmp_path):
+    """stems FOLDER...: every mined song under those folders (or those files) that Mashup lacks, never a
+    reference-only, unmined or unsteady song, and nothing from a folder that merely starts with the same name."""
+    import sqlite3
+    from digitalcrate import stems
+    a, b = tmp_path / "Singer" / "Album", tmp_path / "Other"
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.executescript("""CREATE TABLE tracks (id INTEGER PRIMARY KEY, path TEXT, artist TEXT, album TEXT, status TEXT,
+                                              policy TEXT, tempo_ok INTEGER);
+                         CREATE TABLE samples (id INTEGER PRIMARY KEY, track_id INTEGER);""")
+    rows = [(1, f"{a}/1.flac", "S", "X", "done", None, 1), (2, f"{a}/cd2/2.flac", "S", "X", "done", None, 1),
+            (3, f"{a}/3.flac", "S", "X", "done", None, 0), (4, f"{a}/4.flac", "S", "X", "new", None, 1),
+            (5, f"{b}/5.mp3", "O", "Y", "done", None, 1), (6, f"{a}/6.flac", "R", "X", "done", "reference", 1),
+            (7, f"{a}/7.flac", "S", "X", "done", None, 1), (8, f"{a} Deluxe/8.flac", "S", "Z", "done", None, 1)]
+    con.executemany("INSERT INTO tracks VALUES (?,?,?,?,?,?,?)", rows)
+    con.executemany("INSERT INTO samples (track_id) VALUES (?)", [(r[0],) for r in rows])
+    monkeypatch.setattr(stems, "library", lambda: {7: {}})
+    assert stems.choose_folders(con, [str(a)]) == [1, 2]
+    assert stems.choose_folders(con, [str(a), str(b)]) == [5, 1, 2]  # (path order)
+    assert stems.choose_folders(con, [f"{b}/5.mp3"]) == [5]
+    assert stems.choose_folders(con, [" "]) == []
+
+
+def test_ingest_takes_several_folders(monkeypatch, tmp_path):
+    """ingest FOLDER FOLDER...: the audio files of every target are catalogued together (one mining run, one rebuild),
+    a single target still works, and a missing one is an error."""
+    from digitalcrate import ingest as I
+    for d, names in {"one": ["a.flac", "b.mp3", "notes.txt", "._a.flac"], "two/cd1": ["c.wav"]}.items():
+        (tmp_path / d).mkdir(parents=True)
+        for n in names:
+            (tmp_path / d / n).write_bytes(b"")
+    seen = []
+    monkeypatch.setattr(I, "catalogue", lambda files, meta=None: seen.append([f.name for f in files]) or [])
+    I.ingest([str(tmp_path / "one"), str(tmp_path / "two")])
+    assert seen == [["a.flac", "b.mp3"], ["c.wav"]]
+    seen.clear()
+    I.ingest(str(tmp_path / "two"))
+    assert seen == [["c.wav"]]
+    with pytest.raises(FileNotFoundError):
+        I.ingest([str(tmp_path / "missing")])

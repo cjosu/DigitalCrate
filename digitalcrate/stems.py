@@ -295,6 +295,18 @@ def choose_new_artists(con, n):
     return [p[2] for p in picks[:n]]
 
 
+def choose_folders(con, folders):
+    """Every mined song under these folders (or these files) that Mashup doesn't have yet, in path order. Never
+    reference-only artists."""
+    have = set(library())
+    roots = [Path(f).expanduser().resolve() for f in folders if str(f).strip()]
+    ok = "status='done' AND COALESCE(policy,'source') != 'reference' AND tempo_ok=1"
+    rows = con.execute(f"SELECT id, path FROM tracks WHERE {ok} AND id IN (SELECT track_id FROM samples) "
+                       "ORDER BY path").fetchall()
+    under = lambda p: any(p == r or r in p.parents for r in roots)
+    return [r["id"] for r in rows if r["id"] not in have and under(Path(r["path"]).resolve())]
+
+
 def top_up(limit=None, split=None, embed=None, *, standalone=True):
     from .memguard import breathe
     songs = [(tid, m) for tid, m in library().items() if "drums" in m["stems"] and not tops_ready(tid, m)][:limit]
@@ -392,7 +404,7 @@ def chord_up(limit=None, chords=None, *, standalone=True):
     return made
 
 
-def prepare(n_random=40, limit=None, separate=True, tops_only=False, new_artists=False, chords_only=False):
+def prepare(n_random=40, limit=None, separate=True, tops_only=False, new_artists=False, chords_only=False, folders=None):
     from .memguard import breathe
     if chords_only:
         chord_up(limit)
@@ -402,7 +414,10 @@ def prepare(n_random=40, limit=None, separate=True, tops_only=False, new_artists
         return
     chord_up(limit, standalone=False)
     con = connect()
-    ids = choose_new_artists(con, n_random) if new_artists else choose(con, n_random)
+    if folders:
+        ids = choose_folders(con, folders)
+    else:
+        ids = choose_new_artists(con, n_random) if new_artists else choose(con, n_random)
     ids = ids[:limit] if limit else ids
     print(f"TASK preparing stems of {len(ids)} songs for Mashup", flush=True)
     done = 0

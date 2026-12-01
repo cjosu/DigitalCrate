@@ -94,7 +94,8 @@ Hover over the song for the full name and why that part was picked.
 - **Prepare songs first.** `digitalcrate stems` separates the sources of your favorites plus some random mined songs
   (a few minutes a song, about 65 MB each) and keeps their stems. Reference-only artists are never used. Hip-hop gives
   vocals only. `digitalcrate stems --new-artists --random 100` takes songs by artists Mashup has nothing from yet,
-  one song an artist. Open **songs prepared for Mashup** to put a song's stem straight into a track.
+  one song an artist. `digitalcrate stems "/path/to/album" "/path/to/another"` takes every mined song
+  under those folders, as after an ingest. Open **songs prepared for Mashup** to put a song's stem straight into a track.
 - **Keys within a song:** a long piece can pass through several keys. Each prepared song has a chord for every bar
   and a key for each stretch, and a part is shifted by the key of its own bars (the track shows it). Songs prepared
   earlier get this from `digitalcrate stems --chords-only` (about a second a song).
