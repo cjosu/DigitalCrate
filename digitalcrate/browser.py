@@ -186,6 +186,9 @@ text-transform:uppercase;color:var(--mute);margin:18px 0 8px;font-weight:600}
 .top input[type=search]{flex:1;min-width:200px}
 .row{display:grid;grid-template-columns:30px 120px 1fr auto;gap:12px;align-items:center;padding:7px 16px;border-bottom:1px solid #1a1d23;cursor:pointer}
 #list .row{content-visibility:auto;contain-intrinsic-size:auto 56px}
+#list .row[data-i]{position:relative}.grip{position:absolute;left:1px;top:0;bottom:0;width:14px;cursor:grab;border-radius:3px}
+.grip::before{content:'';position:absolute;left:50%;top:50%;width:10px;height:15px;margin:-7.5px 0 0 -5px;background:radial-gradient(circle,#4a515c 1.5px,transparent 1.6px) 0 0/5px 5px}
+.row:hover .grip::before{background-image:radial-gradient(circle,var(--mute) 1.5px,transparent 1.6px)}.grip:hover::before{background-image:radial-gradient(circle,var(--acc) 1.5px,transparent 1.6px)}
 .row:hover{background:#13161b}.row.sel{background:#1a1f27}
 .play{width:28px;height:28px;border-radius:50%;padding:0;display:grid;place-items:center;font-size:10px}
 .play.playing{background:var(--acc);color:#000;border-color:var(--acc)}
@@ -806,7 +809,7 @@ function filtered(){const q=$('search').value.toLowerCase().trim(),qw=q.split(/\
  bpm:(a,b)=>S[a][F.bpm]-S[b][F.bpm],dur:(a,b)=>S[b][F.dur]-S[a][F.dur],ref:(a,b)=>S[b][F.ref]-S[a][F.ref],new:(a,b)=>((D.tracks[S[b][F.tid]]||[0])[0]-(D.tracks[S[a][F.tid]]||[0])[0])||S[b][F.q]-S[a][F.q],var:(a,b)=>((D.variants[b]||[]).length-(D.variants[a]||[]).length)||S[b][F.q]-S[a][F.q],rnd:()=>Math.random()-.5}[k];return out.sort(cmp)}
 function rowHTML(i){const s=S[i],c=col(s[F.cat]);const bpm=s[F.bpm]?`${s[F.bpm]} bpm`:'free';
  const kind=s[F.kind]==='loop'?`${s[F.bars]}-bar loop`:s[F.kind];
- return `<div class="row${st.sel===i?' sel':''}" data-i="${i}"><button class="play" data-play="${i}">▶</button>${wave(s[F.env],120,26,'#5b6370')}
+ return `<div class="row${st.sel===i?' sel':''}" data-i="${i}"><span class="grip" title="drag into Live (press here and pull)"></span><button class="play" data-play="${i}">▶</button>${wave(s[F.env],120,26,'#5b6370')}
  <div style="min-width:0"><div class="name"><span class="badge" style="background:${c}">${AB[s[F.cat]]}</span>${esc(s[F.sub])} · ${esc(kind)}${D.variants[i]?` · <span style="color:var(--acc)">${D.variants[i].length} variations</span>`:''}${s[F.parent]?` · <span style="color:var(--acc)">✎ edit</span>`:''}${s[F.note]?` · ${s[F.note]}`:''} · ${s[F.dur]}s
  ${s[F.tags].map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
  <div class="meta">${esc(s[F.artist])} — ${esc(s[F.title])} @ ${Math.floor(s[F.start]/60)}:${String(s[F.start]%60).padStart(2,'0')}${WORDS[i]?` · <i class="lyr">“${esc(WORDS[i].length>70?WORDS[i].slice(0,70)+'…':WORDS[i])}”</i>`:''}</div></div>

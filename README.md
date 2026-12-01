@@ -59,7 +59,7 @@ models.
 - **Goes well with** lists samples that fit by key, tempo and sound; **⧉** plays a pair together.
 - **🎛 Mashup** (prototype) builds a track from stems of different songs; see [Mashup](#mashup).
 - **💡 why this?** explains any recommendation; **🕘 recent actions** undoes anything.
-- Arrow keys preview as you move; drag any row into Live or Finder.
+- Arrow keys preview as you move; drag a row into Live by the grip at its left edge (⌥-drag for Finder).
 
 ### Sketchpad
 

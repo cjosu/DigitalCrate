@@ -2998,6 +2998,81 @@ def test_the_drag_window_carries_a_real_file(tmp_path):
     assert r.stdout.strip().splitlines()[-1].endswith("a sample.wav")
 
 
+def test_the_grip_helper_answers_each_place_and_hide(tmp_path):
+    """The helper's stdin protocol: laying the grip and taking it away are each answered once done (what the page's
+    hover waits for), a line it can't read doesn't end it, and it ends when the server goes (stdin closes). The grip is
+    laid far off any screen."""
+    import shutil
+    import subprocess
+    from digitalcrate import dragpad
+    if not shutil.which("swiftc"):
+        pytest.skip("no Swift compiler")
+    f = tmp_path / "a sample.wav"
+    f.write_bytes(b"x")
+    p = subprocess.Popen([str(dragpad.build(tmp_path / "bin")), "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         text=True, bufsize=1)
+    try:
+        def ask(line):
+            p.stdin.write(line + "\n")
+            p.stdin.flush()
+            return p.stdout.readline().rstrip("\n")
+        assert ask(f"GRIP\t1\t-20000\t-20000\t14\t40\t2\t3\t{f}") == "AT\t1"
+        assert ask(f"GRIP\t2\t-20000\t-19950\t14\t52\t1\t4\t{f}") == "AT\t2"   # (moved to the next row)
+        assert ask("HIDE\t3") == "AT\t3"
+        assert ask("GRIP\t4\tnot a number") == "AT\t4"                        # ignored, still there
+        assert p.poll() is None
+        p.stdin.close()
+        assert p.wait(timeout=10) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_the_grip_reaches_the_helper_and_its_news_the_page(tmp_path, monkeypatch):
+    """dragpad.grip starts the helper on first use and returns once the grip is in place (with the time it took);
+    hide does the same; the helper's clicks, drags and leaving come back as events for the page, its save dialog's
+    answer goes to the save, and the drag window closing stops the selection following into it. Under the tests' no-window switch nothing is started."""
+    import io
+    import shutil
+    from digitalcrate import config, dragpad
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "a.wav").write_bytes(b"x")
+    monkeypatch.setattr(config, "LIB_ROOT", lib)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(dragpad, "_PROC", None)
+    monkeypatch.setattr(dragpad, "_EVENTS", [])
+    monkeypatch.setenv("DIGITALCRATE_NO_DIALOG", "1")
+    assert dragpad.grip("a.wav", [0, 0, 14, 40]) == {"alive": False, "off": True}
+    assert dragpad._PROC is None
+    monkeypatch.delenv("DIGITALCRATE_NO_DIALOG")
+    assert "error" in dragpad.grip("../x.wav", [0, 0, 14, 40])
+    assert dragpad.hide() == {"alive": False}                                   # (nothing running: nothing to do)
+
+    class Fake:
+        stdout = io.StringIO("CLICK\t4\nDONE\t4\ttaken\tLive\nOUT\nSAVED\t/a/b.als\nAT\t99\nCLOSED\n")
+    monkeypatch.setattr(dragpad, "_PAD", True)
+    dragpad._read(Fake)
+    assert dragpad._PAD is False                                                # the drag window closed: no more following
+    assert dragpad.events(0) == [{"ev": "click", "i": 4}, {"ev": "drag", "i": 4, "taken": True, "app": "Live"},
+                                 {"ev": "out"}]
+    assert dragpad.events(0.05) == []
+    assert dragpad._SAVED.get_nowait() == "/a/b.als"
+
+    if not shutil.which("swiftc"):
+        pytest.skip("no Swift compiler")
+    try:
+        r = dragpad.grip("a.wav", [-20000, -20000, 14, 40], 2, 7, wait=30)       # (built and started here)
+        assert r["alive"] and r["acked"] and r["ms"] >= 0
+        r = dragpad.grip("a.wav", [-20000, -19950, 14, 40], 2, 8)
+        assert r["alive"] and r["acked"] and r["ms"] < 500
+        assert dragpad.hide()["acked"]
+    finally:
+        if dragpad._PROC is not None:
+            dragpad._PROC.kill()
+            dragpad._PROC.wait()
+
+
 def test_a_drum_rack_loop_plays_what_the_page_plays(tmp_path, monkeypatch):
     """The rack's loop has the drum lane's features as the page plays them (stems.rack_hits is rkPlan): swing moves
     every other 16th late, a flam adds a soft grace hit 20 ms before (ringing round from the end when it falls before

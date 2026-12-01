@@ -270,28 +270,70 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveCheck(
 var DRAGPAD=false,DRAGPAD_AT=null;  // the drag window is open, and the sample it holds (var: the panel can render before this line runs)
 // ---------- drag samples out (into Live, Finder, anywhere that takes files) and ↗ show in Finder
 let LIBROOT=null;if(SERVED)api('api/libroot').then(r=>LIBROOT=r.root).catch(()=>{});
-// A page can only offer a dragged file as a download promise, which Live refuses. So pulling a row starts a real file
-// drag in the helper instead (dragpad.swift), under the pointer, and the page's own drag is called off. ⌥-drag keeps
-// the page's drag (a file promise: Finder and the desktop take it), for when the helper can't be used.
-// The helper's drag starts as soon as a row is pulled a few pixels (not on the browser's own dragstart, which comes later
-// and is then called off): what Live takes. A failure falls back to nothing for good: the next pull tries again.
-let PULL=null;
-document.addEventListener('pointerdown',e=>{PULL=null;if(e.button!==0||e.altKey||!SERVED||!e.target.closest)return;const row=e.target.closest('.row[data-i]');
- if(!row||e.target.closest('button,input,select,textarea,a,canvas'))return;PULL={x:e.clientX,y:e.clientY,i:+row.dataset.i,sent:false}},true);
-document.addEventListener('pointermove',e=>{const P=PULL;if(!P||P.sent||!(e.buttons&1))return;if(Math.hypot(e.clientX-P.x,e.clientY-P.y)<4)return;P.sent=true;
- api('api/dragpad',{path:S[P.i][F.path],drag:true}).catch(err=>toast('couldn’t start a file drag ('+err.message+'): try again, or ⌥-drag for a plain one, or ⇱ to Live'))},true);
-document.addEventListener('pointerup',()=>{PULL=null},true);
+// A page can only offer a dragged file as a download promise, which Live refuses. So each sample row has a grip at its
+// left edge, and as the pointer comes onto a row the helper (dragpad.swift) lays a tiny native window exactly over that
+// grip: a press there is a press on a native window, a real file drag source (smooth, and Live shows where it lands).
+// A click on it (no drag) comes back here and selects the row. ⌥-drag on a row keeps the page's own drag (a file
+// promise: Finder and the desktop take it).
+// The page sends the grip's place on the screen (screen CSS px: the pointer's screenX - clientX is where the page's
+// top left is, whatever bars the browser shows) as the pointer enters a row, one request at a time, the latest waiting;
+// it hides it when the pointer leaves the rows, the list scrolls or redraws, the window moves, or the tab goes away.
+const GRIP={el:null,i:null,hover:false,shown:false,off:[0,0],rect:null,win:null,busy:false,next:null,timer:null,listen:false,none:false,until:0,warned:false,ms:[]};
+window.GRIP=GRIP;
+function gripRect(row){const g=row&&row.querySelector('.grip');return g?g.getBoundingClientRect():null}
+function gripSend(body,t0){if(GRIP.busy){GRIP.next=[body,t0];return}GRIP.busy=true;
+ api('api/dragpad',body).then(r=>{if(!body.grip)return;if(r.off){GRIP.none=true;return}  // (no helper here: the tests)
+  if(t0!=null){GRIP.ms.push(Math.round((performance.now()-t0)*10)/10);if(GRIP.ms.length>100)GRIP.ms.shift()}gripListen()})
+ .catch(err=>{if(!body.grip)return;GRIP.shown=false;GRIP.until=performance.now()+5000;
+  if(!GRIP.warned){GRIP.warned=true;toast('dragging into Live isn’t ready ('+err.message+') · ⇱ to Live, or ⌥-drag for a plain drag')}})
+ .finally(()=>{GRIP.busy=false;const n=GRIP.next;GRIP.next=null;if(n)gripSend(n[0],n[1])})}
+// placed from the pointer: the grip's top left less the pointer (page px), the helper adding where the pointer really
+// is on the screen (Brave scrambles a page's screen coordinates against fingerprinting: the grip landed far off)
+function gripPlace(row,cx,cy,t0){const r=gripRect(row);if(!r||!r.width||!r.height)return;const i=+row.dataset.i;if(!S[i])return;
+ Object.assign(GRIP,{el:row,i,hover:true,shown:true,off:[cx,cy],rect:[r.left,r.top,r.width,r.height],win:[window.screenX,window.screenY]});
+ gripSend({path:S[i][F.path],i,dpr:devicePixelRatio,rel:1,grip:[r.left-cx,r.top-cy,r.width,r.height]},t0);gripWatch()}
+function gripHide(){const was=GRIP.shown;Object.assign(GRIP,{el:null,hover:false,shown:false});if(was)gripSend({hide:true})}
+function gripOK(){return SERVED&&!GRIP.none&&performance.now()>=GRIP.until&&!document.hidden&&document.hasFocus()}
+document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse'||e.buttons)return;
+ const row=e.target.closest&&e.target.closest('#list .row[data-i]');
+ if(!row||!gripOK()){if(GRIP.shown)gripHide();return}
+ if(row===GRIP.el&&GRIP.shown&&GRIP.hover)return;  // (once a row: the helper reads where the pointer is as it lays it)
+ gripPlace(row,e.clientX,e.clientY,e.timeStamp)},{passive:true});
+// the pointer leaving the page: onto the native grip (it stays), or anywhere else (it goes)
+document.addEventListener('pointerout',e=>{if(e.relatedTarget||!GRIP.shown||!GRIP.el)return;const r=gripRect(GRIP.el);
+ if(r&&e.clientX>=r.left-2&&e.clientX<=r.right+2&&e.clientY>=r.top-2&&e.clientY<=r.bottom+2){GRIP.hover=false;return}
+ gripHide()},true);
+document.addEventListener('scroll',e=>{if(GRIP.shown&&(e.target===document||(e.target.contains&&e.target.contains($('list')))))gripHide()},true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)gripHide()});
+window.addEventListener('blur',()=>gripHide());
+window.addEventListener('resize',()=>gripHide());
+// while it is out: the window moved (it goes), the row moved or changed size (it follows)
+function gripWatch(){if(GRIP.timer)return;GRIP.timer=setInterval(()=>{if(!GRIP.shown){clearInterval(GRIP.timer);GRIP.timer=null;return}
+ if(window.screenX!==GRIP.win[0]||window.screenY!==GRIP.win[1]||!GRIP.el||!GRIP.el.isConnected){gripHide();return}
+ const r=gripRect(GRIP.el),o=GRIP.rect;if(r&&(r.left!==o[0]||r.top!==o[1]||r.width!==o[2]||r.height!==o[3]))gripHide()},300)}  // (the row moved: laid again on the next move over it)
+// what happened on the native grip, as it happens (one request waits at the server for it)
+async function gripListen(){if(GRIP.listen)return;GRIP.listen=true;
+ try{while(!document.hidden&&!GRIP.none){let r;try{r=await api('api/dragpad',{wait:25})}catch(e){await new Promise(z=>setTimeout(z,3000));continue}
+  if(!r||!Array.isArray(r.events))break;r.events.forEach(gripEvent)}}finally{GRIP.listen=false}}
+function gripEvent(ev){
+ if(ev.ev==='click'){const row=document.querySelector(`#list .row[data-i="${ev.i}"]`);if(row)row.click();return}  // as a click on the row's edge
+ if(ev.ev==='out'){GRIP.shown=false;GRIP.hover=false;return}  // (the helper took it away: the pointer left it)
+ if(ev.ev==='drag'){Object.assign(GRIP,{el:null,hover:false,shown:false});
+  if(!ev.taken&&/^live$|ableton/i.test(ev.app||''))toast('Live didn’t take it: drop it on a track or into the arrangement, or use ⇱ to Live')}}
 document.addEventListener('dragstart',e=>{const row=e.target.closest&&e.target.closest('.row[data-i]');if(!row||!SERVED)return;const s=S[+row.dataset.i],p=s[F.path],name=p.split('/').pop();
- if(!e.altKey){e.preventDefault();if(PULL&&!PULL.sent){PULL.sent=true;api('api/dragpad',{path:p,drag:true}).catch(()=>{})}return}  // (the helper has it)
+ if(!e.altKey){e.preventDefault();toast('to drag into Live, press the grip at the row’s left edge and pull · ⌥-drag for a plain drag (Finder)');return}
  const dt=e.dataTransfer;dt.effectAllowed='copy';
  dt.setData('DownloadURL',`audio/wav:${name}:${location.origin}/${p.split('/').map(encodeURIComponent).join('/')}`);  // a file promise: Finder, the desktop, most apps
  if(LIBROOT){const abs=LIBROOT+'/'+p;dt.setData('text/uri-list','file://'+abs.split('/').map(encodeURIComponent).join('/'));dt.setData('text/plain',abs)}  // the real file, for apps that take a path
- toast('a plain drag: Finder and the desktop take it, Live doesn’t (use ⇱ to Live)')});
+ toast('a plain drag: Finder and the desktop take it, Live doesn’t (use the grip at the row’s left edge)')});
 // a file dropped anywhere on the page that isn't a place for it does nothing (the browser would open it in a tab)
 window.addEventListener('dragover',e=>{if(!e.defaultPrevented&&[...(e.dataTransfer?.types||[])].includes('Files')){e.preventDefault();e.dataTransfer.dropEffect='none'}});
 window.addEventListener('drop',e=>{if(!e.defaultPrevented&&[...(e.dataTransfer?.types||[])].includes('Files'))e.preventDefault()});
-// rows are draggable (but not their buttons, sliders or text you select)
-new MutationObserver(()=>document.querySelectorAll('#list .row[data-i]:not([draggable])').forEach(r=>r.setAttribute('draggable','true'))).observe($('list'),{subtree:true,childList:true});
+// rows are draggable with ⌥ (but not their buttons, sliders or text you select)
+// (each row's grip is added here too: the page around this script is only written when the library is built, so rows
+// drawn by an older page have none)
+new MutationObserver(()=>{document.querySelectorAll('#list .row[data-i]:not([draggable])').forEach(r=>{r.setAttribute('draggable','true');if(!r.querySelector(':scope>.grip'))r.insertAdjacentHTML('afterbegin','<span class="grip" title="drag into Live (press here and pull)"></span>')});
+ if(GRIP.el&&!GRIP.el.isConnected)gripHide()}).observe($('list'),{subtree:true,childList:true});  // (and a redrawn list: the grip goes)
 // the drag window (dragpad.swift): a page can only offer Live a download promise, which it refuses
 function dragpadFollow(i){if(!DRAGPAD||i==null||DRAGPAD_AT===i)return;DRAGPAD_AT=i;api('api/dragpad',{path:S[i][F.path]}).then(r=>{if(!r.alive)DRAGPAD=false}).catch(()=>{DRAGPAD=false})}
 document.addEventListener('click',async e=>{const b=e.target.closest('#dragpad');if(!b)return;e.stopPropagation();const i=st.sel;if(i==null)return;

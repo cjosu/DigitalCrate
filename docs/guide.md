@@ -32,10 +32,14 @@ Everything the [README](../README.md) skips. The small **?** buttons in the app 
   start from. **♪ MIDI** transcribes its actual notes.
 - **Sections:** with song sections found, a filter picks samples from the intro, verse, chorus, a break or the
   outro (*intro · break · outro* are where songs are most exposed), and the panel says where a sample comes from.
-- **Drag** any row into Live, Finder or onto the desktop: a small helper starts a real file drag under the pointer (a web
-  page can't hand Live a file itself; ⌥-drag for the page's own drag). **↗ Finder** shows the file. If the drag doesn't
-  take, **⇱ to Live** opens a small window that holds the selected sample as a real file: drag it from there into
-  Live. It follows the sample you select until you close it (built on first use; needs Xcode's command-line tools).
+- **Drag into Live** by the grip, the column of dots at the left edge of each sample row: press it and pull. A web
+  page can't hand Live a file itself, so as the pointer comes onto a row a small helper lays a native copy of that
+  grip exactly over it (it lights up in the accent color); pressing it starts a real file drag, the same as dragging
+  from Finder, and Live shows where the sample will land. A click on the grip selects the row. ⌥-drag a row for the
+  page's own drag (Finder and the desktop take it, Live doesn't). **↗ Finder** shows the file. **⇱ to Live** opens
+  a small window that holds the selected sample as a real file, to drag from if the grip ever doesn't take; it
+  follows the sample you select until you close it. The helper is built on first use and needs Xcode's command-line
+  tools; the server log has a line for each drag (`drag window: dropped on Live, taken`).
 
 ## Sketchpad
 

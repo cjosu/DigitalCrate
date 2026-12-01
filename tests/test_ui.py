@@ -442,16 +442,14 @@ def test_new_samples_appear_without_a_rebuild(site, page):
 
 
 def test_rows_drag_out_as_files(page):
-    """Pulling a row a few pixels asks the helper for a real file drag (what Live takes) at once, once, and the page's
-    own drag is called off; with \u2325 the page's drag stays: a file promise (Finder, the desktop) and the file's own
-    path. A file dropped on the page outside a place for it isn't opened by the browser."""
+    """A row pulled without ⌥ is not the page's drag (that is the native grip's job: a hint says so); with ⌥ the
+    page's drag stays: a file promise (Finder, the desktop) and the file's own path. Nothing asks the helper for a drag
+    of its own any more. A file dropped on the page outside a place for it isn't opened by the browser."""
     page.wait_for_function("document.querySelector('#list .row[data-i][draggable]')", timeout=10000)
     asked = []
     page.route("**/api/dragpad", lambda route: (asked.append(json.loads(route.request.post_data)), route.fulfill(json={"alive": True})))
     got = page.evaluate("""(()=>{const row=document.querySelector('#list .row[data-i] .name')||document.querySelector('#list .row[data-i]'),r=row.getBoundingClientRect(),x=r.left+5,y=r.top+5,dt=new DataTransfer();
         row.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,buttons:1,clientX:x,clientY:y}));
-        row.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,buttons:1,clientX:x+2,clientY:y}));       // (not yet: a click)
-        const early=window.__early=1;
         row.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,buttons:1,clientX:x+8,clientY:y}));
         const ev=new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:new DataTransfer()});row.dispatchEvent(ev);
         row.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,buttons:0,clientX:x+8,clientY:y}));
@@ -464,8 +462,114 @@ def test_rows_drag_out_as_files(page):
     assert got["promise"].startswith("audio/wav:") and "/" in got["promise"]
     assert got["uri"].startswith("file://") and got["uri"].endswith(".wav")
     assert got["over"] is True and got["drop"] is True                              # not opened in a tab
-    page.wait_for_timeout(500)
-    assert len(asked) == 1 and asked[0]["drag"] is True and asked[0]["path"].endswith(".wav")
+    page.wait_for_timeout(300)
+    assert not [a for a in asked if a.get("drag")]
+
+
+def _grip_page(page, events=()):
+    """Answers the page's api/dragpad as the server does with the helper running; the first wait for news gets
+    `events`, later ones end the wait (the page then stops asking)."""
+    sent, news = [], [list(events)]
+
+    def take(route):
+        body = json.loads(route.request.post_data)
+        if body.get("wait"):
+            route.fulfill(json={"events": news.pop()} if news else {})
+            return
+        sent.append(body)
+        route.fulfill(json={"alive": True, "acked": True, "ms": 1.0})
+    page.route("**/api/dragpad", take)
+    page.wait_for_function("document.querySelectorAll('#list .row[data-i] .grip').length>2", timeout=10000)
+    return sent
+
+
+def _wait(page, cond, n=30):
+    for _ in range(n):
+        if cond():
+            return True
+        page.wait_for_timeout(100)
+    return False
+
+
+def test_hovering_a_row_lays_the_native_grip_over_it(page):
+    """Each sample row has a grip at its left edge. The pointer coming onto a row sends the helper that grip's place on
+    the screen (the page's top left on the screen plus the grip's box, in CSS px, and the device pixel ratio) and the
+    sample's path, once per row; scrolling the list, the tab going away, and the pointer leaving the rows take it
+    away; it comes back on the next hover."""
+    sent = _grip_page(page)
+    rows = page.evaluate("""[...document.querySelectorAll('#list .row[data-i]')].slice(0,3).map(r=>{const b=r.getBoundingClientRect(),g=r.querySelector('.grip').getBoundingClientRect();
+        return {i:+r.dataset.i,path:S[+r.dataset.i][F.path],x:b.left+b.width/2,y:b.top+b.height/2,g:[g.left,g.top,g.width,g.height],
+                name:r.querySelector('.name').getBoundingClientRect().toJSON()}})""")
+    off = page.evaluate("[window.screenX+(outerWidth-innerWidth),window.screenY+(outerHeight-innerHeight)]")
+    page.mouse.move(rows[0]["x"], rows[0]["y"])
+    page.mouse.move(rows[0]["x"] + 30, rows[0]["y"] + 2)                               # (the same row: nothing more)
+    assert _wait(page, lambda: sent)
+    page.wait_for_timeout(200)
+    assert len(sent) == 1, sent
+    s, g = sent[0], rows[0]["g"]
+    assert s["path"] == rows[0]["path"] and s["i"] == rows[0]["i"] and s["dpr"] == page.evaluate("devicePixelRatio")
+    assert 10 <= g[2] <= 20 and g[3] >= 30                                             # a strip the row's height
+    # the grip from the pointer (where it was as the row was entered): the helper adds the pointer's real place on the
+    # screen (a page's screenX/screenY can't be trusted: Brave scrambles them)
+    assert s["rel"] == 1 and s["grip"] == [g[0] - rows[0]["x"], g[1] - rows[0]["y"], g[2], g[3]]
+    assert page.evaluate("GRIP.ms.length") == 1 and page.evaluate("GRIP.ms[0]") >= 0   # (the round trip is measured)
+
+    page.mouse.move(rows[1]["x"], rows[1]["y"])                                        # the next row
+    assert _wait(page, lambda: len(sent) == 2)
+    assert sent[1]["path"] == rows[1]["path"] and sent[1]["grip"][1] == rows[1]["g"][1] - rows[1]["y"]
+
+    page.evaluate("document.querySelector('main').scrollTop+=40;document.querySelector('main').dispatchEvent(new Event('scroll'))")
+    assert _wait(page, lambda: len(sent) == 3) and sent[2] == {"hide": True}
+    page.mouse.move(rows[2]["x"], rows[2]["y"] - 40)                                   # back on a row: laid again
+    assert _wait(page, lambda: len(sent) == 4) and sent[3].get("grip")
+
+    page.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'))")
+    assert _wait(page, lambda: len(sent) == 5) and sent[4] == {"hide": True}
+    page.evaluate("delete document.hidden")
+    page.mouse.move(rows[0]["x"], rows[0]["y"] - 40)
+    assert _wait(page, lambda: len(sent) == 6) and sent[5].get("grip")
+    page.mouse.move(130, 300)                                                          # the side panel: off the rows
+    assert _wait(page, lambda: len(sent) == 7) and sent[6] == {"hide": True}
+    page.mouse.move(130, 320)
+    page.wait_for_timeout(200)
+    assert len(sent) == 7                                                              # (nothing to take away)
+
+
+def test_a_redrawn_list_takes_the_grip_away(page):
+    """The list redrawn under the grip (a search, a sort) takes it away: it would hold a sample no longer there."""
+    sent = _grip_page(page)
+    x, y = page.evaluate("(()=>{const b=document.querySelector('#list .row[data-i]').getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2]})()")
+    page.mouse.move(x, y)
+    assert _wait(page, lambda: sent)
+    page.evaluate("render()")
+    assert _wait(page, lambda: len(sent) == 2) and sent[1] == {"hide": True}
+
+
+def test_a_click_on_the_native_grip_selects_its_row(page):
+    """The helper passes a click on its grip (no drag) back, and the page selects that row, as a click there would."""
+    i = page.evaluate("+document.querySelectorAll('#list .row[data-i]')[1].dataset.i")
+    sent = _grip_page(page, [{"ev": "click", "i": i}])
+    x, y = page.evaluate("(()=>{const b=document.querySelectorAll('#list .row[data-i]')[1].getBoundingClientRect();return [b.left+b.width/2,b.top+b.height/2]})()")
+    page.mouse.move(x, y)
+    assert _wait(page, lambda: sent)
+    page.wait_for_function(f"st.sel==={i}", timeout=5000)
+    assert page.evaluate(f"document.querySelector('#list .row[data-i=\"{i}\"]').classList.contains('sel')")
+
+
+def test_rows_still_select_and_play_on_click(page):
+    """With grips on the rows, a click on a row selects it and its ▶ plays it (the player is stood in for: no
+    sound)."""
+    _grip_page(page)
+    page.evaluate("window.__played=[];window.toggle=(i)=>{__played.push(i)}")
+    i = page.evaluate("+document.querySelectorAll('#list .row[data-i]')[2].dataset.i")
+    page.click(f"#list .row[data-i='{i}'] .name")
+    page.wait_for_function(f"st.sel==={i}", timeout=5000)
+    page.evaluate("__played=[]")
+    page.click(f"#list .row[data-i='{i}'] [data-play]")
+    assert page.evaluate("__played") == [i]
+    page.click(f"#list .row[data-i='{i}'] .grip")                                     # the page's own grip: the row's edge
+    page.wait_for_function("st.sel==null", timeout=5000)                               # (clicking the selected row unselects it)
+
 
 def test_to_live_opens_the_drag_window_and_follows_the_selection(page):
     """⇱ to Live asks for the drag window with the selected sample, then sends each newly selected one."""

@@ -276,3 +276,7 @@ body.mash .projbar{display:none}
 .mxpcstrip>.mxprb{top:auto;bottom:2px;height:15px;font:9.5px/13px ui-monospace,Menlo,monospace;color:var(--ink);cursor:pointer;z-index:3;--trcol:var(--acc)}
 .mxpcstrip>.mxprsel{top:17px;bottom:0;font:10px/14px ui-monospace,Menlo,monospace;font-style:normal;color:var(--ink);padding:0 3px}
 .snchip{cursor:pointer}.snchip.dropbefore{box-shadow:inset 3px 0 0 var(--acc)}.snchip.dropafter{box-shadow:inset -3px 0 0 var(--acc)}
+/* the drag-into-Live grip (also in the page the library build writes; here so an older page has it) */
+#list .row[data-i]{position:relative}.grip{position:absolute;left:1px;top:0;bottom:0;width:14px;cursor:grab;border-radius:3px}
+.grip::before{content:'';position:absolute;left:50%;top:50%;width:10px;height:15px;margin:-7.5px 0 0 -5px;background:radial-gradient(circle,#4a515c 1.5px,transparent 1.6px) 0 0/5px 5px}
+.row:hover .grip::before{background-image:radial-gradient(circle,var(--mute) 1.5px,transparent 1.6px)}.grip:hover::before{background-image:radial-gradient(circle,var(--acc) 1.5px,transparent 1.6px)}

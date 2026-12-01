@@ -652,9 +652,16 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json({"error": "not a library file"}, 400)
                 subprocess.Popen(["open", "-R", str(f)])
                 return self._json({"ok": True})
-            elif self.path == "/api/dragpad":  # the selected sample in the drag window (a real file, for Live)
-                from .dragpad import drag, show
-                r = drag(path) if req.get("drag") else show(path, start=bool(req.get("open")))
+            elif self.path == "/api/dragpad":  # dragging into Live (dragpad.py): the native grip, its news, the drag window
+                from . import dragpad as DP
+                if req.get("wait"):  # (the page waits here for clicks and drags on the grip)
+                    return self._json({"events": DP.events(min(float(req["wait"]), 30))})
+                if req.get("hide"):
+                    r = DP.hide()
+                elif req.get("grip"):
+                    r = DP.grip(path, req["grip"], req.get("dpr") or 1, req.get("i", -1), pointer=bool(req.get("rel")))
+                else:
+                    r = DP.show(path, start=bool(req.get("open")))
                 return self._json(r, 400 if "error" in r else 200)
             elif self.path.startswith("/api/stems/"):
                 from . import stems as SM
