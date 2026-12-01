@@ -695,7 +695,7 @@ class Handler(SimpleHTTPRequestHandler):
                     pr = req.get("pr")  # pitch areas: [[a, b, semis], ...], or as text (stems.pr_key)
                     f = SM.render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
                                   req.get("k") or 1, legacy=req.get("legacy") is True, with_tops=with_tops, cond=req.get("cond"),
-                                  cut=cut, xf=xf, pr=SM.parse_pr(pr) if isinstance(pr, str) else pr)
+                                  cut=cut, xf=xf, pr=SM.parse_pr(pr) if isinstance(pr, str) else pr, back=req.get("back") is True)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
                                            whole=req["stem"] == "drums" and not with_tops))
                 if what == "peaks":

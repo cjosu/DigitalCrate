@@ -90,7 +90,7 @@ fits what's playing, and learns from what you keep and throw out. Mine songs for
 - **Best fits…** lists a track's candidate parts in ranked order instead of a random deal.
 - **More from this song…** lists the other samples cut from a one-shot's song, best fit first.
 - **Splice pieces…** builds a part from pieces of its song: reorder, reverse, stretch, repeat, rests and crossfades.
-- A stem track's loop moves along its song in whole or half bars, and fades in and out with handles on its waveform.
+- A stem track's loop moves along its song in whole or half bars; **Shape** fades it in and out and plays it backwards.
 - **One-shot tracks** and **pad tracks** play library samples on a step grid, shifted to the key.
 - **Play it as a one-shot** turns any stem part into a one-shot track.
 - **📸 snapshots** keep a mix, and the **▶ play strip** blends from one to the next.

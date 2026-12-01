@@ -43,7 +43,7 @@ def layer_key(role, part):
     p, kind = part or {}, kind_of(role)
     if kind == "stem":
         ident = [p.get("track"), p.get("bar0"), p.get("n"), p.get("k") or 1, p.get("cut") or 0, p.get("xf") or 0,
-                 p.get("pr") or 0]
+                 p.get("pr") or 0] + (["back"] if p.get("back") else [])  # (backwards: another layer)
     elif kind == "sample":
         ident = [p.get("sample")]
     else:

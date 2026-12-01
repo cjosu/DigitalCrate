@@ -237,12 +237,28 @@ Hover over the song for the full name and why that part was picked.
 - **Fade in and fade out.** Each Drums, Tops, Bass, Vocals and Other track can fade in at the start of its loop and
   out at its end, every time round, like a clip's fades in a DAW. Drag the small white handle at the loop's top-left
   corner to the right for a fade in, or the one at the top-right corner to the left for a fade out; the faded part
-  is dimmed and the line shows the level. Fades snap to quarter beats (hold **Shift** for sixteenths of a beat). The
-  **⋯** menu has **Fade in** and **Fade out** boxes in beats for exact values. Fades are in beats so they stay in time
+  is dimmed and the line shows the level. Fades snap to quarter beats (hold **Shift** for sixteenths of a beat).
+  **Shape** (after the track's effects) has the same fades as sliders in beats, each following the handle as you
+  drag it. Fades are in beats so they stay in time
   with the loop when you change the tempo. The level follows a straight line, the fades together are never longer
   than the loop, and the effects (delay, reverb) ring on after a fade out as they do after any sound. A new part from
   the die keeps the track's fades. Snapshots, saves, undo, duplicates and Layers keep them. On a splice they are set
-  in the menu only.
+  in Shape only.
+- **Shape** on a Drums, Tops, Bass, Vocals or Other track opens a panel under it: the loop as you hear it, start to
+  end, with **fade in** and **fade out** sliders (0 up to the loop's length, in quarter beats), **◀ reverse**,
+  **▶ hear it** (the loop once, as it plays) and **done**. **◀ reverse** plays the whole loop backwards. The order is:
+  the loop as it plays (its bars, or a splice's pieces with their own **rev**, stretches, repeats and crossfades, and
+  the pitch areas), then the whole of it mirrored, then the fades, then the effects. So a splice A B C plays C B A,
+  each piece backwards (a piece already backwards plays forwards), and the fade in is always at the start of what
+  you hear. Pitch areas stay with the audio they shift: they are set on the loop as it plays forwards, and their
+  bands stay where they were. In the song's waveform the loop keeps its place, with a **◀ reversed** tag; the play
+  line runs back through it, and the fade in is the handle at the loop's right end. The splice panel still edits
+  the pieces in their forward order and says the loop is reversed. The track keeps reverse for a new part from the
+  die, as it keeps its fades, and the die and **Best fits** then judge each part as it will sound, backwards.
+  Snapshots, saves, undo, duplicates and Layers keep it (a reversed part is a layer of its own). Each Shape change
+  (reverse on or off, a fade set) is a step of the track's **↶ ↷**, and going back to an earlier part brings back the
+  direction and fades it had. **Play it as a one-shot** turns it into the one-shot's own **◀ reverse**. The Ableton export writes the
+  reversed audio into the clip's file (Live has no reverse switch to set), and the fades stay the editable envelope.
 - **Zoom and pan.** Pinch or hold **⌘** or **Ctrl** while scrolling to zoom around the pointer, down to two bars.
   Swipe sideways or drag the gray to pan. Hover over a waveform for **Loop** and **Whole song**. **Loops** and
   **Whole song** at the top change the view across the mixer; tracks open on their loops, and your choice is
@@ -335,7 +351,7 @@ Hover over the song for the full name and why that part was picked.
   out. The ducks and the blends between snapshots are not exported. A track's fades become a Utility first on its
   track and, on each of its clips, an envelope on the Utility's Gain (Clip View, Envelopes, Utility, Gain) that fades
   in and out every time the clip loops, so you can change them in Live; with **effects rendered** they are in the
-  audio instead. A loop that starts on a half bar is exported from that half bar. A drum rack track becomes a Drum Rack with
+  audio instead. A track played backwards (**◀ reverse** in Shape) is exported as reversed audio, its fades after it. A loop that starts on a half bar is exported from that half bar. A drum rack track becomes a Drum Rack with
   MIDI clips, its swing and humanize in the notes (**racks as Drum Racks**, shown only when the mashup has one) or
   in a groove you can change (**racks as Drum Racks, groove editable**), or its pattern as an audio loop (**racks
   as audio**). With MIDI the level an audio track keeps in its clips' gain (the make-up for the delay's and

@@ -2913,6 +2913,56 @@ def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch):
         assert abs(g - at) < 0.05, (at, g)
 
 
+def test_a_part_plays_backwards_after_its_splice_and_before_its_fades(tmp_path, monkeypatch):
+    """Shape's reverse on a stem part: the render's exact mirror (its own file beside the plain one, which is as it was
+    with reverse off). On a splice the whole loop as it plays is mirrored: the last piece first, each one backwards
+    (a piece already backwards comes out forwards). The fades come after: in at the start of what you hear, out at its
+    end. Pitch areas stay with the audio they shift. A layer played backwards is another layer."""
+    import hashlib
+
+    import soundfile as sf
+    from digitalcrate import layers, stems
+    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
+    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
+    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+    _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
+    f = stems.DIR / "t1" / "vocals.flac"                                   # each bar at its own level, rising inside the bar
+    n, bar = sf.info(str(f)).frames, int(2.4 * SR)
+    ramp = np.linspace(0.5, 1, bar, dtype=np.float32)
+    y = np.concatenate([0.02 * (b + 1) * ramp for b in range(24)])[:n]
+    sf.write(str(f), np.stack([y, y]).T, SR, format="FLAC", subtype="PCM_16")
+    plain = stems.render(1, "vocals", 2, 2, 100)
+    assert plain == stems.render(1, "vocals", 2, 2, 100, back=False)       # off: the file it always was
+    assert plain.name == hashlib.sha1(b"1|vocals|2|2|1.0|100.00|0.00|v4").hexdigest()[:16] + ".wav"
+    rev = stems.render(1, "vocals", 2, 2, 100, back=True)
+    assert rev != plain and rev.name == plain.stem + "-b.wav"
+    a, b = (sf.read(str(x), dtype="int16", always_2d=True)[0] for x in (plain, rev))
+    assert np.array_equal(b, a[::-1])                                      # sample for sample the mirror
+    # a splice: bar 3, then bar 11 backwards; reversed: bar 11 forwards, then bar 3 backwards
+    cut = [[2, 1], [10, 1, 1]]
+    sp = sf.read(str(stems.render(1, "vocals", 2, 4, 100, cut=cut)), dtype="float32", always_2d=True)[0][:, 0]
+    rs = sf.read(str(stems.render(1, "vocals", 2, 4, 100, cut=cut, back=True)), dtype="float32", always_2d=True)[0][:, 0]
+    assert np.allclose(rs, sp[::-1], atol=1e-4)
+    lv = lambda z, t: float(np.abs(z[int(t * SR) - 100:int(t * SR) + 100]).mean())
+    assert lv(rs, 1.2) > 2.5 * lv(rs, 2.4 + 1.2)                            # bar 11 first, then bar 3
+    assert lv(rs, 0.3) < lv(rs, 2.1) and lv(rs, 2.4 + 0.3) > lv(rs, 2.4 + 2.1)   # bar 11 rising (forwards), bar 3 falling
+    # the fades after reversing: in over the first beat of what you hear, out over the last half beat
+    beat = round(0.6 * SR)
+    fr = stems.render(1, "vocals", 2, 4, 100, cut=cut, back=True, fade=(1, 0.5))
+    assert fr.name.endswith("-b-f1-0.5.wav")
+    w = sf.read(str(fr), dtype="float32", always_2d=True)[0][:, 0]
+    assert np.allclose(w, stems.fade_loop(rs[None, :], 1, 0.5, 0.6 * SR)[0], atol=2e-4)
+    assert lv(w, 0.3 * 0.6) < 0.4 * lv(rs, 0.3 * 0.6) and abs(lv(w, 2.4) - lv(rs, 2.4)) < 1e-3
+    # pitch areas are rendered first: they stay on the audio they shift, and come out mirrored
+    pr = [[0, 8, 3]]
+    pa = sf.read(str(stems.render(1, "vocals", 2, 2, 100, pr=pr)), dtype="int16", always_2d=True)[0]
+    pb = sf.read(str(stems.render(1, "vocals", 2, 2, 100, pr=pr, back=True)), dtype="int16", always_2d=True)[0]
+    assert np.array_equal(pb, pa[::-1])
+    # a layer played backwards is another layer; off, the key it always had
+    assert layers.layer_key("vocals", dict(track=1, bar0=2, n=2, back=True)) != layers.layer_key("vocals", dict(track=1, bar0=2, n=2))
+    assert layers.layer_key("vocals", dict(track=1, bar0=2, n=2, back=False)) == layers.layer_key("vocals", dict(track=1, bar0=2, n=2))
+
+
 def test_mashup_export_places_half_bars_and_keeps_fades_editable(tmp_path, monkeypatch):
     """A part from a half bar exports as the mixer renders it (named for its bars, 5.5-8.5). A track's fades: a Utility
     first on its track and, on each of its clips, an envelope on its Gain from 0 up to 1 and back down over each pass
@@ -2954,6 +3004,65 @@ def test_mashup_export_places_half_bars_and_keeps_fades_editable(tmp_path, monke
     y, plain = sf.read(str(f))[0][:, 0], sf.read(str(other))[0][:, 0]
     beat = round(0.6 * SR)
     assert len(y) == len(plain) and np.sqrt(np.mean(y[:beat // 4] ** 2)) < 0.3 * np.sqrt(np.mean(plain[:beat // 4] ** 2))
+
+
+def test_a_reversed_slot_scores_parts_as_they_will_sound():
+    """The dice and Best fits score a part for a slot played backwards (Shape's reverse, kept across deals) by its bars
+    last first: of two twins, the one whose reversed chords meet the others' ranks first there, the forward one with
+    reverse off; off, the scores are those of a slot with no back at all."""
+    from digitalcrate import stems
+
+    def song(tid, chords):
+        ch = []
+        for c in chords:
+            v = np.zeros(12); r = {"C": 0, "F": 5}[c]; v[[r, (r + 4) % 12, (r + 7) % 12]] = 1; ch.append((v / np.linalg.norm(v)).tolist())
+        return dict(track=tid, bpm=100, pc=0, scale="major", bars=[i * 2.4 for i in range(len(chords) + 1)], chords=list(chords),
+                    chroma=ch, act={"other": [1.0] * len(chords)}, stems=["other"])
+    fw, bw = song(9101, ["C", "F"]), song(9102, ["F", "C"])        # the others play C, then F
+    A = np.full((2, 12), -1 / 3)
+    for row, r in ((0, 0), (1, 5)):
+        A[row, [r, (r + 4) % 12, (r + 7) % 12]] = 1 / 3
+    tgt = ("new", A, None, None)
+    assert stems.part_fit(fw, 0, 2, 0, 1, tgt) > stems.part_fit(bw, 0, 2, 0, 1, tgt)
+    assert stems.part_fit(bw, 0, 2, 0, 1, tgt, back=True) > stems.part_fit(fw, 0, 2, 0, 1, tgt, back=True)
+    assert stems.part_fit(fw, 0, 2, 0, 1, tgt, back=False) == stems.part_fit(fw, 0, 2, 0, 1, tgt)
+    lib = {9101: fw, 9102: bw}
+    x = lambda m, slots: stems.features("other", m, 0, 2, dict(bpm=100, slots=slots), lib, {}, (0, "major"), slot="o", tgt=tgt)[0][3]
+    for back, first, second in ((True, bw, fw), (False, fw, bw)):
+        slots = dict(o=dict(stem="other", track=9101, bar0=0, n=2, back=back))
+        assert x(first, slots) > x(second, slots), back
+    assert x(fw, dict(o=dict(stem="other", track=9101, bar0=0, n=2, back=False))) == x(fw, {})
+
+
+def test_mashup_export_writes_a_reversed_part_and_keeps_its_fades_editable(tmp_path, monkeypatch):
+    """A part played backwards (Shape) exports as reversed audio (Live has no reverse to switch on a clip), and its
+    fades stay the Utility's Gain envelope, at the start and end of what you hear. Editable pitch areas land where
+    they sound: mirrored."""
+    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit back"
+    A["slots"]["other"].update(back=True, fadein=1, fadeout=2, pr=[[0, 8, 2]])
+    r = stems.export("Unit back", 100, "C", [A], reveal=False, areas="live")
+    assert r["fades"] == dict(clips=1, form="envelope")
+    ls = _live_set(dest / r["als"])
+    tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
+    (other,) = (dest / "Parts").glob("Other*")
+    semis = stems.info(dict(bpm=100, key="C", slots=A["slots"]))["slots"]["other"]["semis"] + 0.25
+    plain = stems.render(2, "other", 4, 4, 100, semis)
+    assert other.read_bytes() == stems.render(2, "other", 4, 4, 100, semis, back=True).read_bytes() != plain.read_bytes()
+    assert other.stem.endswith("-b")
+    devs = list(tr["Other"].find("DeviceChain/DeviceChain/Devices"))
+    assert devs[0].tag == "StereoGain"
+    gain = devs[0].find("Gain/AutomationTarget").get("Id")
+    for c in tr["Other"].iter("AudioClip"):
+        envs = c.findall("Envelopes/Envelopes/ClipEnvelope")
+        (fade,) = [e for e in envs if e.find("EnvelopeTarget/PointeeId").get("Value") == gain]
+        assert [(float(e.get("Time")), float(e.get("Value"))) for e in fade.iter("FloatEvent")] == [(-63072000, 0), (0, 0), (1, 1), (14, 1), (16, 0)]
+        (pitch,) = [e for e in envs if e is not fade]                         # the area: beats 0-2 of the loop, heard last
+        ev = [(float(e.get("Time")), float(e.get("Value"))) for e in pitch.iter("FloatEvent")]
+        assert any(abs(t - 14) < 1e-6 and v == 2 for t, v in ev) and not any(t == 0 and v == 2 for t, v in ev), ev
+    # rendered effects: the fades in the reversed audio
+    r = stems.export("Unit back", 100, "C", [A], reveal=False, effects="rendered")
+    assert r["fades"] == dict(clips=1, form="rendered")
 
 
 def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):

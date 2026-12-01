@@ -2287,6 +2287,7 @@ def test_loop_drags_and_snaps(site, page):
 
 
 # where a line of a stem track's song is on the page (12.5: halfway into bar 12), the waveform's top and middle height
+SLIDE = """([sel,v])=>{const e=document.querySelector(sel);e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))}"""
 LINE_X = """([slot,x])=>{const p=CRATE.MX.slots[slot],s=CRATE.TR.song(p.track,CRATE.MX.roles[slot]||slot),r=document.querySelector(`[data-mxwave="${slot}"]`).getBoundingClientRect(),
   [v0,v1]=p._v,i=Math.min(Math.floor(x),s.bars.length-2),t=s.bars[i]+(x-i)*(s.bars[i+1]-s.bars[i]);return {x:r.left+(t-v0)/(v1-v0)*r.width,top:r.top,y:r.top+r.height/2}}"""
 
@@ -2352,8 +2353,8 @@ def test_a_loop_moves_in_half_bars_with_the_snap_at_half(site, page):
 
 
 def test_a_stem_track_fades_in_and_out(site, page):
-    """Fades on a stem track: drag the handle at the loop's top-left corner in for a fade in (quarter beats), type a
-    fade out in the track's menu. The loop plays faded (from silence at its start, to it at its end), the waveform
+    """Fades on a stem track: drag the handle at the loop's top-left corner in for a fade in (quarter beats), set a
+    fade out with the slider in Shape (the same fields: each follows the other). The loop plays faded (from silence at its start, to it at its end), the waveform
     shows the line; the fades are an undo step, kept in a snapshot, in a saved mix, and in what the export sends."""
     import json
     _mixer(site, page)
@@ -2380,14 +2381,12 @@ def test_a_stem_track_fades_in_and_out(site, page):
     g = page.evaluate(lv)
     assert abs(g[0] - 0.125) < 0.03 and abs(g[1] - 0.5) < 0.03 and abs(g[2] - 0.875) < 0.03 and abs(g[3] - 1) < 1e-3 and abs(g[4] - 1) < 1e-3
     page.wait_for_timeout(700)                                                               # (its own undo step)
-    _more(page, "vocals")
-    assert page.locator('[data-trfade="vocals:in"]').input_value() == "2"
-    page.fill('[data-trfade="vocals:out"]', "1")
-    page.dispatch_event('[data-trfade="vocals:out"]', "change")
+    page.click('[data-mxtrimopen="vocals"]')
+    assert page.locator('[data-trfade="vocals:in"]').input_value() == "2" and page.inner_text('[data-trfadeo="vocals:in"]') == "2 beats"
+    page.evaluate(SLIDE, ['[data-trfade="vocals:out"]', 1])
     page.wait_for_function("CRATE.MX.slots.vocals.fadeout===1")
     g = page.evaluate(lv)
     assert abs(g[4] - 0.2) < 0.03 and abs(g[3] - 1) < 1e-3                                    # down over the last beat
-    page.keyboard.press("Escape")
     # an undo step
     page.wait_for_timeout(700)
     page.locator("#mxsave").focus()
@@ -2417,6 +2416,144 @@ def test_a_stem_track_fades_in_and_out(site, page):
     page.click("#mxexport")
     page.wait_for_function("document.querySelector('#mxexport')&&!document.querySelector('#mxexport').disabled", timeout=10000)
     assert sent and sent[0]["sections"][0]["slots"]["vocals"]["fadein"] == 2 and sent[0]["sections"][0]["slots"]["vocals"]["fadeout"] == 1
+
+
+def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
+    """Shape on a stem track: fade sliders in beats (the same fields as the handles at the loop's corners, each
+    following the other) and ◀ reverse, the whole loop backwards and then faded. Reversed, the fade in is the handle at
+    the loop's right end. A splice reverses as a whole and can still be edited; the reverse is an undo step, kept in a
+    snapshot, a saved mix, Layers and what the export sends."""
+    import json
+    _mixer(site, page)
+    page.wait_for_function("CRATE.TR.has('vocals')", timeout=20000)
+    page.evaluate("CRATE.TR.setLoop('vocals',4,2)")
+    page.wait_for_function("CRATE.MX.slots.vocals.bar0===4&&CRATE.MX.slots.vocals.buf&&!CRATE.MX.slots.vocals._loading", timeout=60000)
+    page.click('#trview [data-trview="loop"]'); page.wait_for_timeout(200)
+    assert page.locator('[data-mxrow="vocals"] .trfx [data-mxtrimopen="vocals"]').count() == 1    # Shape, after the effects
+    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    page.click('[data-mxtrimopen="vocals"]')
+    page.wait_for_selector('canvas[data-mxshape="vocals"]')
+    assert page.get_attribute('[data-mxtrimopen="vocals"][aria-expanded]', "aria-expanded") == "true"
+    assert page.get_attribute('[data-trfade="vocals:in"]', "max") == "8" and page.get_attribute('[data-trfade="vocals:in"]', "step") == "0.25"
+    mirrored = """()=>{const p=CRATE.MX.slots.vocals,a=p.buf.getChannelData(0),b=p._s.src.buffer.getChannelData(0),n=a.length;
+      return b.length===n&&[0.3,0.45,0.5,0.62].every(f=>{const i=Math.floor(f*n);return Math.abs(b[i]-a[n-1-i])<1e-6})}"""
+    page.wait_for_timeout(700)
+    page.click('[data-mxback="vocals"]')
+    page.wait_for_function("CRATE.MX.slots.vocals.back===true&&CRATE.MX.slots.vocals._s.src.buffer!==CRATE.MX.slots.vocals.buf")
+    assert page.evaluate(mirrored)
+    assert page.locator('[data-mxback="vocals"].on').count() == 1
+    page.wait_for_timeout(700)                                                      # (each its own undo step)
+    # a fade in from the slider: over the start of what you hear (the mirrored loop's first beat)
+    page.evaluate(SLIDE, ['[data-trfade="vocals:in"]', 1])
+    page.wait_for_function("CRATE.MX.slots.vocals.fadein===1&&CRATE.MX.slots.vocals._s.src.buffer!==CRATE.MX.slots.vocals.buf")
+    assert page.inner_text('[data-trfadeo="vocals:in"]') == "1 beat"
+    g = page.evaluate("""()=>{const p=CRATE.MX.slots.vocals,a=p.buf.getChannelData(0),b=p._s.src.buffer.getChannelData(0),n=a.length,beat=n/8;
+      return [0.5,4].map(q=>{const i=Math.floor(q*beat);let s=0,t=0;for(let k=i-200;k<i+200;k++){s+=b[k]*b[k];t+=a[n-1-k]*a[n-1-k]}return Math.sqrt(s/(t+1e-12))})}""")
+    assert abs(g[0] - 0.5) < 0.03 and abs(g[1] - 1) < 1e-3
+    page.wait_for_timeout(700)
+    # reversed, the fade in is the handle at the loop's right end: dragging it moves the slider with it, live
+    e = page.evaluate(LINE_X, ["vocals", 6]); half = e["x"] - page.evaluate(LINE_X, ["vocals", 5.5])["x"]
+    x0 = e["x"] - half / 2                                                          # (where the 1-beat fade's handle is)
+    page.mouse.move(x0, e["top"] + 3)
+    assert page.evaluate("document.querySelector('[data-mxwave=\"vocals\"]').style.cursor") == "col-resize"
+    page.mouse.down()
+    for j in range(1, 6):
+        page.mouse.move(x0 - half / 2 * j / 5, e["top"] + 3)
+    assert "fade in 2 beats" in page.inner_text('[data-mxwave="vocals"] .trtip')
+    assert page.locator('[data-trfade="vocals:in"]').input_value() == "2" and page.inner_text('[data-trfadeo="vocals:in"]') == "2 beats"
+    page.mouse.up()
+    page.wait_for_function("CRATE.MX.slots.vocals.fadein===2&&!CRATE.MX.slots.vocals.fadeout")
+    # an undo step
+    page.wait_for_timeout(700)
+    page.locator("#mxsave").focus()
+    for want in ("p.fadein===1&&p.back", "!p.fadein&&p.back", "!p.fadein&&!p.back"):
+        page.keyboard.press("Meta+z"); page.wait_for_function(f"(p=>p&&{want})(CRATE.MX.slots.vocals)", timeout=20000)
+    page.wait_for_function("CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals._s.src.buffer===CRATE.MX.slots.vocals.buf")
+    for want in ("!p.fadein&&p.back", "p.fadein===1&&p.back", "p.fadein===2&&p.back"):
+        page.keyboard.press("Meta+Shift+z"); page.wait_for_function(f"(p=>p&&{want})(CRATE.MX.slots.vocals)", timeout=20000)
+    page.evaluate(SLIDE, ['[data-trfade="vocals:in"]', 0])
+    page.wait_for_function("!CRATE.MX.slots.vocals.fadein")
+    page.wait_for_function(mirrored)
+    # a splice reversed as a whole: the last piece first, each mirrored; its panel says so and still works
+    _calls(page)
+    page.evaluate("(()=>{const p=CRATE.MX.slots.vocals;p.cut=[[4,1],[10,1,1]];CRATE.mxSave();CRATE.mxSync()})()")
+    page.wait_for_function("(p=>p.buf&&!p._loading&&p._key.includes('4+1,10+1r'))(CRATE.MX.slots.vocals)", timeout=120000)
+    assert "back" not in page.evaluate("__calls.filter(c=>c[0]==='api/stems/render'&&c[1].stem==='vocals').pop()[1]")   # (reversed here, as the fades)
+    page.wait_for_function(mirrored)
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="vocals"]')
+    assert "reversed in Shape" in page.inner_text('[data-mxsplicebox="vocals"]')
+    page.select_option('[data-mxpcl="vocals:0"]', "2")
+    page.wait_for_function("(p=>p.cut[0][1]===2&&p.buf&&!p._loading&&p._key.includes('4+2,10+1r'))(CRATE.MX.slots.vocals)", timeout=120000)
+    page.wait_for_function(mirrored)
+    assert page.evaluate("CRATE.MX.slots.vocals.back") is True
+    # a snapshot keeps it
+    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    assert page.evaluate("CRATE.MX.snaps[0].slots.vocals.back") is True
+    # a saved mix keeps it: saved, cleared, opened again, playing backwards
+    page.fill("#mxname", "back mix")
+    page.click("#mxsave")
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    page.click("#mxclear")
+    page.select_option("#mxload", "back mix")
+    page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals.back===true", timeout=120000)
+    page.wait_for_function(mirrored)
+    # Layers: a part played backwards is its own layer, and comes back backwards
+    page.click('[data-mxfav="vocals"]')
+    page.wait_for_function("CRATE.MX.ly.list&&CRATE.MX.ly.list.some(x=>x.role==='vocals'&&x.part.back===true)")
+    assert page.evaluate("CRATE.MX.ly.list.find(x=>x.role==='vocals').key").endswith(',"back"]')
+    assert page.evaluate("CRATE.lyKey('vocals',CRATE.MX.slots.vocals)") == page.evaluate("CRATE.MX.ly.list.find(x=>x.role==='vocals').key")
+    lid = page.evaluate("CRATE.MX.ly.list.find(x=>x.role==='vocals').id")
+    page.click("#mxlayersbtn"); page.wait_for_selector("#mxlayers:not([hidden])")
+    page.click(f'[data-lynew="{lid}"]')
+    page.wait_for_function("(id=>{const p=CRATE.MX.slots[id];return CRATE.MX.roles[id]==='vocals'&&p&&p.back===true&&p.buf&&p._s&&p._s.src.buffer!==p.buf})(CRATE.MX.order.at(-1))", timeout=120000)
+    page.click("[data-lyx]")
+    # what the export sends
+    sent = []
+    def _grab(route):
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8)))
+    page.route("**/api/stems/export", _grab)
+    page.route("**/api/stems/exportas", lambda route: route.fulfill(status=200, body=json.dumps(dict(to="/tmp/x.als"))))
+    page.click("#mxexport")
+    page.wait_for_function("document.querySelector('#mxexport')&&!document.querySelector('#mxexport').disabled", timeout=10000)
+    assert sent and sent[0]["sections"][0]["slots"]["vocals"]["back"] is True
+
+
+def test_reverse_and_fades_are_steps_of_a_parts_history_and_carry_on(site, page):
+    """↶ ↷ on a stem track walk its Shape edits too: ◀ reverse is a step (↶ forwards again, ↷ reversed), as is a fade
+    (one step on release). The die deals a part fitted as it will sound, backwards, and it plays backwards; Play it as
+    a one-shot carries the reverse into the one-shot's own."""
+    _mixer(site, page)
+    page.wait_for_function("CRATE.TR.has('vocals')&&CRATE.MX.slots.vocals.buf&&!CRATE.MX.slots.vocals._loading", timeout=60000)
+    _calls(page, block_prefetch=True)
+    back = "(p=>p.buf&&!p._loading&&p._s&&{})(CRATE.MX.slots.vocals)"
+    page.click('[data-mxtrimopen="vocals"]')
+    page.click('[data-mxback="vocals"]')
+    page.wait_for_function(back.format("p.back===true&&p._s.src.buffer!==p.buf"), timeout=60000)
+    page.click('[data-mxhist="vocals:-1"]')
+    page.wait_for_function(back.format("!p.back&&p._s.src.buffer===p.buf"), timeout=60000)
+    page.click('[data-mxhist="vocals:1"]')
+    page.wait_for_function(back.format("p.back===true&&p._s.src.buffer!==p.buf"), timeout=60000)
+    page.evaluate(SLIDE, ['[data-trfade="vocals:out"]', 1])                        # a fade: a step of its own
+    page.wait_for_function(back.format("p.fadeout===1"))
+    page.click('[data-mxhist="vocals:-1"]')
+    page.wait_for_function(back.format("!p.fadeout&&p.back===true"), timeout=60000)
+    assert page.locator('[data-trfade="vocals:out"]').input_value() == "0"
+    page.click('[data-mxhist="vocals:1"]')
+    page.wait_for_function(back.format("p.fadeout===1&&p.back===true"), timeout=60000)
+    # a new part (dealt as the die deals, from another song: with three test songs the die alone can find none left):
+    # asked to fit a reversed slot, and it plays backwards, with the track's fades
+    t0, tr = page.evaluate("[CRATE.MX.slots.vocals.since,CRATE.MX.slots.vocals.track]")
+    other = page.evaluate(f"CRATE.MX.songs.filter(x=>x.track!=={tr}&&(x.stems||['vocals']).includes('vocals'))[0].track")
+    page.evaluate(f"CRATE.mxRoll('vocals',true,{other})")
+    page.wait_for_function(back.format(f"p.since!=={t0}&&p.track==={other}&&p.back===true&&p.fadeout===1&&p._s.src.buffer!==p.buf"), timeout=120000)
+    asked = page.evaluate("__calls.filter(c=>c[0]==='api/stems/pick'&&c[1].slot==='vocals').pop()[1]")
+    assert asked["state"]["slots"]["vocals"]["back"] is True
+    # as a one-shot: its own reverse
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxshot]')
+    page.wait_for_function("CRATE.MX.roles.vocals==='oneshot'&&CRATE.MX.slots.vocals.back===true&&CRATE.MX.slots.vocals.buf", timeout=120000)
+    assert page.evaluate("(p=>{const q=CRATE.osPlay(p);return q.buf!==p.buf})(CRATE.MX.slots.vocals)")
 
 
 def test_a_half_time_loop_snaps_to_every_second_bar(site, page):

@@ -545,13 +545,16 @@ def _declick(y, margin):
 
 
 def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None,
-           fade=None):
+           fade=None, back=False):
     """n mixer bars of a stem from the song's bar bar0 (n * k of its bars), as a WAV exactly n bars long at bpm,
     shifted by semis. bar0 can be a half bar (12.5: from the middle of bar 12). Legacy saves retain the source span
     they played before track editing. -> path
 
     fade: (in, out) beats (clean_fades): the loop faded in at its start and out at its end, as the mixer plays a track
     with fades (the mixer fades its own copy; this is for the Live set's rendered parts). None or (0, 0): as before.
+    back: the whole loop backwards, the exact mirror of the loop as it plays (a splice's pieces, each as it plays, and
+    its pitch areas, which stay with the audio they shift), then faded: fade in at the start of what you hear. Its own
+    file beside the plain one ("-b"); False: as before.
 
     cut: a splice, [[first bar, bars], ...] of the song (half bars allowed): those pieces one after the other instead
     of the one stretch from bar0; as long as they add up to at the tempo (their bars / k mixer bars).
@@ -564,7 +567,8 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     import soundfile as sf
     from .stretch import signalsmith
     if fade and any(fade):
-        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr,
+                       back=back)
         beat = 60.0 / float(bpm) * C.SR
         fi, fo = clean_fades(fade, sf.info(str(plain)).frames / beat)
         if not (fi or fo):
@@ -574,6 +578,14 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             y = sf.read(str(plain), dtype="float32", always_2d=True)[0].T
             with _cache_output(out) as tmp:
                 sf.write(str(tmp), fade_loop(y, fi, fo, beat).T, C.SR, subtype="PCM_16")
+        return out
+    if back:  # (read and written as 16-bit: the mirror sample for sample)
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
+        out = plain.with_name(f"{plain.stem}-b.wav")
+        if not out.exists():
+            y = sf.read(str(plain), dtype="int16", always_2d=True)[0]
+            with _cache_output(out) as tmp:
+                sf.write(str(tmp), np.ascontiguousarray(y[::-1]), C.SR, subtype="PCM_16")
         return out
     track, requested = int(track), half_bar(bar0)
     cond = int(cond or 0) if stem == "bass" or stem in CLEANABLE else 0
@@ -1168,17 +1180,26 @@ def _bars_at(bar0, n, k, L):
     return bar0 + ((np.arange(L) % max(1, n)) * k).astype(int)
 
 
-def chord_fit(m, bar0, n, semis, k, A, sure=False):
+def _heard_bars(bar0, n, k, L, back=False):
+    """_bars_at as you hear them: backwards (a stem track's reverse), each pass of the n bars last bar first."""
+    if not back:
+        return _bars_at(bar0, n, k, L)
+    n = max(1, n)
+    return bar0 + (((n - 1 - np.arange(L) % n) * k)).astype(int)
+
+
+def chord_fit(m, bar0, n, semis, k, A, sure=False, back=False):
     """How well a part's chords sit on the other tracks', bar by bar: 1 = every chord tone is one of theirs, 0.5 =
     none is but all are in the key, 0 = all outside the key. On 21 saved parts this ranked the saved part above a
     random candidate 74% of the time [67, 81]; the cosine of the bars' chromas it replaces, 54% [44, 65]. Alone (stemfit
-    chords) it ties every part of one chord that lands on the others' at 1.0, whatever notes it plays: part_fit."""
+    chords) it ties every part of one chord that lands on the others' at 1.0, whatever notes it plays: part_fit.
+    back: the part played backwards (Shape): its bars last first against the rows."""
     M = _tone_masks(m)
-    idx = _bars_at(bar0, n, k, len(A))
-    idx = idx[idx < len(M)]
-    if not len(idx):
+    idx = _heard_bars(bar0, n, k, len(A), back)
+    ok = idx < len(M)
+    if not ok.any():
         return 0.5
-    return _chord_rows(m, idx, semis, A[:len(idx)], sure)
+    return _chord_rows(m, idx[ok], semis, A[ok] if back else A[:int(ok.sum())], sure)
 
 
 def _chord_rows(m, idx, semis, A, sure=False):
@@ -1218,13 +1239,13 @@ def _sure(m, idx):
     return np.minimum(1.0, _clarity(m)[idx] / CLEAR_T)
 
 
-def notes_fit(m, bar0, n, semis, k, W):
+def notes_fit(m, bar0, n, semis, k, W, back=False):
     """How well the notes a part's bars play sit on the other tracks', read as a one-shot's are: each bar's shares
     times what each note is worth there (W: 1 chord tone, 0.25 in the key, 0 a semitone above a chord tone, -1
     outside the key), cut to 0..1, and taken down toward CLEAR_LOW where little of the bar stands out as notes (a
     noisy bar with a little on the right notes would otherwise score as a clear chord: _sure); the mean over the
     bars that sound. None when none does."""
-    idx = _bars_at(bar0, n, k, len(W))
+    idx = _heard_bars(bar0, n, k, len(W), back)
     ok = idx < len(_shares(m))
     return _notes_rows(m, idx[ok], semis, W[ok])
 
@@ -1239,13 +1260,13 @@ def _notes_rows(m, idx, semis, W):
     return float(np.mean(c * v + (1 - c) * CLEAR_LOW))
 
 
-def part_fit(m, bar0, n, semis, k, tgt):
+def part_fit(m, bar0, n, semis, k, tgt, back=False):
     """A stem part's harmony fit against stem_target()'s tgt: its chords (chord_fit), and with stemfit new also the
     notes its bars play (notes_fit), FIT_MIX of the way: two parts with the same chords no longer tie, and one whose
     chord names fit while its notes don't scores lower."""
     new = len(tgt) > 3 and tgt[3] is not None
-    f = chord_fit(m, bar0, n, semis, k, tgt[1], sure=new and CLEAR_CHORDS)
-    g = notes_fit(m, bar0, n, semis, k, tgt[3]) if new else None
+    f = chord_fit(m, bar0, n, semis, k, tgt[1], sure=new and CLEAR_CHORDS, back=back)
+    g = notes_fit(m, bar0, n, semis, k, tgt[3], back=back) if new else None
     return f if g is None else float((1 - FIT_MIX) * f + FIT_MIX * g)
 
 
@@ -1267,8 +1288,10 @@ def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others
     """[active, -|log stretch|, -|semitones|, harmony fit, like - dislike sound, still] of a candidate part here.
     tgt: stem_target() for this slot and length (worked out here when not given). off, ct: the semitones and cents a
     part already in the slot is played at (its takes, what is logged of it): shifted and fitted where it sounds; a
-    fresh candidate has neither (it comes tuned to the others: tune_ct)."""
+    fresh candidate has neither (it comes tuned to the others: tune_ct). A slot played backwards (its back, kept
+    across deals) scores each part as it will sound there: its bars last first."""
     ns = src_bars(n, k)
+    back = slot is not None and bool(((state.get("slots") or {}).get(slot) or {}).get("back"))
     act = float(_act_all(m, stem)[bar0:bar0 + ns].mean())
     ratio = m["bpm"] / (float(state.get("bpm") or m["bpm"]) * k)
     semis = 0 if stem in DRUM_ROLES else key_semis(m, target, bar0, ns)
@@ -1280,17 +1303,18 @@ def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others
         from . import notes as NT
         heard_ += _named(NT.song_tuning(con or _db()).get(int(m["track"])), ct, tgt[2] if tgt[0] == "new" else None)
     if stem in PITCHED and tgt[0] == "new":
-        fits = [part_fit(m, bar0, n, heard_, k, tgt)] if tgt[1] is not None else []
+        fits = [part_fit(m, bar0, n, heard_, k, tgt, back)] if tgt[1] is not None else []
     elif stem in PITCHED and others is not None:  # (the other pitched parts' chromas, worked out once by the caller)
         mine = _chroma(m, bar0, n, heard_, k)
-        fits = [_fit(mine, c) for c in others]
+        fits = [_fit(mine[::-1] if back else mine, c) for c in others]
     elif stem in PITCHED:
         ear = _heard(state)
         for sid, s, p in _parts(state, lib):
             if sid != slot and s in PITCHED and sid in ear:
                 o = lib[int(p["track"])]
-                fits.append(fit((m, bar0, n, heard_, k), (o, int(p["bar0"]), int(p["n"]),
-                                                         _semis(state, s, p, lib, target), float(p.get("k") or 1))))
+                mine = _chroma(m, bar0, n, heard_, k)
+                theirs = _chroma(o, int(p["bar0"]), int(p["n"]), _semis(state, s, p, lib, target), float(p.get("k") or 1))
+                fits.append(_fit(mine[::-1] if back else mine, theirs[::-1] if p.get("back") else theirs))
     if callable(taste):  # (track, stem) -> sound (scoring(): the song's own events left out)
         snd = float(taste(m["track"], stem))
     else:
@@ -1316,7 +1340,7 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
     if tgt and tgt[0] == "new":  # the other one-shot and pad tracks are harmony to fit as well
         ctx = tgt[1] is not None
     others = [_chroma(lib[int(p["track"])], int(p["bar0"]), int(p["n"]), _semis(state, s, p, lib, target),
-                      float(p.get("k") or 1))
+                      float(p.get("k") or 1))[::-1 if p.get("back") else 1]  # (played backwards: last bar first)
               for sid, s, p in _parts(state, lib)
               if sid != slot and s in PITCHED and sid in ear] if stem in PITCHED else None
     if callable(taste):  # one value a song and stem: asked once, not once a candidate
@@ -1967,6 +1991,8 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         for q in range(P):  # (in a pitch area: moved as the render moves it, by the step in the middle of the beat)
             b, r = at((q + 0.5) / Q), _pr_at(pr, q * 4 + 2)
             tones.append(set() if b is None or b >= len(M) else {(int(i) + sh + r) % 12 for i in np.where(M[b])[0]})
+        if p.get("back"):  # (played backwards: the same beats, last first)
+            tones.reverse()
         lines.append((P, tones))
     for m, part, c, tq, p in shots:
         ln, at = _line(m, part)
@@ -2621,9 +2647,10 @@ def _stem_area_fits(m, p, a, b, sh, cand, tgt):
     [a, b) moved by each of cand semitones beyond sh. None each without a target (nothing pitched heard, stemfit old)."""
     if tgt[0] != "new" or tgt[1] is None:
         return [None] * len(cand)
-    _, at = _line(m, p)
+    ln, at = _line(m, p)
     A, W, nM = tgt[1], tgt[3], len(_tone_masks(m))
-    qs = [(at((q + 0.5) / Q), (q // Q) % len(A)) for q in range(a // 4, (b + 3) // 4)]
+    P = max(1, int(round(Q * ln)))  # (backwards: beat q of the loop sounds as beat P - 1 - q, against what plays then)
+    qs = [(at((q + 0.5) / Q), ((P - 1 - q if p.get("back") else q) // Q) % len(A)) for q in range(a // 4, (b + 3) // 4)]
     qs = [(i, j) for i, j in qs if i is not None and i < nM]
     if not qs:
         return [None] * len(cand)
@@ -3612,11 +3639,17 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 # the track's fades: rendered into the part with the effects, else a Utility's envelope (editable)
                 fades = clean_fades((p.get("fadein"), p.get("fadeout")), beats)
                 bake = any(fades) and (mode == "rendered" or not fader_ok())
+                # backwards: rendered so (Live has no reverse to switch), the fades after it as ever; the areas are
+                # rendered before the mirror, or, editable, their steps mirrored to where they sound
+                back = bool(p.get("back"))
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
-                             xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None)
+                             xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None, back=back)
+                if back and live:
+                    L_ = int(round(beats * 4))
+                    ar = sorted((L_ - b_, L_ - a_, sm) for a_, b_, sm in ar)
                 b0 = half_bar(p["bar0"])
                 variant = (" legacy" if legacy else "") + (f" {'even' if role == 'bass' else 'clean'}{cond}" if cond else "")
-                if role == "bass" or cut or (ar and not live) or bake:
+                if role == "bass" or cut or (ar and not live) or bake or back:
                     variant += f" {src.stem}"
                 f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
                                       + f" b{b0 + 1:g}-{b0 + src_bars(n, k):g} {semis:+g}st{variant}.wav")

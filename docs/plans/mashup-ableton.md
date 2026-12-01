@@ -448,6 +448,7 @@ Baked: rendered into the part's audio file. Clip / track: a setting on the Live 
 | Pitch offset and cents | carried over (baked) | |
 | Pitch areas | carried over (baked, or clip envelope) | by default rendered into the part, as the mixer plays them. As an option ("areas editable") left out of the audio and written as steps in the clip's Transposition envelope, pointing at the track's transposition target; Live's Complex Pro warp then does the shift. The envelope is not checked in Live yet |
 | Splices (pieces, rev, 2× and ½× long, repeats, rests, crossfade) | carried over (baked) | |
+| Stem track reverse (Shape) | carried over (baked) | Live has no reverse switch to set on a clip: the part's file is the mirrored render (the splice and pitch areas first). The fades stay the Utility envelope, at the start and end of what you hear; editable pitch areas are mirrored to the beats where they sound |
 | Even (bass) | carried over (baked) | the same bass render |
 | One-shot steps, cycle, every, gate, hold, reverse, trim, warp, fades, pitch | carried over (baked) | the pattern is rendered as one loop; step 3 makes the hits MIDI |
 | Snapshots | carried over | scenes (Session) or sections with locators (Arrangement) |
