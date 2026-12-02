@@ -705,8 +705,9 @@ $('addsrc').onclick=()=>{if(!SERVED){alert('needs the local server');return}
  modal(`<h2 style="margin:0">Add a source</h2><div class="sub">A YouTube (or other) URL, an audio file path, or a folder path. It is downloaded / catalogued, mined for vocals, pads and textures (and optionally percussion), then the library is rebuilt.</div>
  <input id="srcIn" placeholder="https://www.youtube.com/watch?v=…   or   /path/to/song.mp3   or   /path/to/folder" style="width:100%">
  <label class="sub"><input type="checkbox" id="srcDrums"> also mine percussion (slower)</label>
+ <label class="sub"><input type="checkbox" id="srcStems" checked> stems for Mashup</label>
  <div class="edrow"><button id="srcGo" class="pill">start</button><button data-close>close</button></div><div id="jobs"></div>`);
- $('srcGo').onclick=async()=>{const t=$('srcIn').value.trim();if(!t)return;await fetch('api/ingest',{method:'POST',body:JSON.stringify({target:t,drums:$('srcDrums').checked})});$('srcIn').value='';pollJobs()};
+ $('srcGo').onclick=async()=>{const t=$('srcIn').value.trim();if(!t)return;await fetch('api/ingest',{method:'POST',body:JSON.stringify({target:t,drums:$('srcDrums').checked,mashup:$('srcStems').checked})});$('srcIn').value='';pollJobs()};
  pollJobs();clearInterval(jobTimer);jobTimer=setInterval(pollJobs,2500)};
 $('expbtn').onclick=()=>{if(!SERVED){alert('needs the local server');return}
  const scope=st.tab==='F'?'favorites':'list',ids=st.tab==='F'?[...FAV.keys()]:filtered().slice(0,500).map(i=>S[i][F.path]);

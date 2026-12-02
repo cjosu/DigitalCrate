@@ -207,8 +207,8 @@ def analysis():
     return out
 
 
-def start_ingest(target, drums):
-    return start_job("ingest", [target] + (["--drums"] if drums else []), target)
+def start_ingest(target, drums, mashup=True):
+    return start_job("ingest", [target] + (["--drums"] if drums else []) + ([] if mashup else ["--no-mashup"]), target)
 
 
 def job_status(kind=None):
@@ -938,7 +938,7 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.path == "/api/activity/stop":
                 return self._json({"stopped": stop_job(req["id"])})
             elif self.path == "/api/ingest":
-                return self._json({"job": start_ingest(req["target"], bool(req.get("drums")))})
+                return self._json({"job": start_ingest(req["target"], bool(req.get("drums")), bool(req.get("mashup", True)))})
             elif self.path == "/api/export":
                 from .export import export, favorites_paths, kit_paths
                 scope = req.get("scope")

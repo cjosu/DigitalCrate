@@ -486,7 +486,8 @@ function galPaint(){
 setInterval(()=>{if(st.tab==='G'&&players.size)galDraw()},500);
 
 // ---------- YouTube scout
-let ytT=null,ytRes=[],ytD={},ytInbox=null,ytSig='',ytCur='',ytQ='',ytSty='',ytOpen=new Set(),ytMode=(()=>{try{return localStorage.getItem('ytMode')||'voice'}catch(e){return 'voice'}})();
+let ytT=null,ytRes=[],ytD={},ytInbox=null,ytSig='',ytCur='',ytQ='',ytSty='',ytOpen=new Set(),ytMode=(()=>{try{return localStorage.getItem('ytMode')||'voice'}catch(e){return 'voice'}})(),
+ ytStems=(()=>{try{return localStorage.getItem('ytStems')!=='0'}catch(e){return true}})();
 const YTM={voice:{label:'🎤 voice',ph:'e.g. acapella cover · singing in my car · choir rehearsal',bars:['voice','band/talk']},
  pads:{label:'🌫 pads & textures',ph:'e.g. ps1 ambient soundtrack · organ drone · 70s synth soundtrack',bars:['ambient','drums/talk/voice']},
  guided:{label:'🧭 your styles',ph:'e.g. rare neo soul · modal jazz 1960s',bars:['your styles','talk/noise']}};
@@ -500,11 +501,13 @@ async function renderScout(){$('count').textContent='YouTube scout';const L=$('l
  L.innerHTML=`<div class="ytwrap"><div class="ythead">
  <div class="chips" style="align-items:center"><span class="sub">search for</span>${Object.entries(YTM).map(([k,m])=>`<button data-ytmode="${k}" class="${k===ytMode?'on':''}">${m.label}</button>`).join('')} ${hq('scout')}<span style="flex:1"></span>
   <label class="sub" title="once a day while the app is open, it runs a few searches by itself: more like your latest add, your best search again, and one you haven't tried"><input type="checkbox" id="ytauto" ${d.auto&&d.auto.enabled?'checked':''}> daily finds</label>
+  <label class="sub" title="add source also prepares the song's stems for Mashup (songs without a steady 4/4, like most acapellas, are mined but left out of Mashup)"><input type="checkbox" id="ytstems" ${ytStems?'checked':''}> stems for Mashup</label>
   <span class="sub" title="✕ and add source teach the ranking: closer to what you added, further from what you dismissed">${lr.added||lr.dismissed?`learned from ${lr.added||0} add${lr.added===1?'':'s'} · ${lr.dismissed||0} ✕`:'✕ and add source teach the ranking'}</span></div>
  <div class="edrow"><input id="ytq" placeholder="${M.ph}" style="flex:1;min-width:200px" value="${esc(ytQ.startsWith('more like: ')?'':ytQ)}">${ytMode==='guided'?ytStyleSel(d):''}<select id="ytn" title="how many new videos to listen to"><option>10</option><option selected>15</option><option>25</option></select><button id="ytgo" class="pill">scout</button></div>
  ${ytMode==='guided'?ytGuided(d):`<div class="chips">${pre.map(p=>`<button data-ytp="${esc(p)}">${esc(p)}</button>`).join('')}</div>`}<div id="ytjobs"></div>
  <div class="edrow sub"><label><input type="checkbox" id="ytsk"> show dismissed & filtered</label><span id="ytcount"></span></div></div><div id="ytlist"></div></div>`;
  $('ytgo').onclick=()=>ytStart($('ytq').value.trim());$('ytq').onkeydown=e=>{if(e.key==='Enter')$('ytgo').click()};$('ytsk').onchange=ytDraw;if($('ytsty'))$('ytsty').onchange=e=>{ytSty=e.target.value};
+ $('ytstems').onchange=e=>{ytStems=e.target.checked;try{localStorage.setItem('ytStems',ytStems?'1':'0')}catch(err){}};
  $('ytauto').onchange=e=>api('api/ytscout/auto',{enabled:e.target.checked}).then(()=>toast(e.target.checked?'daily finds on':'daily finds off')).catch(err=>toast('error: '+err.message));
  ytDraw();ytPoll();if(ytMode==='guided')ytRelated()}
 async function ytRelated(){const el=$('ytrel');if(!el)return;let r=ytRelated.cache;if(!r){try{r=await api('api/related-artists')}catch(e){r={artists:[]}}ytRelated.cache=r}
@@ -561,7 +564,7 @@ document.addEventListener('click',async e=>{const ym=e.target.closest('[data-ytm
  const sn=e.target.closest('[data-ytsnip]');if(sn){if(!sn.dataset.ytsnip)return;if(players.has('yt')&&sn.classList.contains('playing')){stopAll();return}stopAll();
   const a=new Audio(url(sn.dataset.ytsnip));a.play().catch(()=>{if(players.get('yt')===a){players.delete('yt');sn.classList.remove('playing');toast('that preview is missing')}});players.set('yt',a);ytCur=sn.dataset.ytsnip;a.onended=()=>{players.delete('yt');ytCur='';document.querySelectorAll('[data-ytsnip].playing').forEach(b=>b.classList.remove('playing'));drawNP()};document.querySelectorAll('[data-ytsnip]').forEach(b=>b.classList.remove('playing'));sn.classList.add('playing');
   if(sn.dataset.ytid)ytSeen([sn.dataset.ytid]);setNP(sn.dataset.ytsnip,null,'scout preview · '+sn.dataset.ytt,null);return}
- const ad=e.target.closest('[data-ytadd]');if(ad){const du=+ad.dataset.ytdur||0;if(du>1800&&!confirm(`This video is ${ytTime(du)} long: adding it downloads and mines all of it. Add it anyway?`))return;ad.disabled=true;ad.textContent='adding…';try{await api('api/ingest',{target:ad.dataset.ytadd,drums:false});await api('api/ytscout/mark',{id:ad.dataset.ytid,status:'ingested'});
+ const ad=e.target.closest('[data-ytadd]');if(ad){const du=+ad.dataset.ytdur||0;if(du>1800&&!confirm(`This video is ${ytTime(du)} long: adding it downloads and mines all of it. Add it anyway?`))return;ad.disabled=true;ad.textContent='adding…';try{await api('api/ingest',{target:ad.dataset.ytadd,drums:false,mashup:ytStems});await api('api/ytscout/mark',{id:ad.dataset.ytid,status:'ingested'});
   ytRes.forEach(r=>{if(r.id===ad.dataset.ytid){r.status='ingested';r.seen=1}});ytDraw();toast('added: downloading & mining in the background (progress under ＋ add source). 🔭 more finds others like it.')}catch(err){toast('error: '+err.message)}return}
  const skp=e.target.closest('[data-ytskip]');if(skp){await api('api/ytscout/mark',{id:skp.dataset.ytskip,status:'skipped'}).catch(()=>{});ytRes.forEach(r=>{if(r.id===skp.dataset.ytskip){r.status='skipped';r.seen=1}});ytDraw()}});
 

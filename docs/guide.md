@@ -478,7 +478,8 @@ Finds new music to sample on YouTube. Nothing enters the library until you press
 - **🔭 more** on a good find listens through its channel and searches built from its title and artist, with titles
   that promise what you're after ("acapella", "drone") first.
 - **add source** downloads and mines it, and also prepares its stems for Mashup when it has a steady 4/4 (an
-  acapella or a drone is mined but left out of Mashup). From the command line, `ingest --no-mashup` skips that.
+  acapella or a drone is mined but left out of Mashup). Turn off **stems for Mashup** at the top of the tab to skip
+  that (`ingest --no-mashup` from the command line).
 - **✕** and **add source** teach the ranking: closer to what you added, further from what you dismissed.
 - **dig deeper** repeats a search further down YouTube's results.
 - **Daily finds:** once a day while the app is open, it runs up to three searches by itself (more like your latest
