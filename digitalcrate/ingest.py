@@ -97,8 +97,9 @@ def audio_files(target):
     return [p]
 
 
-def ingest(targets, drums=False, vocals="roformer", separate="always", rebuild=True, reprocess=False):
-    """Mine one or more sources together (URLs, files, folders), rebuilding the library once at the end."""
+def ingest(targets, drums=False, vocals="roformer", separate="always", rebuild=True, reprocess=False, mashup=True):
+    """Mine one or more sources together (URLs, files, folders), rebuilding the library once at the end. mashup: also
+    keep each song's stems for Mashup, from the separation mining makes anyway (songs without a steady 4/4 are left out)."""
     if isinstance(targets, (str, Path)):
         targets = [targets]
     ids = []
@@ -123,7 +124,7 @@ def ingest(targets, drums=False, vocals="roformer", separate="always", rebuild=T
     where = f"id IN ({','.join(str(i) for i in ids)})"
     from .process import run as prun
     log(f"mining vocals / pads / textures from {len(ids)} track(s)…")
-    prun(where, (), separate, None, True, verbose=True, vocals=vocals)
+    prun(where, (), separate, None, True, verbose=True, vocals=vocals, mashup=mashup)
     if drums:
         from .percussion import run as drun
         log("mining percussion…")

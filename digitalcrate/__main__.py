@@ -170,6 +170,7 @@ def main():
     ig.add_argument("--vocals", choices=["demucs", "roformer", "bleedless"], default="roformer")
     ig.add_argument("--separate", choices=["auto", "always", "never"], default="always")
     ig.add_argument("--no-build", action="store_true")
+    ig.add_argument("--no-mashup", action="store_true", help="don't keep the songs' stems for Mashup")
     ex = sub.add_parser("export", help="copy samples into Ableton's User Library, organised")
     ex.add_argument("--name"); ex.add_argument("--favorites", action="store_true")
     ex.add_argument("--kit"); ex.add_argument("--ids", nargs="*", default=[])
@@ -268,7 +269,7 @@ def main():
         drun(" OR ".join(cl) if cl else "1=1", pr, a.top, a.limit, a.redo)
     elif a.cmd == "ingest":
         from .ingest import ingest
-        ingest(a.target, drums=a.drums, vocals=a.vocals, separate=a.separate, rebuild=not a.no_build)
+        ingest(a.target, drums=a.drums, vocals=a.vocals, separate=a.separate, rebuild=not a.no_build, mashup=not a.no_mashup)
     elif a.cmd == "export":
         from .export import export, favorites_paths, kit_paths
         from .db import connect

@@ -3538,6 +3538,27 @@ def test_stems_for_named_folders(monkeypatch, tmp_path):
     assert stems.choose_folders(con, [" "]) == []
 
 
+def test_ingest_keeps_mashup_stems(monkeypatch, tmp_path):
+    """A source added by ingest (the scout's add source, the add source box) is mined with its stems kept for Mashup,
+    unless mashup=False (ingest --no-mashup)."""
+    from digitalcrate import ingest as I, process as P
+
+    class Con:
+        def execute(self, q, a=()):
+            class R:
+                def __iter__(s): return iter([{"id": 1, "policy": None}])
+                def fetchone(s): return [0]
+            return R()
+    (tmp_path / "a.flac").write_bytes(b"")
+    monkeypatch.setattr(I, "catalogue", lambda files, meta=None: [1])
+    monkeypatch.setattr(I, "connect", lambda: Con())
+    got = []
+    monkeypatch.setattr(P, "run", lambda *a, **k: got.append(k.get("mashup")))
+    I.ingest(str(tmp_path), rebuild=False)
+    I.ingest(str(tmp_path), rebuild=False, mashup=False)
+    assert got == [True, False]
+
+
 def test_ingest_takes_several_folders(monkeypatch, tmp_path):
     """ingest FOLDER FOLDER...: the audio files of every target are catalogued together (one mining run, one rebuild),
     a single target still works, and a missing one is an error."""
