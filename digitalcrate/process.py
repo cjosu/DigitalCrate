@@ -274,8 +274,10 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
                 return False
             return all(float(c["emb"] @ e) < 0.93 for cat, e in E.values() if cat == c["category"])
         cands = [c for c in cands if fresh(c)]
-    else:
-        con.execute("DELETE FROM samples WHERE track_id=? AND parent_id IS NULL AND category != 'Percussion'", (row["id"],))
+    # the rows are written together once every sample is rendered: a write lock held while the files are written
+    # blocks the app (its deal log waits 3 s: stems.py)
+    ops = [] if pads_only else [("DELETE FROM samples WHERE track_id=? AND parent_id IS NULL AND category != 'Percussion'",
+                                 (row["id"],))]
     feat_by = {"mix": mix, **(feats or {})}
     from .recat import overrides
     user_overrides = overrides()
@@ -308,7 +310,7 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
         a = np.abs(clip).max(0)
         env = [float(x.max()) for x in np.array_split(a, 64)] if len(a) >= 64 else [0.0] * 64
         env = (np.array(env) / (max(env) + 1e-9) * 99).astype(int).tolist()
-        con.execute(
+        ops.append((
             """INSERT OR REPLACE INTO samples(id, track_id, source, rendered_from, category, subtype, kind,
                start, dur, bpm, bars, key, scale, camelot, key_strength, key_from, note, chroma, centroid,
                flatness, pratio, dominance, drum_leak, loudness, quality, clap, type_probs, mood_sims,
@@ -320,18 +322,21 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
              c["emb"].astype(np.float16).tobytes(),
              json.dumps(dict(zip(TYPE_KEYS, np.round(c["probs"], 3).tolist()))),
              json.dumps(dict(zip(MOOD_PROMPTS, np.round(c["moods"], 4).tolist()))),
-             c.get("instrument"), str(path.relative_to(C.LIB_ROOT)), json.dumps(env)))
+             c.get("instrument"), str(path.relative_to(C.LIB_ROOT)), json.dumps(env))))
         if c["group"] == "pad":  # found by the pad finder: "new from the pad finder" in the app
-            _via(con)
-            con.execute("UPDATE samples SET via='pads' WHERE id=?", (sid,))
+            ops.append(("UPDATE samples SET via='pads' WHERE id=?", (sid,)))
         if c.get("grain") is not None:
             from .grain import penalty as _gp
-            con.execute("UPDATE samples SET grain=?, quality_raw=? WHERE id=?",
-                        (c["grain"], round(c["quality"] / _gp(c["grain"]), 3), sid))
+            ops.append(("UPDATE samples SET grain=?, quality_raw=? WHERE id=?",
+                        (c["grain"], round(c["quality"] / _gp(c["grain"]), 3), sid)))
         if c.get("chords"):
-            con.execute("UPDATE samples SET chords=?, pad_still=?, pad_steady=? WHERE id=?",
-                        (c["chords"], c["pad_still"], c["pad_steady"], sid))
+            ops.append(("UPDATE samples SET chords=?, pad_still=?, pad_steady=? WHERE id=?",
+                        (c["chords"], c["pad_still"], c["pad_steady"], sid)))
         n += 1
+    if any(c["group"] == "pad" for c in cands):
+        _via(con)  # (commits: before the rows, so they go in as one short transaction with the song's status)
+    for q, a in ops:
+        con.execute(q, a)
 
     if pads_only:
         con.execute("UPDATE tracks SET pads_done=1 WHERE id=?", (row["id"],))
