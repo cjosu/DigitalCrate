@@ -304,8 +304,8 @@ def _library(con):
                       flatness=r["flatness"], pratio=r["pratio"], scale=r["scale"]) for r in rows]
         fz = Featurizer(E)
         paths = [r["path"] for r in rows]
-        _LIB.clear()
         extra = _extra_features(con, rows)
+        _LIB.clear()  # (only now: a request in another thread may be reading the last one)
         _LIB.update(key=key, paths=paths, E=E, fz=fz, X=np.hstack([fz.batch(E, metas), extra]), extra=extra,
                     tid=np.array([r["track_id"] for r in rows]), meta=dict(zip(paths, metas)),
                     pos={p: i for i, p in enumerate(paths)},
@@ -504,7 +504,7 @@ def scores_payload(recent_hours=None):
                     score={p: round(float(z[i]), 4) for i, p in enumerate(f.paths) if ok[i]},
                     discover={p: round(float(d[i]), 4) for i, p in enumerate(f.paths) if ok[i]},
                     disliked=_disliked(_db()))
-    out = _old_payload(recent_hours)
+    out = _old_payload(recent_hours, wait=False)
     if out and recent_hours is None:
         try:
             from .reco import live
@@ -514,29 +514,61 @@ def scores_payload(recent_hours=None):
     return out
 
 
-def _old_payload(recent_hours=None):
+def _refit_later(recent_hours):
+    """_old_payload's refit in the background, one at a time per kind: requests meanwhile get the last fit."""
+    with _REFIT_LOCK:
+        if recent_hours in _REFITTING:
+            return
+        _REFITTING.add(recent_hours)
+
+    def go():
+        try:
+            _old_payload(recent_hours)
+        except Exception as e:
+            print("taste: refit failed:", e)
+        finally:
+            _REFITTING.discard(recent_hours)
+    import threading
+    threading.Thread(target=go, daemon=True, name="taste-refit").start()
+
+
+_REFITTING, _REFIT_LOCK = set(), __import__("threading").Lock()
+
+
+def _old_payload(recent_hours=None, wait=True):
     """This module's scores. The model is refit only when your ratings, listening or the samples change (a
-    listen counts, so it stays current); otherwise the last fit is reused and only 'discover' is re-drawn."""
+    listen counts, so it stays current); otherwise the last fit is reused and only 'discover' is re-drawn.
+    wait=False (the page's requests): with a fit already made, that one is served and the refit runs in the background
+    for the next request. Every listen and every newly mined sample changes the key, and a refit takes seconds."""
     con = _db()
+    res = _FIT.get(recent_hours)
+    if res and not wait and res["_key"][0] != tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone()):
+        _refit_later(recent_hours)  # new samples: even loading them takes seconds
+        return _scores(res, res.get("_disliked") or [])
     L = _library(con)
     if L is None:
         return {}
     labels = item_labels(con, recent_hours, L["durs"])
     key = (L["key"], recent_hours, hash(frozenset((p, round(w, 3), y) for p, (y, w) in labels.items())))
-    res = _FIT.get(recent_hours)
-    if not res or res["_key"] != key:
+    if res and res["_key"] != key and not wait:
+        _refit_later(recent_hours)
+    elif not res or res["_key"] != key:
         res = fit(recent_hours, labels=labels)
         if res is None:
             return {}
         res["_key"] = key
         _FIT[recent_hours] = res
-    if "beta" in res:
+    if "beta" in res and res["_key"][0] == L["key"]:  # (X has a row per sample of the fit's library)
         res["discover"] = L["X"] @ np.random.default_rng().multivariate_normal(res["beta"], res["cov"])
-    disliked = {p for p, (y, w) in labels.items() if y == 0 and w >= 1.5}
+    res["_disliked"] = sorted(p for p, (y, w) in labels.items() if y == 0 and w >= 1.5)
+    return _scores(res, res["_disliked"])
+
+
+def _scores(res, disliked):
     return dict(n_labels=res["n_labels"], n_pos=res["n_pos"],
                 score={p: round(float(s), 4) for p, s in zip(res["paths"], res["score"])},
                 discover={p: round(float(s), 4) for p, s in zip(res["paths"], res["discover"])},
-                disliked=sorted(disliked))
+                disliked=disliked)
 
 
 def cached_scores():

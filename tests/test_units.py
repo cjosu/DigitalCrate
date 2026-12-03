@@ -3608,3 +3608,144 @@ def test_ingest_takes_several_folders(monkeypatch, tmp_path):
     assert seen == [["c.wav"]]
     with pytest.raises(FileNotFoundError):
         I.ingest([str(tmp_path / "missing")])
+
+
+def test_saved_mashups_list_names_and_open_one_with_its_state(monkeypatch, tmp_path):
+    """The Mashup menu gets names and dates only; a mix's state (readied by as_saved, which measures its parts) comes
+    when it's opened, by name. full: every one with its state, as the route answered before."""
+    import sqlite3
+    from digitalcrate import stems
+    def _con():
+        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
+        return c
+    monkeypatch.setattr(stems, "connect", _con)
+    readied = []
+    monkeypatch.setattr(stems, "as_saved", lambda st: readied.append(st["bpm"]) or dict(st, ready=True))
+    stems.save_mix("older", dict(bpm=90, slots={}))
+    stems._db().execute("UPDATE stem_mixes SET updated_at='2020-01-01 00:00:00'").connection.commit()
+    stems.save_mix("newer", dict(bpm=120, slots={}))
+    menu = stems.mixes()
+    assert [m["name"] for m in menu] == ["newer", "older"] and all(set(m) == {"name", "updated_at"} for m in menu)
+    assert readied == []
+    one = stems.mixes("older")
+    assert len(one) == 1 and one[0]["state"] == dict(bpm=90, slots={}, ready=True) and readied == [90]
+    assert stems.mixes("gone") == []
+    assert [m["state"]["bpm"] for m in stems.mixes(full=True)] == [120, 90]
+
+
+def test_jobs_run_below_the_app(monkeypatch, tmp_path):
+    """Jobs the app starts ask for a lower CPU and disk priority (the job sets them itself, as it starts): library
+    passes lowest, a mining run just below the app, the rest in between."""
+    import os
+    import subprocess
+    import sys
+    from digitalcrate import config as C, serve
+    assert serve.priority("stems") == "15,throttle" and serve.priority("process") == "5,utility"
+    assert serve.priority("ingest") == serve.priority("ytscout") == "10,utility"
+    got = {}
+
+    class P:
+        pid = 1
+
+        def __init__(self, cmd, env=None, **k):
+            got.update(cmd=cmd, env=env)
+    with monkeypatch.context() as m:
+        m.setattr(C, "DATA_DIR", tmp_path)
+        m.setattr(subprocess, "Popen", P)
+        serve.start_job("ingest", ["/music/x"], "x")
+    assert got["cmd"][-2:] == ["ingest", "/music/x"] and got["env"]["DC_PRIORITY"] == "10,utility"
+    code = ("from digitalcrate.__main__ import _priority; import ctypes, os; _priority('{}'); "
+            "print(os.getpriority(os.PRIO_PROCESS, 0), ctypes.CDLL(None).getiopolicy_np(0, 0))")
+    run = lambda spec: subprocess.run([sys.executable, "-c", code.format(spec)], capture_output=True, text=True,
+                                      cwd=str(C.PROJECT_DIR), env=dict(os.environ, DC_PRIORITY="")).stdout.split()
+    assert run("10,utility") == ["10", "4"]                   # IOPOL_UTILITY
+    assert run("15,throttle") == ["15", "3"]                  # IOPOL_THROTTLE
+    assert run("")[0] == "0"                                  # (started by hand: as it was)
+
+
+def test_taste_serves_the_last_fit_while_it_refits(monkeypatch):
+    """The page's taste requests don't wait for a refit (seconds; every listen and every new sample asks for one):
+    they get the last fit, and the refit runs in the background for the next request."""
+    import sqlite3
+    import threading
+    import time
+    from digitalcrate import taste as T
+    con = sqlite3.connect(":memory:", check_same_thread=False)
+    con.execute("CREATE TABLE samples (path TEXT)")
+    con.executemany("INSERT INTO samples VALUES (?)", [("a",), ("b",)])
+    lib = dict(key=(2, 2), durs={}, X=None)
+    labels = {"a": (1, 1.0)}
+    gate, fits = threading.Event(), []
+
+    def fit(recent_hours, labels=None):
+        fits.append(dict(labels))
+        if len(fits) > 1:
+            gate.wait(10)
+        return dict(paths=["a", "b"], score=[len(fits), 0.0], discover=[0.0, 0.0], n_labels=len(labels), n_pos=1)
+    monkeypatch.setattr(T, "_FIT", {})
+    monkeypatch.setattr(T, "_db", lambda: con)
+    monkeypatch.setattr(T, "_library", lambda c: dict(lib, key=tuple(c.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone())))
+    monkeypatch.setattr(T, "item_labels", lambda c, r, durs=None: dict(labels))
+    monkeypatch.setattr(T, "fit", fit)
+    assert T._old_payload(3, wait=False)["score"] == {"a": 1, "b": 0}   # nothing fitted yet: it waits for the first
+    labels["b"] = (0, 1.0)                                               # a listen
+    t = time.time()
+    assert T._old_payload(3, wait=False)["score"]["a"] == 1             # the last fit, at once
+    assert time.time() - t < 1 and 3 in T._REFITTING
+    for _ in range(100):
+        if len(fits) == 2:
+            break
+        time.sleep(0.05)
+    con.execute("INSERT INTO samples VALUES ('c')")                      # and a new sample meanwhile: still the last
+    assert T._old_payload(3, wait=False)["score"]["a"] == 1 and len(fits) == 2   # (one refit at a time)
+    gate.set()
+
+    def settled():
+        for _ in range(100):
+            if 3 not in T._REFITTING:
+                return
+            time.sleep(0.05)
+    settled()
+    assert T._old_payload(3, wait=False)["score"]["a"] >= 2              # the refit's
+    settled()
+    assert T._old_payload(3)["score"]["a"] == len(fits) and fits[-1] == labels   # wait=True (why, Taste page): current
+
+
+def test_shared_taste_model_waits_longer_for_new_samples_than_for_ratings(monkeypatch):
+    """While a mining run adds samples, the shared model isn't refitted every MIN_GAP seconds (each refit takes the
+    server ~10 s): only the library growing waits SAMPLES_GAP; a rating still counts after MIN_GAP."""
+    import threading
+    from digitalcrate.reco import live
+    started = []
+    monkeypatch.setattr(live, "CHECK_EVERY", 0)
+    monkeypatch.setattr(live, "_go", lambda: (started.append(1), live._S.update(busy=False)))
+    monkeypatch.setattr(threading.Thread, "start", lambda self: self.run())
+    key = [((5, 5),) * 5 + ((100, 100),)]
+    monkeypatch.setattr(live, "evidence_key", lambda c: key[0])
+    live._S.update(fit=object(), key=key[0], busy=False, last=__import__("time").time() - 60, checked=0)
+    key[0] = key[0][:5] + ((101, 101),)                                  # a new sample, a minute after the last fit
+    live.fitted(con=object())
+    assert started == []
+    key[0] = ((6, 6),) + key[0][1:]                                      # a rating
+    live._S["checked"] = 0
+    live.fitted(con=object())
+    assert started == [1]
+
+
+def test_new_samples_answer_is_kept_until_the_library_changes(monkeypatch):
+    """Every reload of a page asks for the samples newer than it (scoring their partners takes seconds): the same
+    question about the same library is answered from memory."""
+    import sqlite3
+    from digitalcrate import live as L
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE samples (path TEXT)")
+    con.execute("INSERT INTO samples VALUES ('a')")
+    made = []
+    monkeypatch.setattr(L, "connect", lambda: con)
+    monkeypatch.setattr(L, "_new_rows", lambda c, since, known=(): made.append(since) or dict(samples=[since]))
+    monkeypatch.setattr(L, "_ROWS", {})
+    assert L.new_rows(100) == L.new_rows(100) == dict(samples=[100]) and made == [100]
+    L.new_rows(101)
+    con.execute("INSERT INTO samples VALUES ('b')")
+    L.new_rows(100)
+    assert made == [100, 101, 100]

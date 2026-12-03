@@ -206,7 +206,7 @@ def test_scores_come_from_the_shared_model_and_fall_back(monkeypatch, tmp_path):
     con.execute("INSERT INTO events VALUES (1, 'Vocals/s19.wav', NULL, 'dislike', 1, NULL)")
     con.commit()
     monkeypatch.setattr(taste, "_db", lambda: con)
-    monkeypatch.setattr(taste, "_old_payload", lambda recent_hours=None: dict(
+    monkeypatch.setattr(taste, "_old_payload", lambda recent_hours=None, wait=True: dict(
         n_labels=1, n_pos=1, score={p: 0.0 for p in paths}, discover={p: 0.0 for p in paths}, disliked=[]))
     p = taste.scores_payload(None)
     assert p["policy"] == taste.FALLBACK                                    # nothing fitted yet: the old scores

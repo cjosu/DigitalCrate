@@ -414,6 +414,37 @@ def test_taste_and_activity_pages_render(site, browser):
     assert not errors, errors
 
 
+def test_taste_is_asked_once_and_again_only_for_new_samples_it_hasnt_scored(site, browser):
+    pg = browser.new_page()
+    asked = []
+    pg.on("request", lambda r: asked.append(r.url) if "api/taste?" in r.url else None)
+    pg.goto(site["base"])
+    pg.wait_for_function("TASTE.loaded", timeout=120000)
+    pg.wait_for_timeout(9000)                       # (the page's own look for new samples, 8 s in)
+    assert sorted("recent" in u for u in asked) == [False, True], asked
+    k, row, fid, fpath, born = [0], *pg.evaluate("[S[0],F.id,F.path,Math.floor(Date.now()/60000)+1]")
+
+    def new_sample(route):                          # a sample mined since the page was built
+        k[0] += 1
+        row[fid], row[fpath] = f"uinew{k[0]}", f"Vocals/ui new {k[0]}.wav"
+        route.fulfill(content_type="application/json", body=json.dumps(dict(samples=[row], partners=[[]], tracks={},
+                                                                            born=[born])))
+    pg.route("**/api/live/new*", new_sample)
+    assert pg.evaluate("liveCheck(true)") == 1      # not scored, but the ranking was asked for just now
+    pg.evaluate("TASTE_AT=0;TASTE.score['Vocals/ui new 2.wav']=0.5")   # the ranking has scored this one already
+    assert pg.evaluate("liveCheck(true)") == 1
+    pg.wait_for_timeout(1000)
+    assert len(asked) == 2
+    assert pg.evaluate("liveCheck(true)") == 1      # not scored: the ranking again, for it
+    for _ in range(50):
+        if len(asked) >= 4:
+            break
+        pg.wait_for_timeout(200)
+    pg.wait_for_timeout(500)
+    assert len(asked) == 4, asked
+    pg.close()
+
+
 def test_api_answers(site):
     get = lambda p: json.load(urllib.request.urlopen(site["base"] + p, timeout=120))
     assert "sets" in get("api/sets")
@@ -1240,8 +1271,13 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.click("#mxclear")
     assert page.evaluate("Object.keys(CRATE.MX.slots).length") == 0
+    # the menu has the names only; opening one asks for its state then
+    assert page.evaluate("CRATE.MX.saved.some(m=>m.name==='ui mix')&&CRATE.MX.saved.every(m=>!('state' in m))")
+    asked = []
+    page.on("request", lambda r: asked.append(r.post_data) if r.url.endswith("api/stems/saved") else None)
     page.select_option("#mxload", "ui mix")
     page.wait_for_function(f"CRATE.MX.slots['{stem}']&&CRATE.MX.slots['{stem}'].track===902&&CRATE.MX.slots['{stem}'].buf", timeout=120000)
+    assert any(json.loads(d or "{}").get("name") == "ui mix" for d in asked)
     page.evaluate(f"CRATE.TR.setLoop('{stem}',CRATE.MX.slots['{stem}'].bar0,2)")
     page.wait_for_function(f"CRATE.MX.slots['{stem}'].buf&&Math.abs(CRATE.MX.slots['{stem}'].buf.duration-4.8)<0.01", timeout=120000)
     # ↺ revert: changes made to an open saved combination are dropped, and it's back as saved
@@ -1980,7 +2016,8 @@ def test_saving_under_a_new_name_asks_about_another_ones_snapshots(site, page):
     page.click("#mxdropsn")
     page.wait_for_function("CRATE.MX.name==='second one'&&CRATE.MX.snaps.length===0", timeout=10000)
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)   # saved
-    saved = json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + "api/stems/saved", data=b"{}", method="POST")))["mixes"]
+    saved = json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + "api/stems/saved", data=b'{"full": true}',
+                                                                   method="POST")))["mixes"]
     by = {m["name"]: m["state"] for m in saved}
     assert len(by["first one"]["snaps"]) == 1 and len(by["second one"].get("snaps") or []) == 0
     page.evaluate("CRATE.mxPlay(false)")

@@ -620,4 +620,8 @@ Setup saves folders to `~/.config/digitalcrate/digitalcrate.toml`; a `digitalcra
 `digitalcrate.example.toml`) or `DIGITALCRATE_MUSIC` / `DIGITALCRATE_LIBRARY` / `DIGITALCRATE_ABLETON_SAMPLES` override
 it. A `[genres]` table fixes wrong genre tags. Thresholds: `digitalcrate/config.py`. Models:
 [`models/README.md`](../models/README.md). `tools/gifs.py` regenerates the GIFs (`DIGITALCRATE_HIDE="Artist"` leaves an
-artist out).
+artist out). `tools/perf.py` times page load, every tab and opening a saved mashup; run it against a mirror of your
+library (`perf.py mirror`, then `perf.py serve`), which reads your audio but can't write to the library.
+
+Jobs the app starts run below it: library passes at the lowest CPU and disk priority, ingest and scouting a step
+higher, mining runs just under the app, so playing and browsing stay quick while they work.

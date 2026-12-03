@@ -44,6 +44,15 @@ LABELS = dict(pads="pads", grain="separation grain", stems="stems for Mashup", s
               ytscout="scout", ingest="adding a source", reco="measuring recommenders")
 
 
+def priority(kind):
+    """A job's CPU (nice) and disk priority: below the app's, so the page stays quick while it runs. Library passes
+    lowest (their disk reads wait whenever the app reads), a mining run just below the app (it should use the
+    machine), the rest (ingest, scout...) in between."""
+    if kind in BACKGROUND:
+        return "15,throttle"
+    return "5,utility" if kind == "process" else "10,utility"
+
+
 def start_job(kind, args, target):
     import subprocess, sys, time
     for jid, j in _saved_jobs().items():  # the same job already running (a double click): that one, not a second copy
@@ -54,17 +63,12 @@ def start_job(kind, args, target):
     logf = C.DATA_DIR / f"{kind}_{jid}.log"
     import os
     cmd = [sys.executable, "-u", "-m", "digitalcrate", kind] + args
-    env = dict(os.environ)
-    nice = 0
+    env = dict(os.environ, DC_PRIORITY=priority(kind))  # (the job lowers its own: __main__._priority)
     if kind in BACKGROUND:  # library-wide passes: a few cores and low priority, so the app stays quick meanwhile
         env.update({k: "3" for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
                                      "OPENBLAS_NUM_THREADS", "DC_THREADS")})
-        nice = 15
-    elif kind == "process":  # a mining run: most of the machine, but the app comes first
-        nice = 5
     proc = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), stdout=open(logf, "w"),
-                            stderr=subprocess.STDOUT, start_new_session=True, env=env,  # survives a server restart
-                            preexec_fn=(lambda: os.nice(nice)) if nice else None)
+                            stderr=subprocess.STDOUT, start_new_session=True, env=env)  # survives a server restart
     JOBS[jid] = dict(kind=kind, target=target, proc=proc, log=logf)
     saved = _saved_jobs()
     saved[jid] = dict(kind=kind, target=target, pid=proc.pid, log=str(logf), started=time.time(), args=list(args))
@@ -757,8 +761,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "save":
                     SM.save(req["name"], req["mix"], state, req.get("outs"))
                     return self._json(dict(ok=True, rated=SM.rated()))
-                if what == "saved":
-                    return self._json(dict(mixes=SM.mixes()))
+                if what == "saved":  # the menu's names; with name: that one, ready to open (full: all, as before)
+                    return self._json(dict(mixes=SM.mixes(req.get("name"), bool(req.get("full")))))
                 if what == "delete":
                     SM.delete_mix(req["name"])
                     return self._json(dict(ok=True))

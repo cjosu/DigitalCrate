@@ -25,11 +25,29 @@ def _mood_stats(con, keys):
     return _MOOD["mu"], _MOOD["sd"]
 
 
+_ROWS = {}  # (since, known, the library's size and last row) -> the answer: every reload of a page asks the same
+
+
 def new_rows(since_min, known=()):
-    """Samples created at or after `since_min` (minutes since the epoch, UTC) that the page doesn't have yet."""
+    """Samples created at or after `since_min` (minutes since the epoch, UTC) that the page doesn't have yet. The
+    same question about the same library is answered from memory for a few minutes (the partners take seconds)."""
+    import time
+    con = connect()
+    size = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone())
+    key = (int(since_min), tuple(sorted(known)), size)
+    got = _ROWS.get(key)
+    if got and time.time() - got[0] < 300:
+        return got[1]
+    out = _new_rows(con, since_min, known)
+    _ROWS[key] = (time.time(), out)
+    while len(_ROWS) > 8:
+        _ROWS.pop(next(iter(_ROWS)))
+    return out
+
+
+def _new_rows(con, since_min, known=()):
     from .browser import _pack_env, _ops_label
     from .process import MOOD_PROMPTS
-    con = connect()
     t0 = datetime.fromtimestamp(max(0, int(since_min) - 1) * 60, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     known = set(known)
     rows = [r for r in con.execute("""SELECT s.*, t.artist, t.title, t.album, t.genre, t.processed_at, t.path AS tpath

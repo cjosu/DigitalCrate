@@ -3935,9 +3935,17 @@ def as_saved(state):
     return state
 
 
-def mixes():
+def mixes(name=None, full=False):
+    """The saved combinations, newest first: names and dates (the menu), or with each one's state ready to open (full,
+    or the one called name). Readying a state measures its parts (as_saved): too slow to do for all of them to list."""
+    con = _mixes(_db())
+    if name is None and not full:
+        return [dict(name=r["name"], updated_at=r["updated_at"])
+                for r in con.execute("SELECT name, updated_at FROM stem_mixes ORDER BY updated_at DESC")]
+    q, args = ("SELECT * FROM stem_mixes WHERE name=?", (name,)) if name is not None else \
+        ("SELECT * FROM stem_mixes ORDER BY updated_at DESC", ())
     return [dict(name=r["name"], state=as_saved(json.loads(r["state"])), updated_at=r["updated_at"])
-            for r in _mixes(_db()).execute("SELECT * FROM stem_mixes ORDER BY updated_at DESC")]
+            for r in con.execute(q, args)]
 
 
 def delete_mix(name):

@@ -49,8 +49,33 @@ def _slot(cmd):
     wait("loading models")
 
 
+IOPOL = {"utility": 4, "throttle": 3}  # macOS disk priorities (sys/resource.h IOPOL_*)
+
+
+def _priority(spec=None):
+    """A job the app starts asks for a lower priority (serve.start_job: DC_PRIORITY="<nice>,<utility|throttle>"): CPU
+    by nice, the disk by macOS's I/O policy, so playing and browsing stay quick while it runs. Both cost nothing on an
+    idle machine. (Not the background band, PRIO_DARWIN_BG: that keeps a job on the efficiency cores, ~3x slower.)"""
+    import os
+    spec = spec if spec is not None else os.environ.get("DC_PRIORITY")
+    if not spec:
+        return
+    nice, _, io = spec.partition(",")
+    try:
+        os.nice(max(0, int(nice or 0) - os.getpriority(os.PRIO_PROCESS, 0)))
+    except (OSError, ValueError):
+        pass
+    if io in IOPOL:
+        try:
+            import ctypes
+            ctypes.CDLL(None).setiopolicy_np(0, 0, IOPOL[io])  # IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS
+        except (OSError, AttributeError):
+            pass  # (not macOS)
+
+
 def main():
     import signal
+    _priority()
     if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:  # started from a server that itself ran in the background:
         signal.signal(signal.SIGINT, signal.default_int_handler)  # Stop (an interrupt) would be ignored otherwise
     ap = argparse.ArgumentParser(prog="digitalcrate")

@@ -41,6 +41,8 @@ ABOUT = dict(samples=dict(new="the shared taste model (reco/models/taste.py)",
                                  "(one-shot and pad tracks counted), and tuned to the other tracks",
                           old="stem parts: the cosine of the bars' 12-note chromas, pitched stem tracks only"))
 MIN_GAP = 30          # seconds between two refits (listening changes the evidence all the time)
+SAMPLES_GAP = 300     # ... when only the library grew: a mining run or ingest adds samples all the time, and each refit
+                      # takes ~10 s of the server's CPU (new samples wait a few minutes for their score)
 DISCOVER = "thompson per sample: mean + sd x N(0, 1), standardized as the score"
 SAMPLE_MODEL = "reco.taste"
 SERVED_N = 50         # samples kept per served ranking
@@ -156,7 +158,7 @@ def _go():
 
 def fitted(con=None, background=True):
     """The current Fit (or None before the first). Starts a refit in the background when the evidence changed (at
-    most one at a time, and not within MIN_GAP seconds of the last)."""
+    most one at a time, and not within MIN_GAP seconds of the last; SAMPLES_GAP when only samples were added)."""
     if background and time.time() - _S["checked"] >= CHECK_EVERY:
         _S["checked"] = time.time()
         try:
@@ -168,8 +170,9 @@ def fitted(con=None, background=True):
                 if con is None:
                     c.close()
             with _LOCK:
+                gap = SAMPLES_GAP if _S["key"] is not None and key[:-1] == _S["key"][:-1] else MIN_GAP
                 due = key != _S["key"] and not _S["busy"] and (
-                    _S["fit"] is None or time.time() - _S["last"] >= MIN_GAP)
+                    _S["fit"] is None or time.time() - _S["last"] >= gap)
                 if due:
                     _S["busy"] = True
             if due:

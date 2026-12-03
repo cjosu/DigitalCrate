@@ -251,6 +251,8 @@ document.addEventListener('click',async e=>{const t=e.target.closest('[data-cols
 colLoad();
 
 // ---------- new samples appear while you work (live.py): no `digitalcrate build`, no reload
+window.TASTE_AT=Date.now();  // when the page last asked for the taste ranking (it asks as it loads; window: for the tests)
+if(typeof loadTaste==='function'){const _lt0=loadTaste;loadTaste=function(){window.TASTE_AT=Date.now();return _lt0.apply(this,arguments)}}
 let LIVE_SINCE=BORN.reduce((a,b)=>Math.max(a,b||0),0);
 async function liveCheck(force){if(!SERVED||(document.hidden&&!force))return 0;let r;try{r=await api('api/live/new?since='+LIVE_SINCE)}catch(e){return 0}
  const add=r.samples.map((row,k)=>({row,parts:r.partners[k]||[],b:r.born[k]})).filter(x=>!BYID.has(x.row[F.id]));if(!add.length)return 0;
@@ -260,7 +262,9 @@ async function liveCheck(force){if(!SERVED||(document.hidden&&!force))return 0;l
  add.forEach(x=>{P[x.j]=x.parts.map(([id,sc,h,v])=>[BYID.get(id),sc,h,v]).filter(q=>q[0]!=null)});  // second pass: partners may be other new ones
  LIVE_SINCE=Math.max(LIVE_SINCE,...add.map(x=>x.b));
  toast(`${add.length} new sample${add.length>1?'s':''} from your mining run · in the list now`);
- if(typeof loadTaste==='function')loadTaste();
+ // scores for them: unless the ranking that's loading will have them, the one loaded has them already, or it came
+ // in the last two minutes (the server refits for new samples every few minutes: reco/live.py SAMPLES_GAP)
+ if(typeof loadTaste==='function'&&TASTE.loaded&&Date.now()-window.TASTE_AT>120000&&add.some(x=>!(x.row[F.path] in TASTE.score)))loadTaste();
  if(['S','C','R','F'].includes(st.tab)){const m=document.querySelector('main'),y=m?m.scrollTop:0;render();if(m)m.scrollTop=y}
  return add.length}
 window.liveCheck=liveCheck;setInterval(liveCheck,60000);setTimeout(liveCheck,8000);
@@ -4859,6 +4863,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // open a saved combination (also: back to it as saved, dropping what you changed since)
  function clearAll(){MX.loose=null;MX.order.forEach(retire);MX.slots={};MX.snaps=[];MX.trans=[];MX.snapSel=null;MX.snapsOf=null;MX.duck={};MX.info=null;MX.name='';MX.savedSig=null}
  async function openSaved(m){
+  if(!m.state){  // the menu has names only: the state comes now, readied to open (stems.mixes)
+   let r;try{r=await api('api/stems/saved',{name:m.name})}catch(e){toast('couldn’t open it: '+e.message);return}
+   if(!r.mixes||!r.mixes.length){toast('no saved copy of this one');return}
+   m=r.mixes[0]}
   MX.order.forEach(id=>out('left',id,{by:'open'}));
   if(MX.on)play(false);
   MX.order.forEach(retire);
