@@ -5261,6 +5261,12 @@ def test_a_drum_rack_track(site, page):
     assert len(set(page.evaluate(f"{slot}.pads.map(x=>x.sample)"))) == n + 1
     page.click(f'[data-rkrm="{rid}:{n}"]')
     assert page.evaluate(f"{slot}.pads.length") == n
+    page.select_option(f'[data-rkwide="{rid}"]', "1")                                # pad dice: from the whole library
+    assert page.evaluate(f"{slot}.wide") is True and "whole library" in page.get_attribute(f'[data-rkswap="{rid}:0"]', "title")
+    page.click(f'[data-rkswap="{rid}:0"]')
+    page.wait_for_function(f"{slot}.pads.every(x=>x._buf)", timeout=30000)
+    page.select_option(f'[data-rkwide="{rid}"]', "")
+    assert page.evaluate(f"{slot}.wide") is None and "same song" in page.get_attribute(f'[data-rkswap="{rid}:0"]', "title")
     before = page.evaluate(f"{slot}.pads[0].steps")
     page.select_option(f'[data-rklen="{rid}"]', "2")                                  # twice as long: the pattern comes round again
     assert page.evaluate(f"{slot}.pads[0].steps") == before + [s + 16 for s in before] and page.evaluate(f"{slot}.n") == 2

@@ -158,7 +158,8 @@ Hover over the song for the full name and why that part was picked.
     pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
   - **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
     is kept with the rack and is the pad's name when exported), its own die (another hit of that kind from the same
-    song, or the one that sounds most like the kit when the song has no more), level, mute and remove. Click the
+    song, or the one that sounds most like the kit when the song has no more; set **pad dice: whole library** at the
+    top of Edit to draw from every drum hit of that kind instead), level, mute and remove. Click the
     pad's sample name (▸) for its settings: its kind, the start and end (drag the lines on its picture, **to the
     hit**, **from 0**, **full length**), tune (tape-style), decay, choke group, **takes (round robin)** (in turn or
     shuffled, ▶ each, ★ makes one the pad's own, unpin, takes off), **copy steps** and **paste steps** (onto any pad
