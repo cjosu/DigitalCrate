@@ -2,7 +2,8 @@
 
 Status: step 1 built (a chord for every bar of a prepared song, and the key of each stretch; parts are shifted by
 the key of their own bars). Step 3 built, reshaped as pitch areas (one-shots and pads first: an area of a track moved
-to another chord of the key; docs/guide.md), then for bass, vocals and other tracks (rendered by the server).
+to another chord of the key; docs/guide.md), then for bass, vocals and other tracks (rendered by the server). Since
+2026-12 an area is offered every shift, scored note by note (below).
 Steps 2 and 4 not built.
 
 ## The idea
@@ -67,6 +68,47 @@ new songs get it as they are prepared.
 
 For step 2, note that chords read from Other + Bass name the harmony (an A minor pad over an F bass reads as F);
 variants of a pad may want the chords of Other alone.
+
+## Pitch choices: every shift, note by note (2026-12)
+
+The menu of an area (`stems.pitch_options`) used to stand the sample for one triad or note (its filed chords, else
+the best of the 24 triads against its summed notes) and offer only the shifts that moved that onto a chord of the key
+of the same kind, within 5 semitones: 2 to 7 choices, scored against each bar's notes summed. A sung line was squeezed
+into one triad, and most shifts (a minor chord as the top of a major one, 9ths, a change of chord quality, anything
+past 5) were never offered. Now every shift from -12 to 12 is offered and scored (`shift_fits`):
+
+- The sample's notes over time (`notes.line`: 36-bin CQT frames of about 23 ms, named on the sample's own tuning grid,
+  the floor off; measured when first asked for, about 20 ms for a short sample, then kept in memory and in a small
+  file in the render cache) placed where its hits play them: steps, trim, gate, tape speed or warp, held to the next
+  hit round its loop, backwards, and its delay's echoes, each quieter by the feedback.
+- Against what the other tracks you hear sound at each quarter bar, each track's notes sharing its level (dB): a
+  note's worth is `IV` of the interval to each sounding note (on it 1, a fifth 0.8, a third 0.6, a sixth 0.4 to 0.5,
+  a fourth 0.5, a 9th or 7th 0.4, a tritone -0.4, a semitone -0.8 to -1), plus `OUTK` outside the key. A quarter
+  where nothing pitched sounds says nothing; a turn where the track rests counts as such (its `every`).
+- Ranked with small priors: the track's own pitch first unless another fits clearly better (`STAY` 0.1), shifts down
+  a little ahead (`DOWN` 0.03), far shifts behind (`FAR` 0.3 an octave). Frames on the beat count a little more
+  (`METER`), notes held under `PASS` (0.1 s) less. The menu shows the best 8 and "all 25".
+- The dice: a dealt one-shot or pad plays at the key's shift unless another within 7 semitones fits better by
+  `DEAL_BY` (0.1) beyond `STAY` (`deal_off`). On the 119 samples kept at their dealt pitch in the saved mashups it
+  moves 1. POLICY 10.
+
+How it was measured: every pitch choice in the saved mashups (an area set, or a track's semitones moved) that was not
+arranged by an assistant, 20 of them in 6 mashups (from the current list and the daily backups), each scored in its
+snapshot with the other tracks as they were, from the pitch the dealer gave it; and the 119 samples kept as dealt.
+"Among alternatives" is the rank of the shift chosen among the shifts other than the one it had (the menu's job).
+
+| | old | new, weights chosen on all | new, held out (one mashup at a time) |
+| --- | --- | --- | --- |
+| choice offered at all | 75% | 100% | 100% |
+| among alternatives: first | 45% (of 2 to 6) | 55% (of 24) | 45% (of 24) |
+| among alternatives: in the first 3 | 70% | 75% | 70% |
+| kept samples: their pitch ranked first | 78% | 95% | 99% |
+
+Too few choices to tell small differences apart (one choice is 5 points). Tried and left out: the other one-shot
+tracks by the notes they sound at each quarter (worse: 45% first), the per-chord-tone weights `cycle_target` uses
+for the dice (worse on every measure), each quarter's best note scaled to 1 (worse). The dice's own fit and the
+best-fits lists still judge samples at the key's shift, by their summed notes against each bar (`_fit_samples`):
+scoring every sample of the pool at every shift is the next step if wanted.
 
 ## Order
 

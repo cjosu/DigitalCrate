@@ -485,9 +485,11 @@ def test_a_pitch_area_counts_where_it_moves_the_notes(mashup, monkeypatch):
     assert stems.clean_pr([[16, 40, 2]], 32) == [[16, 32, 2]]
 
 
-def test_a_pitch_area_offers_the_chords_of_the_key_best_fit_first(mashup, monkeypatch):
-    """A C major pad under an F chord in C: F (IV, +5) fits best, then C as it is, then G (V, -5). A D minor one is
-    offered the key's minor chords (ii, iii, vi). In F minor a major chord is named on the key's flats (Ab, III)."""
+def test_a_pitch_area_offers_every_shift_best_fit_first(mashup, monkeypatch):
+    """A C major pad under an F chord in C: every shift from -12 to 12 is offered, each named by where the chord lands
+    (any shift: Db, bII), best fit first. F (IV, +5) is the best move, a semitone up the worst near ones; the same
+    pitch an octave away falls behind. In F minor a major chord is named on the key's flats (Ab, III); one note by
+    its number in the key."""
     stems, con = mashup
     from digitalcrate.reco import live
     lib = stems.library()
@@ -502,16 +504,23 @@ def test_a_pitch_area_offers_the_chords_of_the_key_best_fit_first(mashup, monkey
     at = lambda i, key="C": dict(STATE, key=key, slots=dict(STATE["slots"], pad1=pad(i)))
     got = stems.pitch_options(at(0), "pad1", 0, 64)
     assert got["chord"] == "C" and got["deg"] == "I" and got["kind"] == "chord" and got["key"] == "C" and got["now"] == 0
-    assert [(o["semis"], o["chord"], o["deg"]) for o in got["options"]] == [(5, "F", "IV"), (0, "C", "I"), (-5, "G", "V")]
-    assert got["options"][0]["fit"] > got["options"][1]["fit"] > got["options"][2]["fit"]
+    opts = got["options"]
+    assert sorted(o["semis"] for o in opts) == list(range(-12, 13)) and all(o["chord"] and o["deg"] for o in opts)
+    fits = [o["fit"] for o in opts]
+    assert fits == sorted(fits, reverse=True)
+    by = {o["semis"]: o for o in opts}
+    alt = [o["semis"] for o in opts if o["semis"]]
+    assert alt[0] == 5 and (by[5]["chord"], by[5]["deg"]) == ("F", "IV") and (by[1]["chord"], by[1]["deg"]) == ("Db", "bII")
+    assert by[1]["fit"] < by[2]["fit"] and by[1]["fit"] < by[-5]["fit"] < by[5]["fit"] and by[12]["fit"] < by[0]["fit"]
+    assert opts.index(by[5]) <= 1                                       # first, or second after the pad as it is
     got = stems.pitch_options(at(1), "pad1", 16, 32)
-    assert {(o["chord"], o["deg"]) for o in got["options"]} == {("Dm", "ii"), ("Em", "iii"), ("Am", "vi")}
-    assert got["bars"] == [2]
+    assert got["bars"] == [2] and got["chord"] == "Dm" and len(got["options"]) == 25
+    assert got["options"][0]["semis"] == 0                              # D F A on F: F6, as it is
     got = stems.pitch_options(at(0, "Fm"), "pad1", 0, 64)
     assert ("Ab", "III", -4) in {(o["chord"], o["deg"], o["semis"]) for o in got["options"]} and got["key"] == "Fm"
-    note = stems.pitch_options(at(2), "pad1", 0, 64)                    # one note: the key's notes, by number
+    note = stems.pitch_options(at(2), "pad1", 0, 64)                    # one note: named by its number in the key
     assert note["kind"] == "note" and note["chord"] == "G" and note["deg"] == "5"
-    assert {o["deg"] for o in note["options"]} <= {"1", "2", "3", "4", "5", "6", "7"} and len(note["options"]) >= 5
+    assert len(note["options"]) == 25 and {o["deg"] for o in note["options"]} >= {"1", "3", "5", "b2"}
     moved = dict(pad(0), pr=[[0, 64, 5]])                               # an area already moved: its chord is shown there
     got = stems.pitch_options(dict(STATE, key="C", slots=dict(STATE["slots"], pad1=moved)), "pad1", 0, 16)
     assert got["now"] == 5 and got["chord"] == "F"
@@ -538,7 +547,8 @@ def test_a_pitch_area_on_a_stem_part(mashup, monkeypatch):
     got = stems.pitch_options(state(), "other", 0, 32)
     assert got["chord"] == "Am" and got["deg"] == "vi" and got["key"] == "C" and got["bars"] == [1, 2]
     order = [(o["semis"], o["chord"], o["deg"]) for o in got["options"]]
-    assert order[0] == (5, "Dm", "ii") and set(order) == {(5, "Dm", "ii"), (0, "Am", "vi"), (-5, "Em", "iii")}
+    assert order[0] == (5, "Dm", "ii") and {(0, "Am", "vi"), (-5, "Em", "iii"), (1, "Bbm", "bvii")} <= set(order)
+    assert len(order) == 25
     fits = [o["fit"] for o in got["options"]]
     assert fits == sorted(fits, reverse=True) and fits[0] > fits[-1]
     i = stems.info(state(pr=[[0, 16, 5]]))["slots"]
@@ -588,3 +598,97 @@ def test_chord_tones_of_two_tracks_a_semitone_apart_rub(mashup, monkeypatch):
     stems._OS["n"] = -1
     shared, rub = (stems.oneshot(state, 1, path=r["path"])["why"]["fit"] for r in rows)
     assert shared > 0.9 and rub < 0.6
+
+
+def _notes_audio(*hz_secs):
+    """Tones one after the other ((hz or 0 for silence, seconds), ...) as one mono signal at SR."""
+    return np.concatenate([_tone(hz, s) if hz else np.zeros(int(SR * s), np.float32) for hz, s in hz_secs])
+
+
+def test_a_samples_notes_over_time(tmp_path, monkeypatch):
+    """notes.line: frame by frame, the note that sounds (A, then nothing, then C), its weight 0 where it is silent;
+    measured once, then kept in memory and in a file."""
+    from digitalcrate import config as C, notes as N
+    import soundfile as sf
+    y = _notes_audio((440.0, 1.0), (0, 0.5), (261.63, 1.0))
+    P, w = N.line_of(N.frames(y))
+    hop = N.HOP / SR
+    assert P.shape[1] == 12 and len(P) == len(w)
+    a, rest, c = slice(int(0.2 / hop), int(0.8 / hop)), slice(int(1.15 / hop), int(1.35 / hop)), slice(int(1.7 / hop), int(2.3 / hop))
+    assert (P[a].argmax(1) == 9).all() and (P[c].argmax(1) == 0).all() and not w[rest].any() and w[a].min() > 0.2
+    monkeypatch.setattr(C, "LIB_ROOT", tmp_path)
+    (tmp_path / "Vocals").mkdir()
+    sf.write(tmp_path / "Vocals" / "line.wav", y, SR)
+    N._LINES.clear()
+    got = N.line("Vocals/line.wav", cache=tmp_path / "cache")
+    assert got[2] == pytest.approx(hop) and (got[0][a].argmax(1) == 9).all() and len(list((tmp_path / "cache").glob("line-*.npz"))) == 1
+    assert N.line("Vocals/line.wav", cache=tmp_path / "cache") is got
+    N._LINES.clear()
+    again = N.line("Vocals/line.wav", cache=tmp_path / "cache")                # (from its file)
+    assert np.allclose(again[1], got[1], atol=1e-3) and N.line("Vocals/none.wav", cache=tmp_path / "cache") is None
+
+
+def test_a_melody_is_scored_note_by_note(mashup, tmp_path, monkeypatch):
+    """A one-shot singing F for a bar, then E, over a song on F then C: each note on its own chord, so as it is fits
+    best. The same two notes the other way round (E on F, F on C) rub, though summed over the sample they are the
+    same notes: the fit goes by what sounds when."""
+    import soundfile as sf
+    stems, con = mashup
+    from digitalcrate import config as C, notes as N
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["F", "C"])
+    monkeypatch.setattr(C, "LIB_ROOT", tmp_path)
+    N._LINES.clear()
+    paths = [r[0] for r in con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 2")]
+    for path, notes in zip(paths, (((349.23, 2.4), (329.63, 2.4)), ((329.63, 2.4), (349.23, 2.4)))):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        sf.write(tmp_path / path, _notes_audio(*notes), SR)                   # a bar each at 100 bpm
+    shot = lambda i: dict(stem="oneshot", sample=paths[i], key=None, cat="Vocals", semis=0, off=0, steps=[0], n=2, every=1)
+    at = lambda i: dict(STATE, key="C", slots=dict(STATE["slots"], os1=shot(i)))
+    good = stems.pitch_options(at(0), "os1", 0, 32)
+    assert good["options"][0]["semis"] == 0 and good["options"][0]["fit"] > 0.8
+    fits = stems.shift_fits(at(0), "os1", [0, 1, 5])
+    bad = stems.shift_fits(at(1), "os1", [0])
+    assert fits[0] > 0.5 and bad[0] < fits[0] - 0.35 and fits[1] < 0 and fits[5] < fits[0] - 0.3
+    assert stems.shift_fits(at(0), "os1", [0], 0, 16)[0] > 0.5                # bar 1 alone: F on F
+    assert stems.shift_fits(dict(at(0), slots={"os1": shot(0)}), "os1", [0]) is None   # nothing else pitched: no fit
+
+
+def test_a_hit_is_heard_where_its_frames_play(mashup, monkeypatch):
+    """_shot_line: frames from the step of each hit on, tape speed (an octave up plays twice as fast), a warp to its
+    beats, a hold to the next hit (round the piece again), the delay's echoes later and quieter."""
+    stems, con = mashup
+    from digitalcrate import notes as N
+    path = con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 1").fetchone()[0]
+    hop = 0.15 / 4                                                     # 4 frames a 16th at 100 bpm
+    P = np.zeros((40, 12)); P[:, 0] = 1
+    monkeypatch.setattr(N, "line", lambda *a, **k: (P, np.ones(40), hop))
+    base = dict(stem="oneshot", sample=path, key=None, cat="Vocals", off=0, n=1, steps=[4], every=1)
+    pos = lambda **kw: stems._shot_line(con, dict(base, **kw), None, 100)[2]
+    assert pos()[0] == 4 and pos()[-1] == pytest.approx(4 + 39 / 4)    # 10 steps from step 4
+    assert pos(off=12)[-1] == pytest.approx(4 + 39 / 8)                 # twice as fast
+    assert pos(warp=1)[-1] == pytest.approx(4 + 39 / 10)                # 1 beat: 4 steps
+    held = pos(steps=[0, 8], hold=True)
+    assert len(held) == 32 + 32 and held.max() < 16                     # each held to the next hit (8 steps)
+    _, w, e = stems._shot_line(con, dict(base, dly=0.5, dt="1/8", fb=0.5), None, 100)
+    assert len(e) == 40 * 5 and e[40] == pytest.approx(6) and w[40] == pytest.approx(0.5) and w[80] == pytest.approx(0.25)
+
+
+def test_the_dice_deals_a_sample_at_the_shift_that_fits(mashup, monkeypatch):
+    """deal_off: a sample on D F# A over a C chord in C (its filed key wrong, say) comes 2 down, on C E G; one already
+    on C E G stays where its key puts it; nothing pitched to fit: as it is."""
+    stems, con = mashup
+    lib = stems.library()
+    _chords(monkeypatch, stems, lib, 1, ["C"])
+    paths = [r[0] for r in con.execute("SELECT path FROM samples WHERE category='Vocals' LIMIT 2")]
+    _put_fine(con, paths[0], _fine(2, 6, 9))
+    _put_fine(con, paths[1], _fine(0, 4, 7))
+    part = lambda i: dict(stem="oneshot", sample=paths[i], key=None, cat="Vocals", semis=0, off=0, steps=[0], n=1,
+                          every=1, why=dict(fit=0.5))
+    state = dict(STATE, key="C")
+    off, fits = stems.deal_off(state, "os1", part(0))
+    assert off == -2 and max(fits, key=fits.get) == -2 and set(fits) == set(range(-7, 8))
+    assert stems.deal_off(state, "os1", part(1))[0] == 0
+    got = stems._dealt_off(state, "os1", part(0))
+    assert got["off"] == -2 and got["why"]["off"] == -2
+    assert stems.deal_off(dict(state, slots={}), "os1", part(0)) == (0, None)

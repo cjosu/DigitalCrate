@@ -14,12 +14,15 @@ measured three times finer (36 positions an octave), which gives both things the
     fine(y, sr) -> (36,)             tuning(f) -> (cents, clarity)            profile(f) -> (12,) summing to 1 (or 0)
     clear(f) -> 0..1                 clear_chroma(ch) -> 0..1 (the 12-note chroma, before a sample is measured)
     notes(con) -> {sample path: (profile, cents, clarity, clear)}                    song_tuning(con) -> {track: (cents, clarity)}
+    line(path) -> (P (T, 12), w (T,), seconds a frame): its notes frame by frame, for the pitch choices (stems)
     run()                            the pass: every one-shot and pad sample, every song prepared for Mashup
 
-Kept in two tables of their own (sample_notes, track_tuning). Nothing else is changed.
+Kept in two tables of their own (sample_notes, track_tuning); line() in small files in the Mashup's render cache.
+Nothing else is changed.
 """
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -192,6 +195,88 @@ def run(limit=None, quiet=False, pause=0.0):
     if not quiet:
         print(f"TASK DONE notes: {done} samples, {len(tracks)} songs", flush=True)
     return done
+
+
+# ---------------------------------------------------------------- notes over time
+# What a sample plays moment by moment, for the pitch choices (stems.pitch_options): a held note on a chord change has
+# to count for what it is held against, a passing note little. Measured when first asked for, kept in memory and in
+# a small file next to the Mashup's renders (nothing in the database).
+
+HOP = 512          # frames of about 23 ms
+LINE_V = 1         # bump when line() measures differently (its files are keyed by it)
+_LINES = {}
+
+
+def frames(y, sr=SR):
+    """(36, T) energy at 36 positions an octave, frame by frame (fine(), not summed and not leveled per frame: a quiet
+    frame stays quiet)."""
+    import warnings
+    import librosa
+    y = np.asarray(y, np.float32)
+    if len(y) < 2048 or not np.any(y):
+        return np.zeros((36, 0))
+    with warnings.catch_warnings():  # (its lowest octaves on a short sample: librosa says so, and it's fine)
+        warnings.simplefilter("ignore")
+        c = librosa.feature.chroma_cqt(y=y, sr=sr, bins_per_octave=36, n_chroma=36, tuning=0.0, hop_length=HOP,
+                                       n_octaves=6, norm=None)
+    return c.astype(float)
+
+
+def line_of(f, cents=None):
+    """(36, T) frames -> (P (T, 12): each frame's notes on the sample's own grid, its floor off, summing to 1 (0 where
+    nothing stands out), w (T,): how much stands out as notes in each frame, 1 at the most)."""
+    f = np.asarray(f, float)
+    if not f.size:
+        return np.zeros((0, 12)), np.zeros(0)
+    if cents is None:
+        cents = tuning(f.sum(1))[0]
+    g = np.roll(f, -int(round(cents / (100 / 3))), axis=0).reshape(12, 3, -1)
+    pc = (g[:, 0] + 0.5 * (g[:, 1] + g[:, 2])).T
+    above = np.maximum(pc - np.median(pc, axis=1, keepdims=True), 0)
+    s = above.sum(1)
+    P = above / np.maximum(s, 1e-12)[:, None]
+    w = s / s.max() if s.max() > 0 else s
+    return P, np.where(w >= 0.03, w, 0.0)
+
+
+def line(path, cents=None, cache=None):
+    """A library sample's notes over time: (P (T, 12), w (T,), seconds a frame), or None when it can't be read.
+    cents: its tuning as measured (sample_notes), so the frames are named on the grid its profile is. cache: the
+    folder its file is kept in (default: the Mashup's render cache)."""
+    import hashlib
+    key = (str(path), None if cents is None else round(float(cents), 1))
+    if key in _LINES:
+        return _LINES[key]
+    out = None
+    src = C.LIB_ROOT / path
+    h = hashlib.sha1(f"{path}|{key[1]}|{LINE_V}".encode()).hexdigest()[:16]
+    f = Path(cache or C.DATA_DIR / "stems" / "cache") / f"line-{h}.npz"
+    try:
+        if f.exists() and f.stat().st_mtime >= src.stat().st_mtime:
+            z = np.load(f)
+            out = (z["P"].astype(float), z["w"].astype(float), float(z["hop"]))
+    except Exception:
+        out = None
+    if out is None:
+        import librosa
+        try:
+            if not src.is_file():
+                raise FileNotFoundError(src)
+            y, _ = librosa.load(str(src), sr=SR, mono=True, duration=30)
+        except Exception:
+            _LINES[key] = None
+            return None
+        P, w = line_of(frames(y), cents)
+        out = (P, w, HOP / SR)
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(f, P=P.astype(np.float16), w=w.astype(np.float16), hop=out[2])
+        except Exception:
+            pass
+    if len(_LINES) > 256:
+        _LINES.clear()
+    _LINES[key] = out
+    return out
 
 
 _BUSY = threading.Lock()

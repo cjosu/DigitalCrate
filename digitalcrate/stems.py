@@ -1549,13 +1549,14 @@ def log(kind, state, stem=None, skip=None):
 # slot's impression id and reports what happened to the part (reco.log.outcome). Written on a short busy timeout and
 # committed at once (a write lock held long blocks the app: grain.py); a failure is printed and the deal goes on.
 
-POLICY = 9  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
+POLICY = 10  # the dealing rules' version: bump when pick / oneshot / pad / top_fits draw differently (2: the switch-over,
             # policy.mashup says which scoring dealt: new / w0 / old; 3: the one-shot and pad fit from notes and chords,
             # policy.fit says which: new / old; 4: a stem part's fit half its chords, half the notes its bars play,
             # policy.fit there says which: new / chords / old; 5: its notes on a bar with little standing out as notes
             # count less, CLEAR_T; 6: a one-shot's or pad's fit likewise by how much of the sample stands out as
             # notes, SAMPLE_CLEAR_T; 7: drawn from the best DRAW_OVER; 8: chord tones a semitone apart count CLASH;
-            # 9: one-shots and pads drawn over songs, _song_draw)
+            # 9: one-shots and pads drawn over songs, _song_draw; 10: a dealt one-shot or pad plays at the offset
+            # that fits best where its hits play, deal_off)
 SHOWN = 40  # candidates kept per impression (the rest: their count and their total chance)
 _STASH = {}  # prefetched deals not heard yet: token -> (surface, record); written once the browser plays one
 
@@ -1754,7 +1755,7 @@ def _sample_row(con, path):
     db = con.execute("PRAGMA database_list").fetchone()[2]
     key = (db, con.execute("SELECT COUNT(*) FROM samples").fetchone()[0])
     if _BYPATH["key"] != key:
-        cur = con.execute("SELECT id, path, key, scale, key_from, category, chroma, track_id FROM samples")
+        cur = con.execute("SELECT id, path, key, scale, key_from, category, chroma, track_id, dur FROM samples")
         cols = [d[0] for d in cur.description]
         _BYPATH.update(key=key, rows={r[1]: dict(zip(cols, r)) for r in cur})
     return _BYPATH["rows"].get(path)
@@ -1816,8 +1817,8 @@ def _sample_slots(state, skip=None):
 # ---------------------------------------------------------------- pitch areas
 # A one-shot, vocal one-shot or pad track can have areas of its cycle played at another pitch: "pr", a list of
 # [a, b, semis] with a, b in 16th steps of one pass of the track's loop (16 * n) and semis added on top of the shift it
-# plays at anyway (the key, your semitones and cents): to a cent (2.25: up 2 st 25 ct). pitch_options lists the chords
-# of the key an area can go to.
+# plays at anyway (the key, your semitones and cents): to a cent (2.25: up 2 st 25 ct). pitch_options lists every
+# shift an area can go to, best fit first.
 
 PR_MAX = 12  # semitones an area can move, either way
 
@@ -1971,11 +1972,9 @@ def _named(tq, cents, T):
     return int(round((tq[0] + float(cents) - float(T or 0.0)) / 100))
 
 
-def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
-    """What each note is worth in each bar of the cycle the tracks you hear make together: their loops of their own
-    lengths (a stem part's bars or a splice's pieces, a one-shot's cycle and how often it comes, a pad held through),
-    over the least common length that the scored track's cycle (n bars, played every `every`th time) also fits,
-    at most CYCLE_CAP bars. -> ((L, 12) weights, L a multiple of n, or None; the tuning the stem parts share or None)."""
+def _cycle_lines(state, skip=None, lib=None, con=None):
+    """The tracks you hear (but skip), each as it plays round its own loop: ([(its period in quarter bars, the tones
+    at each quarter of it, its level)], the tuning the stem parts share or None, the mixer's key)."""
     from . import notes as NT
     lib = library() if lib is None else lib
     con = con or _db()
@@ -2017,7 +2016,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
             tones.append(set() if b is None or b >= len(M) else {(int(i) + sh(r)) % 12 for i in np.where(M[b])[0]})
         if p.get("back"):  # (played backwards: the same beats, last first)
             tones.reverse()
-        lines.append((P, tones))
+        lines.append((P, tones, _gain(p)))
     for m, part, c, tq, p in shots:
         ln, at = _line(m, part)
         M, sh = _tone_masks(m), lambda r: round(r) + _named(tq, c + 100 * (r - round(r)), cents)  # (an area's cents: as a retune)
@@ -2039,7 +2038,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
                 bar = at(a * ln + (d + 0.5) / Q * rate)
                 if bar is not None and bar < len(M):
                     tones[(s * Q // 16 + d) % P] |= {(int(i) + sh(r)) % 12 for i in np.where(M[bar])[0]}
-        lines.append((P, tones))
+        lines.append((P, tones, _gain(p)))
     got = NT.notes(con)
     for sid, p in _sample_slots(state, skip):
         if p["sample"] not in got or sid not in ear:
@@ -2054,7 +2053,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         hit = set(range(pn * ev)) if p.get("hold") else {st // 16 for st in steps}
         pr = clean_pr(p.get("pr"), 16 * pn)
         if not pr:
-            lines.append((Q * pn * ev, [loud if q // Q in hit else set() for q in range(Q * pn * ev)]))
+            lines.append((Q * pn * ev, [loud if q // Q in hit else set() for q in range(Q * pn * ev)], _gain(p)))
             continue
         ct0 = float(p.get("ct") or 0)  # (an area's cents: named as a retune is, past half a semitone)
         by = lambda r: round(r) + NT.crossed(g[1], g[2], ct0 + 100 * (r - round(r))) - NT.crossed(g[1], g[2], ct0)
@@ -2066,23 +2065,47 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
             for st in steps:
                 per.setdefault(st // 16, set()).update(moved(_pr_at(pr, st)))
             T = [per.get(q // Q, set()) for q in range(Q * pn * ev)]
-        lines.append((Q * pn * ev, T))
+        lines.append((Q * pn * ev, T, _gain(p)))
+    return lines, cents, target
+
+
+def _cycle_quarters(lines, n, every=1):
+    """The tones sounding at each quarter bar of the cycle the lines make together with the scored track's (n bars,
+    played every `every`th time): at most CYCLE_CAP bars. -> [set] of Q * L quarters, L a multiple of n * every."""
     n, every = max(1, int(n)), max(1, int(every or 1))
     Lq = Q * n * every
-    for P, _ in lines:
+    for P, *_ in lines:
         Lq = int(np.lcm(Lq, P))
         if Lq > Q * CYCLE_CAP:  # (a long cycle: read over the most whole turns of the scored track that fit the cap)
             Lq = Q * n * every * max(1, CYCLE_CAP // (n * every))
             break
-    L = Lq // Q
-    tones = [set() for _ in range(L)]
-    for P, T in lines:
+    tones = [set() for _ in range(Lq)]
+    for P, T, _ in lines:
         for g in range(Lq):
-            tones[g // Q] |= T[g % P]
+            tones[g] |= T[g % P]
+    return tones
+
+
+def _gain(p):
+    """A track's level as the mixer plays it (its dB), for how much it counts in the harmony others are scored on."""
+    try:
+        return float(10 ** (min(12.0, float(p.get("db") or 0)) / 20))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
+    """What each note is worth in each bar of the cycle the tracks you hear make together: their loops of their own
+    lengths (a stem part's bars or a splice's pieces, a one-shot's cycle and how often it comes, a pad held through),
+    over the least common length that the scored track's cycle (n bars, played every `every`th time) also fits,
+    at most CYCLE_CAP bars. -> ((L, 12) weights, L a multiple of n, or None; the tuning the stem parts share or None)."""
+    lines, cents, target = _cycle_lines(state, skip, lib, con)
+    quarters = _cycle_quarters(lines, n, every)
+    tones = [set().union(*quarters[j:j + Q]) for j in range(0, len(quarters), Q)]
     if not any(tones):
         return None, None
     scale = {(target[0] + iv) % 12 for iv in _SCALE[target[1]]} if target else None
-    W = np.zeros((L, 12))
+    W = np.zeros((len(tones), 12))
     for j, T in enumerate(tones):
         for i in range(12):
             if i in T:
@@ -2330,7 +2353,7 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         cand = np.array([i for i, r in enumerate(rows) if tid is not None and r["track_id"] == tid and r["path"] != song], int)
     if top:  # the best fits, in order (top_fits)
         return [part(int(i)) for i in cand[np.lexsort((-z[cand], -np.round(fitv[cand], 2)))[:top]]]  # (equal fits: your taste first)
-    return part(k)
+    return part(k) if path is not None else _dealt_off(state, slot, part(k))
 
 
 # ---------------------------------------------------------------- pad tracks
@@ -2414,7 +2437,22 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
             _sample_rec(rec, "pad", state, slot, n, target, rows, pool, probs, pool.index(k), score, F.mean(1),
                         z, semis, dict(pol, draw=dict(songs=DRAW_SONGS, rank_temp=DRAW_SONG_RANK)),
                         dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
-    return _pad_part(rows, k, n, semis, F, z, holds, cts)
+    out = _pad_part(rows, k, n, semis, F, z, holds, cts)
+    return out if path is not None else _dealt_off(state, slot, out)
+
+
+def _dealt_off(state, slot, part):
+    """A sample the dice dealt, at the offset that fits best where its hits will play (deal_off: the track's hits
+    when it has some, as the page keeps them): its off, and why.off when it moved."""
+    cur = ((state.get("slots") or {}).get(slot) or {}) if slot else {}
+    p = dict(part)
+    if cur.get("sample") and cur.get("steps"):
+        p.update(steps=list(cur["steps"]), every=cur.get("every") or 1)
+    off, _ = deal_off(state, slot, p)
+    if off:
+        part["off"] = off
+        part.setdefault("why", {})["off"] = off
+    return part
 
 
 def _sample_rec(rec, role, state, slot, n, target, rows, pool, probs, chosen, score, fit, z, semis, policy, extra=None):
@@ -2564,12 +2602,231 @@ def _area_label(got, semis, target):
     return dict(chord=name, deg=deg)
 
 
+# Every shift from -PR_MAX to PR_MAX is scored (pitch_options; the dice's own pitch for what it deals, deal_off): the
+# notes the sample plays moment by moment (notes.line) against what the other tracks you hear sound at that quarter
+# bar, where its hits put them (its steps, trim, warp or tape speed, held or ringing, its delay's echoes). A note is
+# worth, against each note sounding there in proportion to how much of what sounds it is (each track's notes share
+# its level), IV of the interval between them: on it or a fifth, third or sixth from it good, a 9th or 11th fair, a
+# semitone or a tritone from it bad; a note outside the key OUTK more. Frames count by how much stands out as notes
+# in them, a little more on the beat (METER); a note held shorter than PASS seconds (a slide, a passing note) counts
+# for its share of PASS. A quarter where nothing pitched sounds says nothing. Ranked (_ranked), the track's own pitch
+# stays first unless another fits clearly better (STAY), a shift down goes a little ahead of one up (DOWN: the tape
+# shifts you choose are mostly down), and far shifts fall behind (FAR: an octave changes the sound, not the harmony).
+# Before (to 2026-12): one triad or note stood for the whole sample, and only the shifts that moved it onto a chord of
+# the key of the same kind within 5 semitones were offered, scored against each bar's notes summed: a melody squeezed
+# into a triad, and most shifts never offered. Weights chosen on the pitch choices in the saved mashups
+# (docs/plans/variants.md has the measures). Tried and left out: the other one-shots by the notes they sound at each
+# quarter instead of all their notes over every bar with a hit (worse: 9 first choices of 20 against 11), and the
+# per-chord-tone weights cycle_target uses (worse on every measure).
+IV = np.array([1.0, -1.0, 0.4, 0.6, 0.6, 0.5, -0.4, 0.8, 0.4, 0.5, 0.4, -0.8])  # by semitones above (0..11)
+OUTK = -0.15         # a note outside the key, on top
+METER = (1.3, 1.1)   # a frame on the bar's first or third beat, on its second or fourth (else 1)
+PASS = 0.1           # seconds: a note held shorter than this counts for its share of it
+STAY = 0.1           # the track's own pitch (no area), ahead of an equal fit elsewhere
+DOWN = 0.03          # a shift down, ahead of an equal one up
+FAR = 0.3            # taken off per octave of shift
+FIT_FULL = 0.75      # shown as a full fit from this score up (a note on a triad's root scores about 0.77, its fifth 0.8)
+DEAL_BY = 0.1        # the dice moves what it deals off its key's shift only when another fits this much better still
+
+
+def _share(t):
+    """A quarter bar of a line (a set of notes) -> (12,) how much of each note it sounds, summing to 1 (0 for none)."""
+    v = np.zeros(12)
+    if t:
+        v[list(t)] = 1.0 / len(t)
+    return v
+
+
+def _cycle_harm(lines, n, every=1):
+    """(Lq, 12): how much of each note sounds at each quarter bar of the cycle the lines make together with the
+    scored track's (as _cycle_quarters): each track's notes share its level."""
+    n, every = max(1, int(n)), max(1, int(every or 1))
+    Lq = Q * n * every
+    for P, *_ in lines:
+        Lq = int(np.lcm(Lq, P))
+        if Lq > Q * CYCLE_CAP:
+            Lq = Q * n * every * max(1, CYCLE_CAP // (n * every))
+            break
+    H = np.zeros((Lq, 12))
+    for P, T, g in lines:
+        V = np.array([_share(t) for t in T]).reshape(-1, 12)
+        H += g * V[np.arange(Lq) % P]
+    return H
+
+
+def _quarter_target(state, n, skip=None, lib=None, con=None, every=1):
+    """What each note is worth at each quarter bar of the scored track's loop (n bars, every `every`th time round:
+    n * every bars), from what the other tracks you hear sound there, averaged over the turns of the cycle they all
+    make: ((Q * n * every, 12), (Q * n * every,) the share of turns anything pitched sounds) or (None, None)."""
+    lines, _, target = _cycle_lines(state, skip, lib, con)
+    if not lines:
+        return None, None
+    per = Q * max(1, int(n)) * max(1, int(every or 1))
+    H = _cycle_harm(lines, n, every)
+    tot = H.sum(1)
+    on = np.where(tot > 0)[0]
+    if not len(on):
+        return None, None
+    V = (H[on] / tot[on, None]) @ np.array([[IV[(x - t) % 12] for x in range(12)] for t in range(12)])
+    if target:
+        V[:, [i for i in range(12) if (i - target[0]) % 12 not in _SCALE[target[1]]]] += OUTK
+    W, have = np.zeros((per, 12)), np.zeros(per)
+    np.add.at(W, on % per, V)
+    np.add.at(have, on % per, 1)
+    W /= np.maximum(have, 1)[:, None]
+    return W, have / (len(H) // per)
+
+
+def _shot_line(con, p, target, bpm):
+    """A one-shot or pad track's sample as its hits play it over one turn of its loop: (P (F, 12) the notes of each
+    frame where they sound without any area, w (F,) their weight, pos (F,) where each frame sounds in 16th steps of
+    the turn (n * every bars)), its delay's echoes after it, each quieter by the feedback; or None. A stem part turned
+    into a one-shot: its bars' tones, a beat a frame."""
+    from . import notes as NT
+    n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
+    L, step = 16 * n * every, 15.0 / float(bpm or 100)
+    steps = sorted(int(x) for x in (p["steps"] if p.get("steps") is not None else [0]) if int(x) < 16 * n)
+    if not steps:
+        return None
+    sample = str(p.get("sample") or "")
+    if sample.startswith("stem:"):
+        got, lib = _shot_part(sample), library()
+        if not got or got[0] not in lib or got[1]["stem"] not in PITCHED:
+            return None
+        m, part = lib[got[0]], got[1]
+        ln, at = _line(m, part)
+        M = _tone_masks(m)
+        sh = int(round(got[2])) + int(p.get("off") or 0) + int(round(float(p.get("ct") or 0) / 100))
+        T = max(1, int(round(Q * ln)))
+        P, w = np.zeros((T, 12)), np.zeros(T)
+        for q in range(T):
+            bar = at((q + 0.5) / Q)
+            if bar is not None and bar < len(M) and M[bar].any():
+                P[q] = np.roll(np.asarray(M[bar], float) / M[bar].sum(), sh)
+                w[q] = 1.0
+        hop, rate = 60.0 / float(bpm or 100), 1.0  # (a frame: a beat of the mixer)
+    else:
+        r = _sample_row(con, sample)
+        if r is None:
+            return None
+        got = NT.notes(con).get(sample)
+        sh = _slot_shift(p, target, con) + (NT.crossed(got[1], got[2], p.get("ct")) if got else 0)
+        ln_ = NT.line(sample, got[1] if got else None, CACHE)
+        if ln_ is None or not len(ln_[1]) or not ln_[1].any():  # (unreadable: its notes summed, for as long as it lasts)
+            prof = got[0] if got else np.maximum(np.array(json.loads(r["chroma"]) if r["chroma"] else [0.0] * 12, float), 0)
+            if not np.any(prof):
+                return None
+            T = max(1, int(float(r.get("dur") or 1) / (NT.HOP / NT.SR)))
+            ln_ = (np.tile(prof / prof.sum(), (T, 1)), np.ones(T), NT.HOP / NT.SR)
+        P, w, hop = ln_
+        P = np.roll(P, sh, axis=1)
+        tr = p.get("trim") or [0, 1]
+        if tr[1] - tr[0] > 0.005:
+            i0 = int(float(tr[0]) * len(w))
+            i1 = max(i0 + 1, int(float(tr[1]) * len(w)))
+            P, w = P[i0:i1], w[i0:i1]
+        rate = 2 ** ((_slot_shift(p, target, con) + float(p.get("ct") or 0) / 100) / 12)  # tape-style
+        if p.get("warp"):  # (stretched to its beats, its pitch kept)
+            rate = len(w) * hop / (float(p["warp"]) * 4 * step)
+    if p.get("back"):
+        P, w = P[::-1], w[::-1]
+    # a note held shorter than PASS (as it plays) counts for its share of PASS
+    dom, lead = P.argmax(1), P.max(1) > 0.5
+    k = np.ones(len(w))
+    i = 0
+    while i < len(w):
+        j = i + 1
+        while j < len(w) and dom[j] == dom[i] and lead[j] == lead[i]:
+            j += 1
+        if lead[i] and PASS > 0:
+            k[i:j] = min(1.0, (j - i) * hop / rate / PASS)
+        i = j
+    w = w * k
+    per = hop / rate / step  # 16th steps a frame
+    gate = {int(g): float(v) for g, v in (p.get("gate") or {}).items()}
+    idx, pos = [], []
+    for st in steps:
+        if p.get("hold") and not p.get("warp") and not p.get("back"):
+            later = [x for x in steps if x > st]
+            gap = (later[0] if later else 16 * n if every > 1 else steps[0] + 16 * n) - st
+            f = np.arange(max(1, int(gap / per))) % max(1, len(w))  # (held through, round its loop: the piece again)
+        else:
+            f = np.arange(max(1, int(len(w) * gate.get(st, 1.0))))
+        idx.append(f)
+        pos.append((st + np.arange(len(f)) * per) % L)
+    idx, pos = np.concatenate(idx), np.concatenate(pos)
+    P, w = P[idx], w[idx]
+    dly = float(p.get("dly") or 0) if p.get("dlyOn") is not False else 0.0
+    if dly > 0:  # (its delay's echoes sound too, each quieter by the feedback)
+        gap, fb = 16 * {"1/4": 1 / 4, "1/8": 1 / 8, "3/16": 3 / 16, "1/16": 1 / 16}.get(p.get("dt") or "1/8", 1 / 8), \
+            min(0.95, float(p.get("fb") if p.get("fb") is not None else 0.35))
+        e = [(k, dly * fb ** (k - 1)) for k in range(1, 9) if dly * fb ** (k - 1) >= 0.05]
+        P = np.concatenate([P] + [P for _ in e])
+        w = np.concatenate([w] + [w * g for _, g in e])
+        pos = np.concatenate([pos] + [(pos + k * gap) % L for k, _ in e])
+    return P, w, pos
+
+
+def shift_fits(state, slot, cand, a=None, b=None, con=None, p=None):
+    """How well a one-shot or pad track's sample fits the other tracks at each of cand semitones beyond where it plays
+    now, over the steps [a, b) of a pass (all of it without): {semis: fit}, scored as TONE says, or None when nothing
+    pitched sounds where it plays (or it plays nothing). p: the track as it would be (default: as in the state)."""
+    con = con or _db()
+    p = p if p is not None else (state.get("slots") or {}).get(slot) or {}
+    n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
+    target = target_key(state)
+    W, have = _quarter_target(state, n, skip=slot, con=con, every=every)
+    if W is None:
+        return None
+    got = _shot_line(con, p, target, state.get("bpm") or 100)
+    if got is None:
+        return None
+    P, w, pos = got
+    if a is not None:
+        k = pos % (16 * n)
+        keep = (k >= a) & (k < b)
+        P, w, pos = P[keep], w[keep], pos[keep]
+    q = (pos // 4).astype(int) % len(W)
+    sixteenth = np.floor(pos).astype(int) % 16
+    w = w * np.where(sixteenth % 8 == 0, METER[0], np.where(sixteenth % 4 == 0, METER[1], 1.0)) * have[q]
+    if not w.sum():
+        return None
+    B = W[q]
+    by = np.array([(P * np.roll(B, -d, axis=1)).sum(1) @ w for d in range(12)]) / w.sum()
+    return {int(d): float(by[d % 12]) for d in cand}
+
+
+def _ranked(fits, cand):
+    """{semis: fit} -> {semis: what it is ranked by}: the fit, the track's own pitch a little ahead (STAY), far shifts
+    a little behind (FAR)."""
+    return {d: fits[d] - FAR * abs(d) / 12 + (STAY if d == 0 else DOWN if d < 0 else 0.0) for d in cand
+            if fits.get(d) is not None}
+
+
+def deal_off(state, slot, part, span=7):
+    """The offset a dealt one-shot or pad sample plays at: 0 (its key's shift) unless another shift within `span`
+    fits the other tracks clearly better (DEAL_BY), moment by moment as pitch_options scores it: a filed key can be
+    wrong, and a melody can sit better a fourth away. -> (off, {semis: fit} or None)."""
+    try:
+        cand = list(range(-span, span + 1))
+        fits = shift_fits(state, slot, cand, p=dict(part, off=0, pr=None))
+    except Exception as e:
+        _warn("deal pitch", e)
+        return 0, None
+    if not fits:
+        return 0, None
+    r = _ranked(fits, cand)
+    best = max(r, key=lambda d: (r[d], -abs(d)))
+    return (best if r[best] >= r.get(0, -9) + DEAL_BY else 0), fits
+
+
 def pitch_options(state, slot, a, b, span=5):
-    """What the area [a, b) (16th steps of one pass) of a one-shot, vocal one-shot or pad track can be moved to: the
-    chords of the key of the same kind as the one it plays (a minor chord: the key's minor chords; a single note: the
-    key's notes), within `span` semitones either way, each with how well it would fit the other tracks over the bars
-    the area sounds in (every bar it covers when held, else the bars with hits inside it), best first; and the area
-    as it is. -> {chord, kind, key, now, options: [{semis, chord, deg, fit}], range}. Read only.
+    """What the area [a, b) (16th steps of one pass) of a one-shot, vocal one-shot or pad track can be moved to: every
+    shift from -PR_MAX to PR_MAX semitones, each with how well it would fit the other tracks where the area sounds
+    (shift_fits: the sample's notes moment by moment against what sounds then; the bars' notes summed when nothing
+    pitched sounds there), ranked by that fit with far shifts a little behind (_ranked), best first; each named by
+    the chord or note the sample plays moved there (_sample_chord: a label only). -> {chord, kind, key, now, options:
+    [{semis, chord, deg, fit}], bars, range}. Read only. span: no longer used (every shift is listed).
     A bass, vocals or other track: [a, b) are 16th steps of its loop as it plays (a splice's pieces one after the
     other); the chord is the one its beats in the area hold most (chords: all of them, in order, when it changes: they
     move together), and the fit is the stem fit the dice and the best-fits list use, over those beats."""
@@ -2606,22 +2863,10 @@ def pitch_options(state, slot, a, b, span=5):
         got = ((top[0] + sh) % 12, top[1], "chord") if top else None  # (where it plays without the area)
     else:
         got = _sample_chord(con, p, target) if p.get("sample") else None
-    if got is None:
-        cand = list(range(-span, span + 1))
-    elif not target:
-        cand = list(range(-span, span + 1))
-    else:
-        if got[2] == "note":
-            roots = [(target[0] + iv) % 12 for iv in _SCALE[target[1]]]
-        else:
-            want = _SCALE[target[1]]
-            roots = [(target[0] + iv) % 12 for i, iv in enumerate(want)
-                     if ((want[(i + 2) % 7] - iv) % 12 == 3) == bool(got[1]) and (want[(i + 4) % 7] - iv) % 12 == 7]
-        cand = sorted({((r - got[0] + 6) % 12) - 6 for r in roots} | {0})
-        cand = [d for d in cand if abs(d) <= span or d == 0]
+    cand, shifted = list(range(-PR_MAX, PR_MAX + 1)), False
     if stem:
         bars = sorted(range(a // 16, (b - 1) // 16 + 1))
-        fits = _stem_area_fits(m, p, a, b, sh, cand, tgt)
+        fits = dict(zip(cand, _stem_area_fits(m, p, a, b, sh, cand, tgt)))
     else:
         steps = [int(x) for x in (p.get("steps") if p.get("steps") is not None else [0]) if int(x) < L]
         over = sorted(range(int(a // 16), int(-(-b // 16))))  # (the bars the area lies in)
@@ -2629,12 +2874,15 @@ def pitch_options(state, slot, a, b, span=5):
             bars = over
         else:
             bars = sorted({x // 16 for x in steps if a <= x < b}) or over
-        fits = _area_fits(con, state, slot, p, n, cand, bars, target)
-    opts = []
-    for d, f in zip(cand, fits):
-        lab = _area_label(got, d, target)
-        opts.append(dict(semis=int(d), fit=None if f is None else round(float(f), 3), **lab))
-    opts.sort(key=lambda o: (-(o["fit"] if o["fit"] is not None else 0.5), abs(o["semis"])))
+        fits = shift_fits(state, slot, cand, a, b, con) if p.get("sample") else None
+        shifted = fits is not None
+        if fits is None:  # (nothing pitched sounds where it plays: the bars' notes summed, as before)
+            fits = dict(zip(cand, _area_fits(con, state, slot, p, n, cand, bars, target)))
+    rank = _ranked(fits, cand)
+    full = FIT_FULL if shifted else 1.0  # (the stem fit and the bars' summed fit are 0..1 already)
+    opts = [dict(semis=d, fit=round(min(1.0, max(0.0, rank[d] / full)), 3) if d in rank else None,
+                 **_area_label(got, d, target)) for d in cand]
+    opts.sort(key=lambda o: (-rank.get(o["semis"], 0.5), abs(o["semis"]), o["semis"] > 0))
     here = _area_label(got, now, target)
     out = dict(chord=here["chord"], deg=here["deg"], kind=got[2] if got else None,
                key=(_spelled(target[0], target) + ("m" if target[1] == "minor" else "")) if target else None,

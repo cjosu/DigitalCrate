@@ -204,7 +204,10 @@ Hover over the song for the full name and why that part was picked.
 - **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
   bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
   other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
-  is dealt already tuned: its **ct** box shows the cents (set it to 0 to hear it as recorded).
+  is dealt already tuned: its **ct** box shows the cents (set it to 0 to hear it as recorded). The sample the die
+  deals plays at the key's shift (from the key it is filed in) unless another shift up to 7 semitones away fits
+  clearly better where its hits play, judged note by note as the **Pitch** menu judges it (a filed key can be wrong,
+  and a line can sit better a fourth away): then its **st** box shows that shift.
   Stem parts are chosen the same way, by their bars' chords, and come tuned to the other tracks too. The Taste
   page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for stems).
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
@@ -310,13 +313,19 @@ Hover over the song for the full name and why that part was picked.
   0.25; type anything finer). **◀ reverse** plays the piece backwards. **⇧-click** a hit to have it play
   the first half of the piece, then a quarter, then all of it again. The **Harmonics** switch adds overtones to
   low one-shots.
-- **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another chord of the key. **Pitch**
+- **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another pitch. **Pitch**
   (beside Shape) opens the choices for the whole cycle. For a part only, drag across the
   waveform under the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths (hold **⌥** as you start the drag for a quarter of a 16th, to catch one syllable or note); a Shift-click on a
-  single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
-  chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
-  single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
-  fit with the other tracks first, then **as it is**; the **free** boxes take any shift from -12 to 12 semitones,
+  single step still sets how much of the piece it plays. A menu below the track lists where the area can go: every
+  shift from -12 to 12 semitones, each named by the chord (or note) the sample plays moved there, with its place in
+  the key (Ab, III in F minor; Db, bII in C) and its shift, best fit with the other tracks first. The fit follows the
+  sample note by note: what it plays at each moment (where its hits, trim, warp and tape speed put it, and its delay's
+  echoes) against what the other tracks you hear play then, so a sung line is judged as a line and a held note
+  counts for the chord it is held over. A note on a chord tone, or a fifth, third or sixth from one, fits; a 9th or
+  11th fits fairly; a semitone or a tritone from what sounds does not; notes outside the key count a little against.
+  The pitch it plays at now stays first unless another fits clearly better, shifts down go a little ahead of shifts up,
+  and far shifts (an octave changes the sound, not the harmony) fall behind. The best 8 show, with **as it is**
+  wherever it ranks; **all 25** lists every shift. The **free** boxes take any shift from -12 to 12 semitones,
   with cents on top (2 st and 25 ct is +2.25 st; 0 st and -40 ct is -0.4 st), and **clear** puts the area back.
   Picking a chord sets whole semitones and puts the cents back to 0. Chord names and the fit go by the nearest
   semitone (an area at +0.4 st still plays the chord it played), while the sound is shifted by the exact amount. The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end a quarter step at a time, the area going with them; a fine area is named by the points it begins and ends at (1.3.1½: bar 1, beat 3, halfway into its first 16th). An area shifts
@@ -329,9 +338,9 @@ Hover over the song for the full name and why that part was picked.
   a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
   **Bass, vocals and other tracks** have pitch areas too. **Pitch** (at the end of the track's effects row) opens the
   choices for the whole loop. For a part only, **Shift-drag** along the waveform inside the loop, snapped to beats
-  (Shift-click: one beat); a plain drag still moves the loop. The choices are the chords of the key like the one the
-  area's bars hold most (an area across a chord change names them all; they move together), scored with the same
-  fit as **Best fits**. The part is rendered again with the area at its pitch, the same length, with a 30 ms
+  (Shift-click: one beat); a plain drag still moves the loop. The choices are every shift from -12 to 12, named by
+  where the chord the area's bars hold most lands (an area across a chord change names them all; they move
+  together), scored with the same fit as **Best fits**. The part is rendered again with the area at its pitch, the same length, with a 30 ms
   crossfade at each edge; the old loop plays until the new one is ready. The area shows as a band along the bottom of
   the loop (on a splice, wherever the pieces play those beats); click it to change it. Moving or resizing the loop or
   the splice keeps the areas on the same beats of the loop (cut to its new length); a new part from the die or
