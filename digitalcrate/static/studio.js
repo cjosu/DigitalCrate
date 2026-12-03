@@ -5202,7 +5202,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const rkPoolNow=()=>{if(!rkPool||rkPool.n!==S.length||rkPool.d!==TASTE.disliked.size){const list=S.map((s,i)=>i).filter(i=>S[i][F_.cat]==='Percussion'&&S[i][F_.kind]==='oneshot'&&!TASTE.disliked.has(S[i][F_.path]));
    rkPool={n:S.length,d:TASTE.disliked.size,list,at:new Map(list.map(i=>[S[i][F_.path],i])),loops:S.map((s,i)=>i).filter(i=>S[i][F_.cat]==='Percussion'&&S[i][F_.kind]==='loop'&&!TASTE.disliked.has(S[i][F_.path]))}}return rkPool};
  const rkHits=()=>rkPoolNow().list,rkAt=()=>rkPoolNow().at,rkName=i=>`${S[i][F_.artist]||''} — ${S[i][F_.title]||''}`;
- const rkPad=(i,n,empty)=>{const kind=rkKind(S[i][F_.sub]);return Object.assign({sample:S[i][F_.path],name:rkName(i),kind,db:0,mute:false,_new:1},empty?{steps:[],vel:{}}:rkStarter(kind,n))};  // (_new: it starts on the hit once loaded)
+ // a new pad has no steps: you place them (✨ starter in Edit writes a pattern from the pad types)
+ const rkPad=i=>({sample:S[i][F_.path],name:rkName(i),kind:rkKind(S[i][F_.sub]),db:0,mute:false,_new:1,steps:[],vel:{}});  // (_new: it starts on the hit once loaded)
  // the kit recommender (drumkit.complete, the drum lane's "complete the kit"): hits of these kinds that sound as if
  // recorded with these paths -> {kind: [library index, best first]} ({} when it can't say)
  async function rkSuggest(paths,kinds,per=6){try{const r=await api('api/drumkit',{paths,kinds,per}),at=rkAt(),out={};(r.missing||[]).forEach(m=>{out[m.kind]=m.picks.map(q=>at.get(q.path)).filter(i=>i!=null)});return out}catch(e){return {}}}
@@ -5221,14 +5222,23 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // the core of a kit a song's hits leave out (a kick, a snare or clap, a hat): the recommender's picks, recorded alike
  async function rkComplete(pads,n,rnd=Math.random){const have=new Set(pads.map(x=>x.kind)),want=['kick',have.has('clap')?null:'snare','hat'].filter(k=>k&&!have.has(k));
   if(!want.length||!pads.length||pads.length>=RK_MAX)return [];const sug=await rkSuggest(pads.map(x=>x.sample),want,6),in_=new Set(pads.map(x=>x.sample));
-  return want.map(k=>{const c=(sug[k]||[]).filter(i=>!in_.has(S[i][F_.path])).slice(0,3);return c.length?rkPad(c[Math.floor(rnd()*c.length)],n):null}).filter(Boolean)}
+  return want.map(k=>{const c=(sug[k]||[]).filter(i=>!in_.has(S[i][F_.path])).slice(0,3);return c.length?rkPad(c[Math.floor(rnd()*c.length)]):null}).filter(Boolean)}
+ // the die swaps the sounds, never your beats: every pad you placed hits on comes back as a pad of the same kind with
+ // the same steps (their strengths, flams, name, choke group and level), playing the new kit's drum of that kind, else
+ // the kit recommender's, else any hit of that kind in the library, else its own. The kit's other pads come empty.
+ async function rkKeepPlaced(pads,placed,rnd=Math.random){if(!placed.length)return pads;const free=pads.slice(),out=[],need=[];
+  placed.forEach(w=>{const j=free.findIndex(x=>x.kind===w.kind);if(j>=0)out.push([w,free.splice(j,1)[0]]);else need.push(w)});
+  if(need.length){const in_=new Set(pads.map(x=>x.sample)),sug=await rkSuggest(pads.map(x=>x.sample),[...new Set(need.map(w=>w.kind))],6);
+   need.forEach(w=>{let c=(sug[w.kind]||[]).filter(i=>!in_.has(S[i][F_.path])).slice(0,3);if(!c.length)c=rkHits().filter(i=>rkKind(S[i][F_.sub])===w.kind&&!in_.has(S[i][F_.path]));
+    const x=c.length?rkPad(c[Math.floor(rnd()*c.length)]):{...w,steps:[],vel:{}};in_.add(x.sample);out.push([w,x])})}
+  out.forEach(([w,x])=>{x.steps=w.steps.slice();x.vel={...(w.vel||{})};x.db=w.db||0;x.mute=!!w.mute;rkSet(x,'flam',w.flam&&w.flam.slice());rkSet(x,'label',w.label);rkSet(x,'choke',w.choke)});
+  return [...out.map(o=>o[1]),...free].slice(0,RK_MAX)}
  async function rackRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role')return;
   const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&[1,2,4].includes(old.n)?old.n:1,deal=rkDeal(rec.slice(-20));
   const keep=old?{db:old.db,mute:old.mute,solo:old.solo,eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,_c:old._c,every:old.every,swing:old.swing,human:old.human,seed:old.seed,tall:old.tall}:{db:-2};
   let pads=[],artist='',title='';
-  if(deal){const was={};((old&&old.pads)||[]).forEach(x=>{if(!was[x.kind]&&(x.steps||[]).length)was[x.kind]=x});  // the die swaps the sounds: a pattern you have stays with its kind of drum
-   pads=deal.hits.map(i=>rkPad(i,n));pads.push(...await rkComplete(pads,n));rkSort(pads);
-   pads.forEach(x=>{const w=was[x.kind];if(w){x.steps=w.steps.slice();x.vel={...(w.vel||{})};rkSet(x,'flam',w.flam&&w.flam.slice());rkSet(x,'label',w.label);rkSet(x,'choke',w.choke)}});
+  if(deal){pads=deal.hits.map(i=>rkPad(i,n));pads.push(...await rkComplete(pads,n));
+   pads=await rkKeepPlaced(pads,((old&&old.pads)||[]).filter(x=>(x.steps||[]).length));rkSort(pads);
    artist=S[deal.hits[0]][F_.artist]||'';title=S[deal.hits[0]][F_.title]||'';rec.push(deal.tid);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}}
   else if(!quiet)toast('no drum hits in the library yet: an empty rack (add pads with Edit)');
   MX.slots[id]=Object.assign(keep,{stem:'rack',pads,n,every:keep.every||1,artist,title,since:performance.now(),_next:null});
@@ -5434,7 +5444,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function rkFindUse(id){const p=MX.slots[id],f=MX.rkFind;if(!p?.pads||!f||!f.missing)return;const at=rkAt(),n=p.n||1;let k=0;
   f.missing.filter(m=>f.all||!m.have).forEach(m=>{const vis=m.picks.filter(q=>!f.hidden.has(q.path)&&at.has(q.path)&&!p.pads.some(x=>x.sample===q.path)),o=Math.min(f.off[m.kind]||0,Math.max(0,vis.length-3)),q=vis[o];if(!q)return;const i=at.get(q.path);
    const x=p.pads.find(x=>x.kind===m.kind&&x.sample!==f.anchor);if(x){Object.assign(x,{sample:q.path,name:rkName(i),_buf:null,_new:1});['takes','pins','order','seed','start','end','_tk','_tkk'].forEach(z=>delete x[z]);k++}
-   else if(p.pads.length<RK_MAX){p.pads.push(rkPad(i,n,p.pads.some(y=>y.kind===m.kind&&y.steps.length)));k++}});
+   else if(p.pads.length<RK_MAX){p.pads.push(rkPad(i));k++}});
   rkSort(p.pads);MX.rkPe=null;hpush(id);rkChanged(id,true);toast(k?`${k} pad${k===1?'':'s'} from the kit finder`:'nothing new to take')}
  // slice into pads: a drum loop cut at its hits, a pad a hit on the step where it falls (the drum lane's sliceLoop)
  async function rkSlice(id,i){const p=MX.slots[id],s=S[i];if(!p?.pads||!s)return;let r;try{r=await api('api/slices?path='+encodeURIComponent(s[F_.path])+'&n=16')}catch(e){toast("couldn't slice it: "+e.message);return}
@@ -5461,9 +5471,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.rkfmore){const [,kind,d]=ds.rkfmore.split('|'),f=MX.rkFind;if(f){f.off[kind]=Math.max(0,(f.off[kind]||0)+(+d));draw()}return}
   if(ds.rkfsteer){const [id,kind,q]=ds.rkfsteer.split('|'),f=MX.rkFind;if(!f)return;if(f.steer[kind]===q)delete f.steer[kind];else f.steer[kind]=q;rkFind(id,true);return}
   if(ds.rkfadd){const id=MX.rkFind?.id,p=MX.slots[id],i=+ds.rkfadd;if(!p?.pads||!S[i])return;if(p.pads.length>=RK_MAX){toast(`a rack holds ${RK_MAX} pads`);return}if(p.pads.some(x=>x.sample===S[i][F_.path]))return;
-   const kind=rkKind(S[i][F_.sub]);p.pads.push(rkPad(i,p.n||1,p.pads.some(x=>x.kind===kind&&x.steps.length)));rkChanged(id,true);rkFind(id,true);return}
+   const kind=rkKind(S[i][F_.sub]);p.pads.push(rkPad(i));rkChanged(id,true);rkFind(id,true);return}
   if(ds.rkadd){const [id,i]=ds.rkadd.split(':'),p=MX.slots[id];if(!p?.pads||p.pads.length>=RK_MAX||!S[+i])return;const kind=rkKind(S[+i][F_.sub]);
-   p.pads.push(rkPad(+i,p.n||1,p.pads.some(x=>x.kind===kind)));if(!p.artist&&!p.title){p.artist=S[+i][F_.artist]||'';p.title=S[+i][F_.title]||''}rkChanged(id,true);return}
+   p.pads.push(rkPad(+i));if(!p.artist&&!p.title){p.artist=S[+i][F_.artist]||'';p.title=S[+i][F_.title]||''}rkChanged(id,true);return}
   if(ds.rkslice){const [id,i]=ds.rkslice.split(':');rkSlice(id,+i);return}
   const a=at(ds.rkstep||ds.rkplay||ds.rkswap||ds.rkmute||ds.rkrm||ds.rkpe||ds.rkkit||ds.rkcopy||ds.rkpaste||ds.rktakes||ds.rktkplay||ds.rktkmain||ds.rktkseed||ds.rkunpin||ds.rktkoff||ds.rkpstart||ds.rkpend);if(!a.x)return;const x=a.x;
   if(ds.rkstep){const s=a.k,on=x.steps.includes(s),nt=1+(x.takes||[]).length,add=()=>{if(!x.steps.includes(s))x.steps=[...x.steps,s].sort((u,v)=>u-v)};
@@ -5812,7 +5822,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(d.lyuntag)return lyApi('layer_tags',{id:x.id,tags:x.tags.filter(t=>t!==d.t)});
    if(d.lyunfav)return lyApi('layer_unfav',{id:x.id})})}
  document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('.tabs button'))setTimeout(lyVis,0)},true);
- window.CRATE.TR=TRACKS;window.CRATE.mxSig=sig;window.CRATE.MX=MX;window.CRATE.mxState=state;window.CRATE.mxSave=save;window.CRATE.mxRoll=roll;window.CRATE.mxRollAll=rollAll;window.CRATE.mxPlay=play;window.CRATE.mxSync=sync;window.CRATE.lyPut=lyPut;window.CRATE.lyKey=lyKey;window.CRATE.mxRefreshSongs=refreshSongs;Object.assign(window.CRATE,{rkPlan,rkPasses,rackPads,rkComplete,rkSlice})}
+ window.CRATE.TR=TRACKS;window.CRATE.mxSig=sig;window.CRATE.MX=MX;window.CRATE.mxState=state;window.CRATE.mxSave=save;window.CRATE.mxRoll=roll;window.CRATE.mxRollAll=rollAll;window.CRATE.mxPlay=play;window.CRATE.mxSync=sync;window.CRATE.lyPut=lyPut;window.CRATE.lyKey=lyKey;window.CRATE.mxRefreshSongs=refreshSongs;Object.assign(window.CRATE,{rkPlan,rkPasses,rackPads,rkComplete,rkSlice,rkStarter})}
 // ---------- sliders: keep each one's fill (--a .. --b, see studio.css) in step with its value. The fill runs from the
 // minimum, or from zero when the range spans it (EQ, tune, dB), so "all the way down" and "0" both look off.
 {const paint=el=>{const mn=+el.min||0,mx=el.max===''?100:+el.max,v=+el.value,span=mx-mn||1,p=Math.max(0,Math.min(1,(v-mn)/span)),z=mn<0&&mx>0?(0-mn)/span:0;

@@ -142,7 +142,8 @@ Hover over the song for the full name and why that part was picked.
   length.
 - **Drum rack tracks.** **＋ add slot → drum rack** adds a step sequencer of drum hits with the drum lane's
   features. It is dealt a kit from one song's hits (a kick, a snare or clap, a hat where the song has one, and up
-  to three more) with a starter pattern; when the song lacks a kick, a snare or a hat, the kit finder adds the one
+  to three more), with no steps: you place the beats (**starter** in Edit writes a pattern if you want one). When
+  the song lacks a kick, a snare or a hat, the kit finder adds the one
   that sounds most like the rest. Pads start on their hit and play as they are (never shifted to the key), on the
   mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay, reverb), and through Glue with Drums
   and Tops.
@@ -181,7 +182,9 @@ Hover over the song for the full name and why that part was picked.
     its pads and pattern, and **rename** and **×** (delete) ask first. Each change is a step of ↶ ↷ and undo.
     **drum rack from a saved beat** beside **＋ add slot** starts a new rack track with a beat.
   - The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time. The
-    track's die and **all** deal another kit and keep your pattern, names and flams with each kind of drum (**Keep on
+    track's die and **all** deal another kit and keep every beat you placed: each pad with steps comes back as a pad
+    of the same kind with the same steps, strengths, flams, name, choke group and level, playing the new kit's drum
+    of that kind (or the kit finder's when the new kit has none). The kit's other pads come empty (**Keep on
     "all"** keeps the rack). Snapshots, undo, ↶ ↷, duplicate and saving keep everything. It has no harmony, so the
     fit and the best-fits lists pass over it. In **▶ play strip** it comes in, changes and goes out with its layer's
     transition like any other layer, playing its pattern as one loop rendered on the server. In the Live set it is,
