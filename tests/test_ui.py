@@ -2893,7 +2893,7 @@ def test_old_drums_parts_in_a_full_mixer(site, page):
       Storage.prototype.setItem=()=>{}})()""")   # (the page being left mustn't autosave over it: a render may still be finishing)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.order.length===13", timeout=60000)   # 8 tracks, 5 of them old Drums
-    assert page.locator("#mxadd").count() == 1                                       # (36 tracks at most now: room for more)
+    assert page.locator("#mxadd").count() == 1                                       # (48 tracks at most now: room for more)
 
 
 VDUCK_AUDIO = """async () => {
@@ -5034,6 +5034,18 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.press("[data-mxprn]", "Enter")
     page.wait_for_function(f"(CRATE.MX.slots['{os}'].pr||[]).length===1&&CRATE.MX.slots['{os}'].pr[0][2]===-7")
     assert "-7 st" in page.inner_text("#toast")
+    page.fill("[data-mxprn]", "2"); page.fill("[data-mxprc]", "25")                # cents on top: stored to a cent, shown so
+    page.evaluate("CRATE.mxSync()"); page.wait_for_timeout(600)
+    assert page.input_value("[data-mxprc]") == "25"                                   # (kept through a redraw too)
+    page.press("[data-mxprc]", "Enter")
+    page.wait_for_function(f"(CRATE.MX.slots['{os}'].pr||[]).length===1&&CRATE.MX.slots['{os}'].pr[0][2]===2.25")
+    assert "+2 st +25 ct" in page.inner_text("#toast")
+    assert page.evaluate(f"JSON.parse(localStorage.getItem('dcStems')).slots['{os}'].pr[0][2]") == 2.25
+    assert "+2 st +25 ct" in page.get_attribute(f'[data-mxrow="{os}"] .mxprb', "title")
+    assert page.input_value("[data-mxprn]") == "2" and page.input_value("[data-mxprc]") == "25"
+    page.fill("[data-mxprn]", "0"); page.fill("[data-mxprc]", "-40"); page.click("[data-mxprfree]")
+    page.wait_for_function(f"CRATE.MX.slots['{os}'].pr[0][2]===-0.4")
+    assert "0 st −40 ct" in page.inner_text("#toast")
     page.evaluate(f"(b=>{{const p=CRATE.MX.slots['{os}'];if(b)p.pr=b;else delete p.pr;CRATE.MX.pr=null;CRATE.mxSync()}})({{before}})".replace("{before}", before))
     page.wait_for_function("!CRATE.MX.pr")
     page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
@@ -5256,17 +5268,28 @@ def test_a_drum_rack_track(site, page):
     page.click("[data-rkadd]")
     page.wait_for_function(f"{slot}.pads.length==={n + 1}&&{slot}.pads.every(x=>x._buf)", timeout=30000)
     assert page.evaluate(f"{slot}.pads[{n}].steps.length") == 0                      # a second pad of a kind comes without a pattern
+    pre = page.evaluate(f"{slot}.pads[{n}].sample")
     page.click(f'[data-rkswap="{rid}:{n}"]')                                          # a pad's own die: another hit of its kind
+    assert page.locator(f'[data-rkswap="{rid}:0"].trdie, [data-rkout="{rid}:0"].trdie').count() == 2   # the dice look and tilt like every other die
     page.wait_for_function(f"{slot}.pads.every(x=>x._buf)", timeout=30000)
     assert len(set(page.evaluate(f"{slot}.pads.map(x=>x.sample)"))) == n + 1
+    page.click(f'[data-mxhist="{rid}:-1"]')                                          # ↶ undoes the roll, as for any die
+    page.wait_for_function(f"{slot}.pads[{n}].sample==={pre!r}&&{slot}.pads.every(x=>x._buf)", timeout=30000)
     page.click(f'[data-rkrm="{rid}:{n}"]')
     assert page.evaluate(f"{slot}.pads.length") == n
-    page.select_option(f'[data-rkwide="{rid}"]', "1")                                # pad dice: from the whole library
-    assert page.evaluate(f"{slot}.wide") is True and "whole library" in page.get_attribute(f'[data-rkswap="{rid}:0"]', "title")
-    page.click(f'[data-rkswap="{rid}:0"]')
+    before = page.evaluate(f"{slot}.pads[0].sample")
+    page.click(f'[data-rkout="{rid}:0"]')                                             # the other die: a hit from another song
+    page.wait_for_function(f"{slot}.pads[0].sample!=={before!r}||/in other songs/.test(document.getElementById('toast').textContent)", timeout=10000)
+    assert not page.evaluate("document.getElementById('toast').hidden")               # either way it says what happened
     page.wait_for_function(f"{slot}.pads.every(x=>x._buf)", timeout=30000)
-    page.select_option(f'[data-rkwide="{rid}"]', "")
-    assert page.evaluate(f"{slot}.wide") is None and "same song" in page.get_attribute(f'[data-rkswap="{rid}:0"]', "title")
+    assert "other song" in page.get_attribute(f'[data-rkout="{rid}:0"]', "title")
+    page.click(f'[data-rkpe="{rid}:0"]')                                              # tune: semitones and the cents between
+    for sel, v in ((f'[data-rktune="{rid}:0"]:not([data-fine])', "2"), (f'[data-rktune="{rid}:0"][data-fine]', "-25")):
+        page.fill(sel, v); page.dispatch_event(sel, "input"); page.dispatch_event(sel, "change")
+    assert page.evaluate(f"{slot}.pads[0].tune") == 1.75 and "+2 st −25 ct" in page.inner_text(".mxrkpe")
+    page.fill(f'[data-rktune="{rid}:0"]:not([data-fine])', "0"); page.dispatch_event(f'[data-rktune="{rid}:0"]:not([data-fine])', "input")
+    assert page.evaluate(f"{slot}.pads[0].tune") == -0.25
+    page.evaluate(f"delete {slot}.pads[0].tune"); page.click(f'[data-rkpe="{rid}:0"]')
     before = page.evaluate(f"{slot}.pads[0].steps")
     page.select_option(f'[data-rklen="{rid}"]', "2")                                  # twice as long: the pattern comes round again
     assert page.evaluate(f"{slot}.pads[0].steps") == before + [s + 16 for s in before] and page.evaluate(f"{slot}.n") == 2

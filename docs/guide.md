@@ -130,7 +130,7 @@ Hover over the song for the full name and why that part was picked.
   on steps of a cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp;
   ↶ brings the loop back. **Keep on “all”** locks the part. **Duplicate** copies the track and its settings right
   below. **Empty this track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-  **＋ add slot** adds another track, up to 36. A **vocal one-shot** track is a one-shot track that is dealt voices
+  **＋ add slot** adds another track, up to 48. A **vocal one-shot** track is a one-shot track that is dealt voices
   only (Vocals and Vocal Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
@@ -157,9 +157,9 @@ Hover over the song for the full name and why that part was picked.
     (up to ±15%), the same every time round and in the export. **×2** doubles the cycle (1, 2, 4 bars) with the
     pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
   - **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
-    is kept with the rack and is the pad's name when exported), its own die (another hit of that kind from the same
-    song, or the one that sounds most like the kit when the song has no more; set **pad dice: whole library** at the
-    top of Edit to draw from every drum hit of that kind instead), level, mute and remove. Click the
+    is kept with the rack and is the pad's name when exported), two dice: **song** (another hit of that kind from the
+    same song, or the one that sounds most like the kit when the song has no more) and **other** (another hit of
+    that kind from any other song in the library), level, mute and remove. Click the
     pad's sample name (▸) for its settings: its kind, the start and end (drag the lines on its picture, **to the
     hit**, **from 0**, **full length**), tune (tape-style), decay, choke group, **takes (round robin)** (in turn or
     shuffled, ▶ each, ★ makes one the pad's own, unpin, takes off), **copy steps** and **paste steps** (onto any pad
@@ -316,8 +316,10 @@ Hover over the song for the full name and why that part was picked.
   single step still sets how much of the piece it plays. A menu below the track lists where the area can go: the
   chords of the key of the same kind as the one the sample plays (a minor chord goes to the key's minor chords; a
   single note to the key's notes), each named with its place in the key (Ab, III in F minor) and its shift, best
-  fit with the other tracks first, then **as it is**; a **free** box takes any shift from -12 to 12 semitones, and
-  **clear** puts the area back. The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end a quarter step at a time, the area going with them; a fine area is named by the points it begins and ends at (1.3.1½: bar 1, beat 3, halfway into its first 16th). An area shifts
+  fit with the other tracks first, then **as it is**; the **free** boxes take any shift from -12 to 12 semitones,
+  with cents on top (2 st and 25 ct is +2.25 st; 0 st and -40 ct is -0.4 st), and **clear** puts the area back.
+  Picking a chord sets whole semitones and puts the cents back to 0. Chord names and the fit go by the nearest
+  semitone (an area at +0.4 st still plays the chord it played), while the sound is shifted by the exact amount. The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end a quarter step at a time, the area going with them; a fine area is named by the points it begins and ends at (1.3.1½: bar 1, beat 3, halfway into its first 16th). An area shifts
   the part of the sound that lies under it and leaves its timing alone (each shift is rendered; until the render has
   come, a moment, it plays faster or slower instead): a hit starts at the pitch of the area it starts in and, held
   or just ringing, changes pitch where an area begins or ends, going on from where the sample had got to, with a
@@ -336,7 +338,8 @@ Hover over the song for the full name and why that part was picked.
   another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks. The
   Ableton export renders the areas into the parts, as you hear them here (**areas rendered**). **areas editable**
   instead writes each as a step in the clip's Transposition envelope (Clip View, Envelopes, Clip, Transposition),
-  which you can move or change in Live; Live's Complex Pro warping then does the shift, so it sounds different.
+  which you can move or change in Live (an area with cents is written as its exact value, such as 2.25); Live's
+  Complex Pro warping then does the shift, so it sounds different.
 - **⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. In
   Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its

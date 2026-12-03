@@ -655,6 +655,12 @@ def test_parts_take_fractions_of_a_semitone_and_drums_take_your_offset(tmp_path,
                                            bass=dict(stem="bass", track=2, bar0=0, n=2, off=1)))
     i = stems.info(st)["slots"]
     assert i["drums"]["semis"] == 2 and i["bass"]["semis"] == -1
+    # a pitch area of +0.4 st sounds so, but its notes are named by the nearest semitone: the harmony as without it
+    near = dict(st, slots=dict(st["slots"], bass=dict(st["slots"]["bass"], pr=[[0, 32, 0.4]])))
+    up, one = (dict(st, slots=dict(st["slots"], bass=dict(st["slots"]["bass"], pr=[[0, 32, v]]))) for v in (0.6, 1))
+    assert stems.info(near)["slots"]["bass"]["pr"][0]["semis"] == 0.4
+    (W0, _), (W4, _), (W6, _), (W1, _) = (stems._cycle_long(x, 2) for x in (st, near, up, one))
+    assert np.allclose(W0, W4) and np.allclose(W1, W6) and not np.allclose(W0, W1)
 
 
 def test_a_cached_legacy_loop_survives_a_missing_stem(tmp_path, monkeypatch):
@@ -859,6 +865,12 @@ def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatc
         assert len({e.get("Id") for e in env.iter("FloatEvent")}) == len(ev)
         assert c.find("IsWarped").get("Value") == "true" and c.find("WarpMode").get("Value") == "6"
         assert c.find("SampleRef/FileRef/Path").get("Value").rsplit("/", 1)[-1] in dry
+    A["slots"]["other"]["pr"] = [[0, 8, 2.25], [8, 16, -0.4]]                # cents: the exact value, rendered or in the envelope
+    r = stems.export("Unit pitch", 100, "C", [A], reveal=False, areas="live")
+    (env,) = [e for e in _live_set(dest / r["als"]).iter("ClipEnvelope")]
+    assert [float(e.get("Value")) for e in env.iter("FloatEvent")] == [2.25, 2.25, -0.4, -0.4, 0]
+    r = stems.export("Unit pitch", 100, "C", [A], reveal=False)
+    assert r["areas"] == 2 and len(names()) == 3                             # (its own render: another file again)
     with pytest.raises(ValueError):
         stems.export("Unit pitch", 100, "C", [A], reveal=False, areas="both")
 
@@ -2785,6 +2797,23 @@ def test_pitch_areas_are_kept_clean():
     assert [stems._pr_at(pr, s) for s in (0, 15, 16, 32, 47, 48)] == [3, 3, 0, -2, -2, 0]
 
 
+def test_pitch_areas_to_a_cent():
+    """An area's shift can be a fraction of a semitone, kept to a cent, at most an octave; whole semitones stay whole
+    numbers (so old areas read, key the render cache and compare as before); as text and back. A tiny shift is none."""
+    from digitalcrate import stems
+    got = stems.clean_pr([[0, 16, 2.254], [16, 32, 3.0], [32, 48, -0.4], [48, 56, 0.001], [56, 64, 12.5]], 64)
+    assert got == [[0, 16, 2.25], [16, 32, 3], [32, 48, -0.4], [56, 64, 12]] and isinstance(got[1][2], int)
+    assert stems.clean_pr([[0, 8, 2.25], [8, 16, 2.25], [16, 24, 2.26]], 32) == [[0, 16, 2.25], [16, 24, 2.26]]
+    assert stems.clean_pr([[0.5, 4, -0.4]], 16) == [[0.5, 4, -0.4]] and stems.clean_pr([[0, 4, "1.5"]], 16, whole=True) == [[0, 4, 1.5]]
+    pr = [[0, 16, 2.25], [16, 32, 3], [32, 48, -0.4], [48, 52, -2.05]]
+    assert stems.pr_key(pr) == "0-16+2.25,16-32+3,32-48-0.4,48-52-2.05" and stems.parse_pr(stems.pr_key(pr)) == pr
+    assert stems.pr_key([[0, 16, 3.0], [32, 48, -2]]) == "0-16+3,32-48-2"         # (whole: as before)
+    assert all(isinstance(r[2], int) for r in stems.parse_pr("0-16+3,32-48-2"))
+    assert [stems._pr_at(pr, s) for s in (0, 16, 32, 50, 60)] == [2.25, 3, -0.4, -2.05, 0]
+    assert stems._area_label((0, False), 0.4, (0, "major"))["chord"] == stems._area_label((0, False), 0, (0, "major"))["chord"]
+    assert stems._area_label((0, False), 1.75, (0, "major"))["chord"] == stems._area_label((0, False), 2, (0, "major"))["chord"]
+
+
 def test_pitch_areas_to_a_quarter_step(tmp_path, monkeypatch):
     """A one-shot or pad track's areas can begin and end on a quarter of a step: kept to quarters, whole numbers staying
     whole (so whole-step areas read and key as before), as text and back; a stem's areas (whole=True) are cut to whole
@@ -2851,6 +2880,9 @@ def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypat
     assert moved != plain and len(z) == sf.info(str(plain)).frames == 2 * B
     peak = lambda a: np.argmax(np.abs(np.fft.rfft(a * np.hanning(len(a))))) * sr / len(a)
     assert abs(peak(z[2000:B - 2000]) - 440) < 5 and abs(peak(z[B + 2000:2 * B - 2000]) - 523.25) < 5
+    fine = stems.render(1, "other", 0, 2, 100, pr=[[16, 32, 2.5]])           # cents: at the exact shift, its own file
+    zf = sf.read(str(fine))[0][:, 0]
+    assert fine not in (plain, moved) and abs(peak(zf[B + 2000:2 * B - 2000]) - 440 * 2 ** (2.5 / 12)) < 5
     w = round(0.025 * sr)
     rms = lambda c: np.sqrt(np.mean(np.take(z, np.arange(c - w // 2, c + w // 2), mode="wrap") ** 2))
     ref = rms(B // 2)

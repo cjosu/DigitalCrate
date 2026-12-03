@@ -1816,9 +1816,17 @@ def _sample_slots(state, skip=None):
 # ---------------------------------------------------------------- pitch areas
 # A one-shot, vocal one-shot or pad track can have areas of its cycle played at another pitch: "pr", a list of
 # [a, b, semis] with a, b in 16th steps of one pass of the track's loop (16 * n) and semis added on top of the shift it
-# plays at anyway (the key, your semitones and cents). pitch_options lists the chords of the key an area can go to.
+# plays at anyway (the key, your semitones and cents): to a cent (2.25: up 2 st 25 ct). pitch_options lists the chords
+# of the key an area can go to.
 
 PR_MAX = 12  # semitones an area can move, either way
+
+
+def _pr_s(v):
+    """An area's shift, to a cent: a whole number where it is one (so whole-semitone areas read, write and key the
+    render cache as they always did)."""
+    v = round(float(v), 2)
+    return int(v) if v == int(v) else v
 
 
 def _pr_n(v):
@@ -1837,7 +1845,7 @@ def clean_pr(pr, L, whole=False):
     rows = []
     for x in pr or ():
         try:
-            a, b, sm = float(x[0]), float(x[1]), int(round(float(x[2])))
+            a, b, sm = float(x[0]), float(x[1]), _pr_s(x[2])
             a, b = (int(a), int(b)) if whole else (_pr_n(a), _pr_n(b))
         except (TypeError, ValueError, IndexError, OverflowError):
             continue
@@ -1857,24 +1865,24 @@ def clean_pr(pr, L, whole=False):
 
 
 def pr_key(pr):
-    """'0-16+3,32-48-2': the areas as text (parse_pr reads it back); a quarter step as '8.5-9.25+12'."""
-    return ",".join(f"{_pr_n(a)}-{_pr_n(b)}{int(sm):+d}" for a, b, sm in pr or ())
+    """'0-16+3,32-48-2': the areas as text (parse_pr reads it back); a quarter step as '8.5-9.25+12', cents as '0-16+2.25'."""
+    return ",".join(f"{_pr_n(a)}-{_pr_n(b)}{_pr_s(sm):+}" for a, b, sm in pr or ())
 
 
 def parse_pr(text):
     out = []
     for t in str(text or "").split(","):
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)([+-]\d+)", t.strip())
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)", t.strip())
         if m:
-            out.append([_pr_n(m[1]), _pr_n(m[2]), int(m[3])])
+            out.append([_pr_n(m[1]), _pr_n(m[2]), _pr_s(m[3])])
     return out
 
 
 def _pr_at(pr, step):
-    """The semitones the area holding this 16th step adds (0 outside every area)."""
+    """The semitones the area holding this 16th step adds (0 outside every area), to a cent (_pr_s)."""
     for a, b, sm in pr or ():
         if a <= step < b:
-            return int(sm)
+            return _pr_s(sm)
     return 0
 
 
@@ -2000,18 +2008,19 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
     for m, p, semis, tq, ct in parts:
         ln, at = _line(m, p)
         M, P = _tone_masks(m), max(1, int(round(Q * ln)))
-        sh = semis + _named(tq, ct, cents)  # (a retune the short way past the others' grid lands a semitone off)
+        # (a retune the short way past the others' grid lands a semitone off; an area's cents count as a retune does)
+        sh = lambda r: semis + round(r) + _named(tq, ct + 100 * (r - round(r)), cents)
         pr = clean_pr(p.get("pr"), round(16 * ln), whole=True) if p.get("pr") else ()
         tones = []
         for q in range(P):  # (in a pitch area: moved as the render moves it, by the step in the middle of the beat)
             b, r = at((q + 0.5) / Q), _pr_at(pr, q * 4 + 2)
-            tones.append(set() if b is None or b >= len(M) else {(int(i) + sh + r) % 12 for i in np.where(M[b])[0]})
+            tones.append(set() if b is None or b >= len(M) else {(int(i) + sh(r)) % 12 for i in np.where(M[b])[0]})
         if p.get("back"):  # (played backwards: the same beats, last first)
             tones.reverse()
         lines.append((P, tones))
     for m, part, c, tq, p in shots:
         ln, at = _line(m, part)
-        M, sh = _tone_masks(m), _named(tq, c, cents)
+        M, sh = _tone_masks(m), lambda r: round(r) + _named(tq, c + 100 * (r - round(r)), cents)  # (an area's cents: as a retune)
         pn, ev = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
         P = Q * pn * ev
         tones = [set() for _ in range(P)]
@@ -2029,7 +2038,7 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
             for d in range(end):
                 bar = at(a * ln + (d + 0.5) / Q * rate)
                 if bar is not None and bar < len(M):
-                    tones[(s * Q // 16 + d) % P] |= {(int(i) + sh + r) % 12 for i in np.where(M[bar])[0]}
+                    tones[(s * Q // 16 + d) % P] |= {(int(i) + sh(r)) % 12 for i in np.where(M[bar])[0]}
         lines.append((P, tones))
     got = NT.notes(con)
     for sid, p in _sample_slots(state, skip):
@@ -2047,7 +2056,9 @@ def _cycle_long(state, n, skip=None, lib=None, con=None, every=1):
         if not pr:
             lines.append((Q * pn * ev, [loud if q // Q in hit else set() for q in range(Q * pn * ev)]))
             continue
-        moved = lambda r: {(i + r) % 12 for i in loud}
+        ct0 = float(p.get("ct") or 0)  # (an area's cents: named as a retune is, past half a semitone)
+        by = lambda r: round(r) + NT.crossed(g[1], g[2], ct0 + 100 * (r - round(r))) - NT.crossed(g[1], g[2], ct0)
+        moved = lambda r: {(i + by(r)) % 12 for i in loud}
         if p.get("hold"):  # (held through: each quarter at the area it sounds in, as playback re-pitches it there)
             T = [moved(_pr_at(pr, (q * 4 + 2) % (16 * pn))) for q in range(Q * pn * ev)]
         else:  # (a bar with hits: each hit at the area it starts in)
@@ -2435,9 +2446,10 @@ def sample_fits(state):
         sh = _slot_shift(p, target, con)  # (with its offset: the notes where they sound)
         n = max(1, int(p.get("n") or 1))
         pr = clean_pr(p.get("pr"), 16 * n)
-        rs = sorted({0} | {x[2] for x in pr})  # (an area at another pitch: fitted there)
+        rs = sorted({0} | {x[2] for x in pr})  # (an area at another pitch: fitted there; its cents as a retune)
         F, _, _ = _fit_samples(con, state, n, [dict(r)] * len(rs), np.repeat(ch, len(rs), 0),
-                               np.array([sh + x for x in rs]), sid, ct=[p.get("ct") or 0] * len(rs))
+                               np.array([sh + round(x) for x in rs]), sid,
+                               ct=[float(p.get("ct") or 0) + 100 * (x - round(x)) for x in rs])
         fit = []
         for j in range(n):  # (a bar: at the pitch most of it plays at)
             cover = [sum(_pr_at(pr, j * 16 + t / 4) == x for t in range(64)) for x in rs]  # (by quarter steps: an area can be that fine)
@@ -2548,7 +2560,7 @@ def _chord_label(root, minor, target):
 def _area_label(got, semis, target):
     if not got:
         return dict(chord=None, deg=None)
-    name, deg = _chord_label(got[0] + semis, got[1], target)
+    name, deg = _chord_label(got[0] + round(semis), got[1], target)  # (an area's cents: named by the nearest semitone)
     return dict(chord=name, deg=deg)
 
 
@@ -2626,9 +2638,9 @@ def pitch_options(state, slot, a, b, span=5):
     here = _area_label(got, now, target)
     out = dict(chord=here["chord"], deg=here["deg"], kind=got[2] if got else None,
                key=(_spelled(target[0], target) + ("m" if target[1] == "minor" else "")) if target else None,
-               now=int(now), a=a, b=b, bars=[j + 1 for j in bars], options=opts, range=PR_MAX)
+               now=now, a=a, b=b, bars=[j + 1 for j in bars], options=opts, range=PR_MAX)
     if stem and len(names) > 1:
-        out["chords"] = [_chord_label((r + sh + now) % 12, mi, target)[0] for r, mi in names]
+        out["chords"] = [_chord_label((r + sh + round(now)) % 12, mi, target)[0] for r, mi in names]
     return out
 
 
