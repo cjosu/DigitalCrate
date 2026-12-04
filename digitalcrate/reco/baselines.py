@@ -101,13 +101,9 @@ def _sound_train(train, items):
     from .. import stems
     if "stem_taste" not in train.cache:
         train.cache["stem_taste"] = stems._taste(train.con)
+    from .models.mashup import sound
     tz = train.cache["stem_taste"]
-    out = []
-    for it in items:
-        dis, like = tz.get(it[2], (None, None))
-        e = stems._emb(it[1], it[2])
-        out.append((float(e @ like) if like is not None else 0.0) - (float(e @ dis) if dis is not None else 0.0))
-    return np.array(out)
+    return np.array([sound(tz, stems._emb, it[1], it[2]) for it in items])
 
 
 def mashup_models():

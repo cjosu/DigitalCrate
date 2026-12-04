@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 from .db import connect
 from . import models
-from .process import TYPE_PROMPTS, TYPE_KEYS, VOCAL_TYPES
+from .process import TYPE_PROMPTS, TYPE_KEYS
 
 N_SNIPS, SNIP_S = 6, 10
 
@@ -67,6 +67,7 @@ def scout(limit=None, redo=False, shuffle=False):
             if dur < 20:
                 con.execute("UPDATE tracks SET scout_done=1, scout_vocal=0, scout_pad=0, scout_sparse=0 WHERE id=?",
                             (r["id"],))
+                con.commit()
                 continue
             starts = np.linspace(0.08 * dur, 0.92 * dur - SNIP_S, N_SNIPS)
             clips = [c for c in (_snippet(r["path"], s) for s in starts) if len(c) > 48000 * 3]
@@ -92,8 +93,7 @@ def scout(limit=None, redo=False, shuffle=False):
         except Exception as e:
             con.execute("UPDATE tracks SET scout_done=-1 WHERE id=?", (r["id"],))
             tqdm.write(f"  scout error {r['path']}: {e}")
-        if n % 50 == 0:
-            con.commit()
+        con.commit()  # each track: a write lock held across the next tracks' audio work blocks the app
     con.commit()
     rank(con)
     print(f"scouted in {(time.time() - t0) / 60:.1f} min")

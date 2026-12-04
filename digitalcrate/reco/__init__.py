@@ -9,5 +9,8 @@
               kept fitted in the background, impressions of the sample rankings served
     rejected  the parts you turned down in Mashup, dealt less
 
+    embed_trial   research only (python -m digitalcrate.reco.embed_trial): other audio embeddings tried against CLAP;
+                  nothing in the app or `digitalcrate reco` calls it
+
 The harness only reads. live and rejected are what the surfaces call since the switch-over (docs/plans/recommend.md).
 """

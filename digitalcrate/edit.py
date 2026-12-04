@@ -7,13 +7,12 @@ parent_id (what was edited), root_id (the original mined sample) and the exact o
 import hashlib
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
 from . import config as C
-from .audio import PITCHES, camelot, key_label
+from .audio import PITCHES, camelot, key_label, envelope64, clap_clip, sample_id
 
 SR = C.SR
 PREVIEW_DIR = C.DATA_DIR / "previews"
@@ -196,7 +195,6 @@ def _ops_tag(p):
 def save(rel, params, name=None):
     """Write the edit as a new sample with provenance; returns the new DB row as a dict."""
     from .db import connect
-    from .process import MOOD_PROMPTS, _safe
     con = connect()
     parent = con.execute("SELECT s.*, t.artist, t.title FROM samples s JOIN tracks t ON t.id=s.track_id WHERE s.path=?",
                          (rel,)).fetchone()
@@ -251,7 +249,7 @@ def store(parent, rel, y, p, name=None, override=None, prefix="Edit", folder="Ed
     bpm = override.get("bpm", bpm)
     if kind == "loop" and cat not in ("Vocals", "Percussion"):
         subtype = "Loops"
-    sid = hashlib.sha1(f"{rel}{json.dumps(p, sort_keys=True)}{time.time()}".encode()).hexdigest()[:6]
+    sid = sample_id(con, f"{rel}{json.dumps(p, sort_keys=True)}{time.time()}")  # (longer if 6 hex is taken)
     tag = _safe(name, 30) if name else override.get("tag") or _ops_tag(p)
     keystr = "nokey" if parent["key_from"] == "none" else f"{int(cam[:-1]):02d}{cam[-1]}-{key_label(pc, scale)}"
     bpmstr = f"{bpm:.0f}bpm" if bpm else "free"
@@ -263,14 +261,9 @@ def store(parent, rel, y, p, name=None, override=None, prefix="Edit", folder="Ed
     from scipy.signal import resample_poly
     from . import models
     cl = models.clap()
-    m = y.mean(0)
-    if len(m) > SR * 10:
-        mid = len(m) // 2
-        m = m[mid - SR * 5: mid + SR * 5]
-    e = cl.embed_audio([resample_poly(m, 160, 147).astype(np.float32)])[0]
+    e = cl.embed_audio([resample_poly(clap_clip(y.mean(0)), 160, 147).astype(np.float32)])[0]
     moods = e @ cl.embed_text(tuple(MOOD_PROMPTS.values())).T
-    a = np.abs(y).max(0)
-    env = (np.array([float(x.max()) for x in np.array_split(a, 64)]) / (a.max() + 1e-9) * 99).astype(int).tolist()
+    env = envelope64(y)
     root = parent["root_id"] or parent["id"]
     ops = dict(p, name=name, parent_path=rel, **override.get("ops", {}))
     if override.get("tag"):

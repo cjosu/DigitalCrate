@@ -1,8 +1,9 @@
 """The drum lane for Live: a Drum Rack of its pads plus a MIDI clip of its pattern (⇩ MIDI + rack).
 
 The rack is built by export(): each pad trimmed to the hit or as edited in the lane, with its choke group and its
-level in the lane (its fader and the lane's normalizing, on the Drum Sampler's Volume). Pad k sits
-on MIDI note 36 + k (C1 up), so the clip plays the rack as it is. The clip is one pass of the pattern (1 or 2 bars):
+level in the lane (its fader and the lane's normalizing, on the Drum Sampler's Volume, what falls below its -36 dB on
+the pad's chain). Pad k sits on MIDI note 36 + k (C1 up), so the clip plays the rack as it is; past 92 pads and takes
+(note 127) the rest are left out and the result says so. The clip is one pass of the pattern (1 or 2 bars):
 16ths, velocities, swing (every other 16th late, as in the lane), and flams as a soft grace note 20 ms before. The
 Drum Sampler's Vel > Vol is at 100% and its Volume set so velocity 127 plays a pad at its own level; a step's strength
 (a gain, as the lane plays it) becomes the velocity that plays it at that gain (als.drum_velocity, Calibration 4's
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from math import gcd
 
-from .ableton import BASE_NOTE
+from .ableton import BASE_NOTE, MAX_PADS
 from .export import _safe, trim_to_hit
 
 
@@ -71,7 +72,12 @@ def drum_export(name, bpm, bars, swing, pads, reveal=True):
     dest = C.ABLETON_SAMPLES / _safe(name)
     (dest / "Pads").mkdir(parents=True, exist_ok=True)
     rack_pads, notes = [], []  # notes[k]: the rack notes pad k cycles through (its main hit, then its takes)
+    left = 0  # pads and takes past the rack's MAX_PADS (notes past 127): left out
     for k, p in enumerate(live):  # each pad as the lane plays it (slices of one loop each get their own file)
+        if len(rack_pads) >= MAX_PADS:
+            left += 1 + len(p.get("takes") or [])
+            notes.append([])
+            continue
         y, _ = render(p["path"], dict(start=p.get("start") or 0, end=p.get("end"), semis=p.get("tune") or 0, tape=True,
                                       decay=p.get("decay") or 0, fade_in=1, fade_out=5, normalize=False))
         label = p.get("label") or Path(p["path"]).stem
@@ -82,6 +88,9 @@ def drum_export(name, bpm, bars, swing, pads, reveal=True):
                           level(p, p.get("norm"))))
         span = (p["end"] - (p.get("start") or 0)) if p.get("end") else None
         for j, tp in enumerate(p.get("takes") or []):  # round robin: each take its own pad, the clip alternates
+            if len(rack_pads) >= MAX_PADS:
+                left += 1
+                continue
             z, _ = render(tp, dict(start=0, semis=p.get("tune") or 0, tape=True, decay=p.get("decay") or 0,
                                    fade_in=1, fade_out=5, normalize=False))
             z = trim_to_hit(z, C.SR)
@@ -96,6 +105,8 @@ def drum_export(name, bpm, bars, swing, pads, reveal=True):
     rack = dest / f"{_safe(name)}.adg"
     drum_rack(rack_pads, name, rack, vel_to_vol=VEL_TO_VOL)
     r = dict(extra=[rack.name])
+    if left:
+        r["note"] = f"the rack holds {MAX_PADS} pads: {left} left out"
     step = 60.0 / bpm / 4
     n = 16 * int(bars)
     # with takes the clip runs until the alternation lines up again, so it loops exactly as the lane plays
@@ -112,6 +123,8 @@ def drum_export(name, bpm, bars, swing, pads, reveal=True):
     inst = pretty_midi.Instrument(program=0, name=_safe(name))
     for k, p in enumerate(live):
         steps, flams = p.get("steps") or [], p.get("flams") or []
+        if not notes[k]:
+            continue
         hit = 0
         for ps in range(passes):
             for j in range(n):
@@ -134,4 +147,4 @@ def drum_export(name, bpm, bars, swing, pads, reveal=True):
         import subprocess
         subprocess.run(["open", str(dest)])
     return dict(dest=str(dest), rack=r["extra"], midi=mid.name, pads=len(rack_pads), notes=len(inst.notes),
-                bars=passes * int(bars))
+                bars=passes * int(bars), **({"note": r["note"]} if left else {}))

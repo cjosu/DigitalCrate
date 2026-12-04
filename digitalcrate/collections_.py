@@ -17,18 +17,25 @@ DIR = C.LIB_ROOT / "Collections"
 
 
 def _db():
-    con = connect()
-    con.execute("""CREATE TABLE IF NOT EXISTS collections (name TEXT PRIMARY KEY, created_at REAL, note TEXT)""")
-    con.execute("""CREATE TABLE IF NOT EXISTS collection_items (collection TEXT, path TEXT, sample_id TEXT, added_at REAL,
-                   PRIMARY KEY (collection, path))""")
-    return con
+    return connect()  # (its tables: db.SCHEMA)
 
 
 def _clean(name):
     name = re.sub(r"[/\\:*?\"<>|]+", " ", (name or "").strip())[:60].strip()
     if not name:
         raise ValueError("give the collection a name")
+    if set(name) <= {"."}:  # ("." and ".." are folders outside Collections/)
+        raise ValueError("a collection's name needs a letter or digit")
     return name
+
+
+def _inside(f, name):
+    """f, if it is in the collection's folder (a raw name from a request can't reach outside Collections/)."""
+    top = DIR.resolve()
+    home = (DIR / name).resolve()
+    if home.parent != top or (f != DIR / name and home not in f.resolve().parents):
+        raise ValueError("not a collection")
+    return f
 
 
 def _link(name, rel):
@@ -80,10 +87,10 @@ def add(name, rel, sample_id=None):
 
 
 def remove(name, rel):
+    dst = _inside(_link(name, rel), name)
     con = _db()
     con.execute("DELETE FROM collection_items WHERE collection=? AND path=?", (name, rel))
     con.commit()
-    dst = _link(name, rel)
     dst.unlink(missing_ok=True)
     for d in (dst.parent, dst.parent.parent):
         if d.exists() and d != DIR and not any(d.iterdir()):
@@ -105,6 +112,7 @@ def delete(name):
 
 def rename(old, new):
     new = _clean(new)
+    _inside(DIR / old, old)  # (not _clean: an older name may hold characters it strips)
     con = _db()
     if con.execute("SELECT 1 FROM collections WHERE name=?", (new,)).fetchone():
         raise ValueError(f"there's already a collection called {new}")

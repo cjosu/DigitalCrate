@@ -6,7 +6,7 @@ from scipy.ndimage import maximum_filter1d, uniform_filter1d
 from scipy.signal import hilbert, sosfiltfilt
 
 
-VERSION = 1
+VERSION = 1  # the renders are keyed by it, not by P: a change to P that changes the sound needs a bump
 P = dict(sub_over=3.0, sub_share=0.5, sub_max=6.0, sub_fc=70, thr=5.0, knee=6.0, ratio=3.0,
          att=0.005, rel=0.15, peak_over=12.0, peak_win=0.003, weigh=0.5, offset=6.4, swing=4.0,
          ceil=0.9, target=0.08, max_gain=60.0)

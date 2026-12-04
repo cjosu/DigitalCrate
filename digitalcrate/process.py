@@ -1,16 +1,14 @@
 """Per-track pipeline: decode -> tempo/key -> (separate) -> detect -> score -> CLAP classify -> render."""
-import hashlib
 import json
 import re
 import time
 import traceback
-from pathlib import Path
 
 import numpy as np
 from tqdm import tqdm
 
 from . import config as C
-from .audio import decode, write_wav, to_mono48, camelot, key_label, PITCHES
+from .audio import decode, write_wav, to_mono48, camelot, key_label, PITCHES, envelope64, clap_clip, sample_id
 from .analyze import track_tempo_key, SourceFeat, bars, segment_stats, sample_key, sec_to_frames
 from .extract import find_candidates, measure
 from .db import connect
@@ -133,8 +131,10 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
     _columns()
     policy = row["policy"] or classify_track(row["artist"], row["genre"], row["path"])
     y = decode(row["path"])
-    if y.shape[1] < C.SR * 8:
-        con.execute("UPDATE tracks SET status='skipped', error='too short' WHERE id=?", (row["id"],))
+    if not pads_only and (y.shape[1] < C.SR * 8 or y.shape[1] > C.SR * MAX_DUR):
+        con.execute("UPDATE tracks SET status='skipped', error=? WHERE id=?",
+                    ("too short" if y.shape[1] < C.SR * 8 else _too_long(y.shape[1] / C.SR), row["id"]))
+        con.commit()
         return 0
     tk = track_tempo_key(y)
     mix = SourceFeat(y)
@@ -215,16 +215,11 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
         return sig[:, a:b]
 
     # CLAP embeddings + zero-shot
-    vocab_t = None
     if cands:
         cl = models.clap()
         clips = []
         for c in cands:
-            m = audio_of(c).mean(0)
-            if len(m) > C.SR * 10:
-                mid = len(m) // 2
-                m = m[mid - C.SR * 5: mid + C.SR * 5]
-            clips.append(to_mono48(m))
+            clips.append(to_mono48(clap_clip(audio_of(c).mean(0))))
         embs = cl.embed_audio(clips)
         T = cl.embed_text(tuple(TYPE_PROMPTS.values()))
         M = cl.embed_text(tuple(MOOD_PROMPTS.values()))
@@ -269,18 +264,62 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
         ids = {r["id"] for r in have}
         E = {r["id"]: (r["category"], np.frombuffer(r["clap"], np.float16).astype(np.float32)) for r in have}
         def fresh(c):
-            sid = hashlib.sha1(f"{row['path']}|{c['source']}|{c['start']:.2f}|{c['kind']}".encode()).hexdigest()[:6]
-            if sid in ids:
+            if sample_id(None, _key(row, c)) in ids:
                 return False
             return all(float(c["emb"] @ e) < 0.93 for cat, e in E.values() if cat == c["category"])
         cands = [c for c in cands if fresh(c)]
     # the rows are written together once every sample is rendered: a write lock held while the files are written
-    # blocks the app (its deal log waits 3 s: stems.py)
+    # blocks the app (its deal log waits 3 s: stems.py). Re-mining: the song's old rows go in that same transaction
+    # and their files after it, so a failure or a kill midway leaves the song as it was.
     ops = [] if pads_only else [("DELETE FROM samples WHERE track_id=? AND parent_id IS NULL AND category != 'Percussion'",
                                  (row["id"],))]
+    old = set() if pads_only else {r["path"] for r in con.execute(
+        "SELECT path FROM samples WHERE track_id=? AND parent_id IS NULL AND category != 'Percussion'", (row["id"],))}
+    # an id already taken by another sample (another song's, by chance, or a second cut at the same start) gets a longer
+    # one; a row this song's DELETE is about to remove is free to reuse
+    ours = (lambda r: False) if pads_only else (
+        lambda r: r["track_id"] == row["id"] and r["parent_id"] is None and r["category"] != "Percussion")
+    taken, written = set(), []
     feat_by = {"mix": mix, **(feats or {})}
     from .recat import overrides
     user_overrides = overrides()
+    n = 0
+    try:
+        n = _store(con, row, cands, ops, tk, feat_by, policy, audio_of, user_overrides, ours, taken, written)
+        _finish(con, row, ops, pads_only, tk, do_sep, clean_frac, masks)
+    except BaseException:
+        try:
+            con.rollback()
+        finally:  # the new files that never got their rows (ones with an old file's name are that old sample again)
+            for p in written:
+                if p not in old:
+                    (C.LIB_ROOT / p).unlink(missing_ok=True)
+        raise
+    for p in old - set(written):  # the old samples that the new mining doesn't have again
+        if not con.execute("SELECT 1 FROM samples WHERE path=?", (p,)).fetchone():
+            (C.LIB_ROOT / p).unlink(missing_ok=True)
+    if verbose:
+        if pads_only:
+            tqdm.write(f"  {row['artist']} - {row['title']}: {n} new pads ({time.time() - t0:.0f}s)")
+        else:
+            tqdm.write(f"  {row['artist']} - {row['title']}: {n} samples, {tk['bpm']:.0f}bpm {tk['camelot']} "
+                       f"(sep {t_sep - t0:.0f}s, total {time.time() - t0:.0f}s)")
+    return n
+
+
+MAX_DUR = 60 * 60  # longer (DJ mixes, whole albums in one file) decodes to GBs and fails in Essentia: skipped
+
+
+def _too_long(secs):
+    return f"too long ({secs / 60:.0f} min; the limit is {MAX_DUR // 60})"
+
+
+def _key(row, c):
+    return f"{row['path']}|{c['source']}|{c['start']:.2f}|{c['kind']}"
+
+
+def _store(con, row, cands, ops, tk, feat_by, policy, audio_of, user_overrides, ours, taken, written):
+    """Render each sample's file and queue its row in ops; returns how many."""
     n = 0
     for c in cands:
         f0, f1 = sec_to_frames(c["start"]), max(sec_to_frames(c["end"]), sec_to_frames(c["start"]) + 2)
@@ -290,7 +329,8 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
             kfrom = "none"
         note = PITCHES[int(np.argmax(st["chroma"]))] if c["kind"] == "oneshot" else None
         bpm = tk["bpm"] if tk["tempo_ok"] else None
-        sid = hashlib.sha1(f"{row['path']}|{c['source']}|{c['start']:.2f}|{c['kind']}".encode()).hexdigest()[:6]
+        sid = sample_id(con, _key(row, c), taken, ours)
+        taken.add(sid)
         if sid in user_overrides:  # your manual recategorisation always wins
             c["category"], c["subtype"] = user_overrides[sid]
         cam = camelot(pc, scale)
@@ -306,12 +346,11 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
         path = sample_dir(policy) / c["category"] / c["subtype"] / fname
         fade_out = 0.003 if c["kind"] == "loop" else 0.12
         clip = audio_of(c)
+        written.append(str(path.relative_to(C.LIB_ROOT)))
         write_wav(path, clip, fade_in=0.003, fade_out=fade_out)
-        a = np.abs(clip).max(0)
-        env = [float(x.max()) for x in np.array_split(a, 64)] if len(a) >= 64 else [0.0] * 64
-        env = (np.array(env) / (max(env) + 1e-9) * 99).astype(int).tolist()
+        env = envelope64(clip)
         ops.append((
-            """INSERT OR REPLACE INTO samples(id, track_id, source, rendered_from, category, subtype, kind,
+            """INSERT INTO samples(id, track_id, source, rendered_from, category, subtype, kind,
                start, dur, bpm, bars, key, scale, camelot, key_strength, key_from, note, chroma, centroid,
                flatness, pratio, dominance, drum_leak, loudness, quality, clap, type_probs, mood_sims,
                instrument, path, env) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -333,17 +372,17 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
             ops.append(("UPDATE samples SET chords=?, pad_still=?, pad_steady=? WHERE id=?",
                         (c["chords"], c["pad_still"], c["pad_steady"], sid)))
         n += 1
-    if any(c["group"] == "pad" for c in cands):
-        _via(con)  # (commits: before the rows, so they go in as one short transaction with the song's status)
+    return n
+
+
+def _finish(con, row, ops, pads_only, tk, do_sep, clean_frac, masks):
+    """The song's rows and status, in one short transaction."""
     for q, a in ops:
         con.execute(q, a)
-
     if pads_only:
         con.execute("UPDATE tracks SET pads_done=1 WHERE id=?", (row["id"],))
         con.commit()
-        if verbose:
-            tqdm.write(f"  {row['artist']} - {row['title']}: {n} new pads ({time.time() - t0:.0f}s)")
-        return n
+        return
     vocal_frac = float(masks["vocals"].mean()) if "vocals" in masks else None
     con.execute(
         """UPDATE tracks SET status='done', error=NULL, bpm=?, bpm_conf=?, tempo_ok=?, key=?, scale=?, camelot=?,
@@ -351,10 +390,6 @@ def process_track(con, row, separate_mode="auto", verbose=False, vocals="demucs"
         (tk["bpm"], tk["bpm_conf"], int(tk["tempo_ok"]), PITCHES[tk["pc"]], tk["scale"], tk["camelot"],
          tk["key_strength"], int(do_sep), clean_frac, vocal_frac, row["id"]))
     con.commit()
-    if verbose:
-        tqdm.write(f"  {row['artist']} - {row['title']}: {n} samples, {tk['bpm']:.0f}bpm {tk['camelot']} "
-                   f"(sep {t_sep - t0:.0f}s, total {time.time() - t0:.0f}s)")
-    return n
 
 
 def remove_track_files(con, track_id):
@@ -429,8 +464,12 @@ def run(where_sql="1=1", params=(), separate_mode="auto", limit=None, reprocess=
                 con.commit()
                 tqdm.write(f"  skip {row['artist']} - {row['title']}: same recording as track {dup}")
                 continue
+            if (row["duration"] or 0) > MAX_DUR:  # before decoding it: that alone takes GBs
+                con.execute("UPDATE tracks SET status='skipped', error=? WHERE id=?", (_too_long(row["duration"]), row["id"]))
+                con.commit()
+                tqdm.write(f"  skip {row['artist']} - {row['title']}: {_too_long(row['duration'])}")
+                continue
             tqdm.write(f"NOW {row['artist']} - {row['title']}")
-            remove_track_files(con, row["id"])
             total += process_track(con, row, separate_mode, verbose, vocals, mashup=mashup)
         except KeyboardInterrupt:
             raise
@@ -444,48 +483,6 @@ def run(where_sql="1=1", params=(), separate_mode="auto", limit=None, reprocess=
             except Exception as e2:
                 tqdm.write(f"    (not recorded: {e2})")
     print(f"done: {total} samples written")
-
-
-def reclassify():
-    """Re-derive category/subtype from stored CLAP probabilities (no audio work); move/rename files."""
-    con = connect()
-    rows = con.execute("""SELECT s.*, t.separated FROM samples s JOIN tracks t ON t.id=s.track_id""").fetchall()
-    moved = dropped = 0
-    from .recat import overrides
-    ov = overrides()
-    for r in rows:
-        if r["id"] in ov or r["parent_id"] or r["category"] == "Percussion":
-            continue  # manual overrides and your edits are never re-derived
-        probs = json.loads(r["type_probs"])
-        if r["category"] == "Vocal Atmospheres":
-            group = "vocal_atmos"
-        elif r["source"] == "vocals":
-            group = "vocal_chop" if r["kind"] == "oneshot" else "vocal_phrase"
-        else:
-            group = "oneshot" if r["kind"] == "oneshot" else "long"
-        c = dict(group=group, kind=r["kind"], source=r["source"])
-        cat = classify(c, [probs[k] for k in TYPE_KEYS], bool(r["separated"]))
-        old = C.LIB_ROOT / r["path"]
-        if cat is None:
-            old.unlink(missing_ok=True)
-            con.execute("DELETE FROM samples WHERE id=?", (r["id"],))
-            dropped += 1
-            continue
-        if cat == (r["category"], r["subtype"]) and c.get("instrument") == r["instrument"]:
-            continue
-        pref = SUBTYPE_PREFIX.get(cat, SUBTYPE_PREFIX.get(cat[0], "Smp"))
-        if r["kind"] == "loop":
-            pref += f"-Loop{r['bars']}"
-        base = C.LIB_ROOT / "_Reference" if r["path"].startswith("_Reference/") else C.LIB_ROOT
-        new = base / cat[0] / cat[1] / (pref + "_" + old.name.split("_", 1)[1])
-        if old.exists() and new != old:
-            new.parent.mkdir(parents=True, exist_ok=True)
-            old.rename(new)
-        con.execute("UPDATE samples SET category=?, subtype=?, instrument=?, path=? WHERE id=?",
-                    (cat[0], cat[1], c.get("instrument"), str(new.relative_to(C.LIB_ROOT)), r["id"]))
-        moved += 1
-    con.commit()
-    print(f"reclassified {moved}, dropped {dropped}")
 
 
 _COLUMNS = []
@@ -510,14 +507,9 @@ def _columns():
 
 
 def _via(con):
-    """samples.via = 'pads' for what the pad finder added: marked as it mines, and found again here for what it added to
-    old songs (samples newer than their song's mining, not drums or edits), so a pass started before this still counts."""
+    """samples.via = 'pads' for what the pad finder added (marked as it mines)."""
     if "via" not in {r[1] for r in con.execute("PRAGMA table_info(samples)")}:
         con.execute("ALTER TABLE samples ADD COLUMN via TEXT")
-    if "pads_done" in {r[1] for r in con.execute("PRAGMA table_info(tracks)")}:
-        con.execute("""UPDATE samples SET via='pads' WHERE via IS NULL AND parent_id IS NULL AND category != 'Percussion'
-                       AND track_id IN (SELECT id FROM tracks WHERE pads_done=1)
-                       AND created_at > (SELECT processed_at FROM tracks t WHERE t.id = samples.track_id)""")
     con.commit()
 
 

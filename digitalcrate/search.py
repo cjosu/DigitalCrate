@@ -137,7 +137,8 @@ def reference_search(target, k=400):
     starts = list(range(0, max(1, len(m48) - win), hop))
     if len(starts) > 36:  # long tracks: spread 36 windows over the whole thing
         starts = [int(x) for x in np.linspace(0, len(m48) - win, 36)]
-    clips = [m48[s:s + win] for s in starts if np.abs(m48[s:s + win]).max() > 1e-3]
+    starts = [s for s in starts if np.abs(m48[s:s + win]).max() > 1e-3] or [0]  # (silent windows left out)
+    clips = [m48[s:s + win] for s in starts]
     W = clap().embed_audio(clips)
     W /= np.linalg.norm(W, axis=1, keepdims=True) + 1e-9
     mat = matrix()

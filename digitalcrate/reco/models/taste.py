@@ -39,7 +39,7 @@ precisions held at the full fit's), applied to the posterior predictive probabil
 
 Measured on the harness's sample_taste task (193 favorites, 3,390 heard and not starred; runs under _data/reco/runs),
 against the live blend: AUC by song +0.018 / +0.029 (standard seeds / three fresh seeds, the latter's interval clear of
-zero), forward in time +0.078 [+0.023, +0.126], by sample +0.009 (no worse); average precision +0.04 to +0.08; expected
+zero; measured before the by-song folds hid the held-out songs' Mashup and collection rows: likely smaller now), forward in time +0.078 [+0.023, +0.126], by sample +0.009 (no worse); average precision +0.04 to +0.08; expected
 calibration error 0.025 vs 0.15 for the live probability, log loss 0.17 vs 0.30. A fit takes about 10 s on the full
 library (25k samples), 8 s of it the two evidence-tuned fits, the rest the calibration's five.
 Tried and left out: labels from listening behavior (the live rule, or a continuation stage "replayed or not" sharing
@@ -54,14 +54,13 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.linalg.lapack import dpotri
 import scipy.sparse as sp
 
+from ...taste import CATS
 from .. import log as L
 from ..items import Items, artist_key
 
 K_SOUND = 32          # principal directions of CLAP
 N_LANDMARKS = 400     # kernel landmarks (Nystrom)
 ELL2 = 0.5            # kernel length scale, squared (in squared distance between unit vectors: median pair 1.6)
-CATS = ["Vocals", "Vocal Atmospheres", "Pads & Atmospheres", "Chords & Keys", "Melodies & Leads", "Textures & Field",
-        "Bass & Sub", "Percussion", "Strings & Orchestral"]
 KINDS = ["loop", "free", "phrase", "oneshot"]
 POSITIVE_PART = ("save", "kept", "lock", "snap", "in_saved_mix")
 NEGATIVE_PART = ("reroll", "remove")
@@ -82,6 +81,7 @@ def _probit(m, s):
 
 def library(con, seed=0):
     """Every library sample's features and links, kept until samples are added or removed."""
+    global _LIB
     key = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone()) + (seed,)
     if _LIB.get("key") == key:
         return _LIB
@@ -142,16 +142,18 @@ def library(con, seed=0):
     msd = np.where(msd > 1e-9, msd, 1.0)
     tid = np.array([r["track_id"] for r in rows])
     art = [artist_key(r["artist"]) for r in rows]
-    _LIB.clear()
-    _LIB.update(key=key, paths=[r["path"] for r in rows], E=E, mu=mu, P=P, sd=sd, Lm=Lm,
-                T=U[:, keep] / np.sqrt(ev[keep]), M=(M - mmu) / msd, mmu=mmu, msd=msd, names=names, n_sample=n_sample,
-                levels=levels, tid=tid, art=art, t2a=dict(zip(tid.tolist(), art)),
-                dur={r["path"]: r["dur"] or 0 for r in rows})
-    _LIB["pos"] = {p: i for i, p in enumerate(_LIB["paths"])}
-    _LIB["first_song"] = {}
+    new = dict(key=key, paths=[r["path"] for r in rows], E=E, mu=mu, P=P, sd=sd, Lm=Lm,
+               T=U[:, keep] / np.sqrt(ev[keep]), M=(M - mmu) / msd, mmu=mmu, msd=msd, names=names, n_sample=n_sample,
+               levels=levels, tid=tid, art=art, t2a=dict(zip(tid.tolist(), art)),
+               dur={r["path"]: r["dur"] or 0 for r in rows})
+    new["pos"] = {p: i for i, p in enumerate(new["paths"])}
+    new["first_song"] = {}
     for i, t in enumerate(tid.tolist()):
-        _LIB["first_song"].setdefault(t, i)
-    return _LIB
+        new["first_song"].setdefault(t, i)
+    # published whole, never changed in place: a fitted Taste keeps the library it was fitted on (the fit being served
+    # while a refit builds the next library would otherwise score with a basis it wasn't fitted on)
+    _LIB = new
+    return new
 
 
 def _sound(lib, E):

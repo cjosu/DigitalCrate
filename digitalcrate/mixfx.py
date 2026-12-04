@@ -318,12 +318,6 @@ def compressor(x, sr, threshold=-24.0, knee=30.0, ratio=12.0, attack=0.003, rele
     return (out[0] if mono else out), gain
 
 
-def glue(x, sr):
-    """Drums and tops together through the mixer's glue (their sum goes in; LOOKAHEAD late, as everything else is
-    held back by the page to match)."""
-    return compressor(x, sr, **GLUE)[0]
-
-
 def master(x, sr):
     """The whole mix through the mixer's master: its level, the two filters, the glue, the limiter."""
     y = MASTER_LEVEL * np.asarray(x, np.float64)

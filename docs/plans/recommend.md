@@ -104,7 +104,9 @@ clear of zero, and no worse on the others. The old one stays selectable until yo
 Measured with `digitalcrate reco eval` (runs under `_data/reco/runs/`), 193 favorites and 3,390 heard-and-not-starred
 samples, 675 Mashup events (78 kept or saved) after dropping re-saves. At the switch-over the full harness gave, for the sample
 ranking against the earlier blend: by sample 0.819 vs 0.816 (+0.003 [-0.018, +0.026]), by song 0.798 vs 0.781
-(+0.018 [-0.009, +0.041]), forward 0.756 vs 0.682 (+0.074 [+0.022, +0.122]).
+(+0.018 [-0.009, +0.041]), forward 0.756 vs 0.682 (+0.074 [+0.022, +0.122]). The by-song figures here and below were
+measured while a held-out song's other rows still reached training (fixed since: `Fold.hide(songs=True)`); they need
+re-measuring (`digitalcrate reco eval --task sample_taste`) and will likely shrink.
 
 **Samples: switched to the shared taste model.** Against the earlier blend (taste.py): AUC forward in time 0.758 vs
 0.680 (+0.078 [+0.023, +0.126]); songs it never saw 0.801 vs 0.771 on confirmation seeds (+0.029 [+0.001, +0.053]); by

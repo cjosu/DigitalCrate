@@ -8,7 +8,11 @@ a little shorter); loops use Signalsmith Stretch so they stay bar-exact.
 """
 import hashlib
 import json
+import os
 import re
+import tempfile
+import threading
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -18,6 +22,18 @@ from .audio import PITCHES, camelot, key_label, pc_of
 from .db import connect
 
 CACHE = C.DATA_DIR / "conform"
+
+
+def _publish(out, write):
+    """write(tmp path) into a temp file of its own beside out, then put it in place in one step: two requests making
+    the same file never write into each other's (or the published) file."""
+    fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=".tmp-", suffix=out.suffix)
+    os.close(fd)
+    try:
+        write(tmp)
+        os.replace(tmp, out)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def parse_key(k):
@@ -108,9 +124,7 @@ def render(rel, key=None, bpm=None, src=None):
             n = int(round(y.shape[1] * time))
             z = z[:, :n] if z.shape[1] >= n else np.pad(z, ((0, 0), (0, n - z.shape[1])))
         z *= min(1.0, 0.891 / (np.abs(z).max() + 1e-9))
-        tmp = out.with_suffix(".tmp.wav")
-        sf.write(str(tmp), z.T, C.SR, subtype="PCM_24")
-        tmp.rename(out)
+        _publish(out, lambda tmp: sf.write(tmp, z.T, C.SR, subtype="PCM_24"))
     loop = row["kind"] == "loop" or abs(time - 1) > 1e-3
     eng = "signalsmith" if loop else "repitch"
     length = time if loop else 2 ** (-semis / 12)  # Re-Pitch changes the length with the pitch
@@ -132,6 +146,14 @@ def conformed_name(rel, info):
 
 PULSE_CACHE = C.DATA_DIR / "pulse_cache.json"
 PULSE_CONF = 2.75
+_PULSE_LOCK = threading.Lock()
+
+
+def _pulse_cache():
+    try:
+        return json.loads(PULSE_CACHE.read_text()) if PULSE_CACHE.exists() else {}
+    except (OSError, ValueError):  # (unreadable: measured again, as if new)
+        return {}
 
 
 def pulse(rel):
@@ -139,8 +161,7 @@ def pulse(rel):
     needs confidence >= 2.5 (its scale runs 0-5.3) and steady beats. Clips without one are pads/textures with
     nothing to line up. Cached per file (the yes/no is re-decided on every call, so the cutoff can be tuned).
     2.75: clear pulses (plucked keys, bossa guitar) pass; loose fingerpicking and swells (2.2-2.6) don't."""
-    import json
-    cache = json.loads(PULSE_CACHE.read_text()) if PULSE_CACHE.exists() else {}
+    cache = _pulse_cache()
     if rel in cache:
         c = cache[rel]
         return dict(c, ok=bool(c["conf"] >= PULSE_CONF and c["steady"] <= 0.06))
@@ -157,6 +178,9 @@ def pulse(rel):
         steady = float(np.std(ibi) / np.mean(ibi)) if len(ibi) > 3 else 9.0
         out = dict(bpm=round(float(bpm), 1), conf=round(float(conf), 2), steady=round(steady, 3),
                    ok=bool(conf >= PULSE_CONF and steady <= 0.06))
-    cache[rel] = out
-    PULSE_CACHE.write_text(json.dumps(cache))
+    with _PULSE_LOCK:  # (read again under the lock: another request's entry kept)
+        cache = _pulse_cache()
+        cache[rel] = out
+        PULSE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        _publish(PULSE_CACHE, lambda tmp: Path(tmp).write_text(json.dumps(cache)))
     return out

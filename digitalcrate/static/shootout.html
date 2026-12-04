@@ -25,13 +25,13 @@ Rate each clip from 1 (artifacts are obvious) to 5 (sounds untouched). You can r
 <span class="help">keys: 1–8 play A–H of the last sample you touched · space stops</span><span class="prog" id="prog"></span></div>
 <div id="items"></div><div id="res"></div></main>
 <script>
-const AC=new AudioContext();let M,VOTES={},REVEAL=false,LOOP=true,cur=null,lastItem=0;const BUF={};
-async function buf(f){if(!BUF[f])BUF[f]=fetch('/_data/shootout/'+f).then(r=>r.arrayBuffer()).then(a=>AC.decodeAudioData(a));return BUF[f]}
+const AC=new AudioContext();let M,VOTES={},REVEAL=false,LOOP=true,cur=null,lastItem=0,TOK=0;const BUF={};
+async function buf(f){if(!BUF[f])BUF[f]=fetch('/_data/shootout/'+f).then(r=>r.arrayBuffer()).then(a=>AC.decodeAudioData(a)).catch(e=>{delete BUF[f];throw e});return BUF[f]}
 function stop(){if(cur){try{cur.src.stop()}catch(e){}cur.btn.classList.remove('on');cancelAnimationFrame(cur.raf);cur=null}}
-async function play(f,btn,bar){AC.resume();let frac=0;
+async function play(f,btn,bar){AC.resume();let frac=0;const tok=++TOK;
   if(cur&&cur.btn===btn){stop();return}
   if(cur){const b=cur.b;frac=((AC.currentTime-cur.t0)%b.duration)/b.duration;stop()}
-  const b=await buf(f);const src=AC.createBufferSource();src.buffer=b;src.loop=LOOP;src.connect(AC.destination);
+  let b;try{b=await buf(f)}catch(e){return}if(tok!==TOK)return;stop();const src=AC.createBufferSource();src.buffer=b;src.loop=LOOP;src.connect(AC.destination);
   const off=frac*b.duration;src.start(0,off);btn.classList.add('on');
   cur={src,btn,b,t0:AC.currentTime-off};src.onended=()=>{if(cur&&cur.src===src){stop()}};
   const tick=()=>{if(!cur||cur.src!==src)return;bar.style.width=(((AC.currentTime-cur.t0)%b.duration)/b.duration*100)+'%';cur.raf=requestAnimationFrame(tick)};tick()}
@@ -52,10 +52,10 @@ async function results(){const el=document.getElementById('res');if(!REVEAL){el.
   const r=await (await fetch('/api/shootout'+location.search)).json();
   el.innerHTML='<div class="item"><h2>Results so far</h2><table><tr><th>material</th><th>method</th><th>avg</th><th>votes</th></tr>'+
    r.results.filter(x=>M.about[x.method]&&(location.search.includes('tune')?x.material==='tune':x.material!=='tune')).map(x=>`<tr><td>${x.material}</td><td>${M.about[x.method]}</td><td>${x.avg.toFixed(2)}</td><td>${x.n}</td></tr>`).join('')+'</table></div>'}
-document.getElementById('stop').onclick=stop;
+document.getElementById('stop').onclick=()=>{TOK++;stop()};  // (also drops a play still loading)
 document.getElementById('loop').onclick=e=>{LOOP=!LOOP;e.target.classList.toggle('on',LOOP);if(cur)cur.src.loop=LOOP};
 document.getElementById('reveal').onclick=e=>{REVEAL=!REVEAL;e.target.textContent=REVEAL?'hide methods':'reveal methods';render()};
-window.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(e.code==='Space'){e.preventDefault();stop();return}
+window.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(e.code==='Space'){e.preventDefault();TOK++;stop();return}
   const k=+e.key;if(k>=1&&k<=8){const bs=document.querySelectorAll(`.play[data-item="${lastItem}"]`);if(bs[k-1])bs[k-1].click()}});
 if(location.search.includes('tune')){document.getElementById('ttl').textContent='Vocal tuning shootout';document.querySelector('p.lead').innerHTML='Each phrase is tuned to its own key by every candidate engine, at two settings. One of the letters is the <b>untouched original</b>, hidden among them: if an engine scores as high as the original, its processing is inaudible. Click a letter to play it, and click another while it plays to switch at the same point. Rate each clip from 1 (artifacts are obvious) to 5 (sounds untouched).'}
 fetch('/api/shootout'+location.search).then(r=>r.json()).then(j=>{M=j;VOTES=j.votes||{};render()});

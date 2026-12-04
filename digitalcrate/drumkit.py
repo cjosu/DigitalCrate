@@ -20,12 +20,17 @@ ORDER = [("kick", "Kick"), ("snare", "Snare"), ("clap", "Rim / clap"), ("hat", "
 _C = {}
 
 
+HITS = """FROM samples s WHERE s.category='Percussion' AND s.kind='oneshot' AND s.path NOT LIKE '_Reference/%'
+           AND s.parent_id IS NULL"""
+
+
 def _hits(con):
-    key = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone())
+    # keyed on the hits' paths and kinds themselves (a few ms): a recategorised hit (/api/recat) changes its path and
+    # subtype but not the row count, and a hit whose embedding arrives later changes neither
+    key = hash(tuple(tuple(r) for r in con.execute(f"SELECT s.rowid, s.path, s.subtype, s.clap IS NULL {HITS}")))
     if _C.get("key") != key:
-        rows = [r for r in con.execute("""SELECT s.path, s.subtype, s.track_id, s.clap, s.quality FROM samples s
-                   WHERE s.category='Percussion' AND s.kind='oneshot' AND s.path NOT LIKE '_Reference/%'
-                   AND s.parent_id IS NULL""") if r["subtype"] in KIND]
+        rows = [r for r in con.execute(f"SELECT s.path, s.subtype, s.track_id, s.clap, s.quality {HITS}")
+                if r["subtype"] in KIND]
         E = np.stack([np.frombuffer(r["clap"], np.float16).astype(np.float32) for r in rows])
         E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
         kind = np.array([KIND[r["subtype"]] for r in rows])

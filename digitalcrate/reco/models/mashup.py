@@ -60,16 +60,19 @@ def _events(con, until=None):
 
 def sound_centroids(con, emb, until=None):
     """Per stem: (liked, disliked) unit centres of the stem embeddings in stem_events, weighted as logged: exactly
-    stems._taste, restricted to events before until."""
+    stems._taste (which calls this), restricted to events before until. A song whose embedding fails is left out."""
     acc = {}
     q, a = "SELECT stem, track, y, w FROM stem_events", ()
     if until is not None:
         q, a = q + " WHERE ts < ?", (until,)
     for r in con.execute(q, a):
-        e = emb(r["track"], r["stem"])
+        try:
+            e = emb(r["track"], r["stem"])
+        except Exception:
+            continue
         d = acc.setdefault(r["stem"], [np.zeros(512), np.zeros(512)])
         d[1 if r["y"] else 0] += (r["w"] or 0) * e
-    unit = lambda v: v / np.linalg.norm(v) if np.linalg.norm(v) > 0 else None
+    unit = lambda v: v / (np.linalg.norm(v) + 1e-9) if np.linalg.norm(v) else None
     return {s: (unit(d[0]), unit(d[1])) for s, d in acc.items()}
 
 
@@ -328,23 +331,8 @@ def _loso_sound(con, emb, until, ex):
     """'sound' for each training event with its own song's events left out of the centres, as a song new to the
     log meets it (with them in, a saved part's own save pulls the liked centre toward it and the weight learned for
     'sound' is inflated)."""
-    q, a = "SELECT stem, track, y, w FROM stem_events", ()
-    if until is not None:
-        q, a = q + " WHERE ts < ?", (until,)
-    tot, per = {}, {}
-    for r in con.execute(q, a):
-        e = (r["w"] or 0) * emb(r["track"], r["stem"])
-        k = 1 if r["y"] else 0
-        tot.setdefault(r["stem"], np.zeros((2, 512)))[k] += e
-        per.setdefault((r["stem"], r["track"]), np.zeros((2, 512)))[k] += e
-    out = []
-    for e in ex:
-        s, t = e.item[2], e.item[1]
-        c = tot.get(s, np.zeros((2, 512))) - per.get((s, t), np.zeros((2, 512)))
-        v = emb(t, s)
-        n0, n1 = np.linalg.norm(c[0]), np.linalg.norm(c[1])
-        out.append((float(v @ c[1]) / n1 if n1 > 1e-9 else 0.0) - (float(v @ c[0]) / n0 if n0 > 1e-9 else 0.0))
-    return np.array(out)
+    f = loso_sound(con, emb, until)
+    return np.array([f(e.item[1], e.item[2]) for e in ex])
 
 
 # ---------------------------------------------------------------- in the harness

@@ -34,7 +34,8 @@ def test_pipeline(tmp_path):
     sf.write(music / "01 Test Track.wav", _track().T, SR)
     env = dict(os.environ, DIGITALCRATE_MUSIC=str(tmp_path / "music"), DIGITALCRATE_LIBRARY=str(lib),
                DIGITALCRATE_FOUND=str(tmp_path / "found"), DIGITALCRATE_ABLETON_SAMPLES=str(tmp_path / "ableton"),
-               DIGITALCRATE_CONFIG=str(tmp_path / "none.toml"))
+               DIGITALCRATE_MASHUPS=str(tmp_path / "ableton" / "Mashups"), DIGITALCRATE_CONFIG=str(tmp_path / "none.toml"))
+    (tmp_path / "none.toml").write_text("")  # (a missing one would fall back to ~/.config's)
     run = lambda *a: subprocess.run([sys.executable, "-m", "digitalcrate", *a], env=env, check=True,
                                     capture_output=True, text=True).stdout
     assert "1 new" in run("scan")

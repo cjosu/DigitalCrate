@@ -2,7 +2,6 @@
 import json
 import os
 import shutil
-from pathlib import Path
 
 import numpy as np
 
@@ -52,11 +51,13 @@ TOPK = 24        # best partners overall
 PER_CAT = 4      # at least this many from each category (when any fit at all)
 
 
-def load(con, reference=False):
+def load(con, reference=False, after=None):
+    """The library's rows and their arrays (after: only rows added since that rowid, for cached())."""
     op = "LIKE" if reference else "NOT LIKE"
     rows = con.execute(f"""SELECT s.*, t.artist, t.title, t.album, t.genre, t.processed_at, t.path AS tpath FROM samples s
                           JOIN tracks t ON t.id = s.track_id WHERE s.path {op} '_Reference/%'
-                          ORDER BY s.category, s.quality DESC""").fetchall()
+                          {'' if after is None else 'AND s.rowid > ?'}
+                          ORDER BY s.category, s.quality DESC""", () if after is None else (after,)).fetchall()
     n = len(rows)
     d = dict(rows=rows, n=n)
     d["emb"] = np.stack([np.frombuffer(r["clap"], np.float16).astype(np.float32) for r in rows]) if n else None
@@ -126,7 +127,7 @@ def compat_block(d, idx, cols=None, mode=None):
 
 def mood_tags(con, d):
     if not d["n"]:
-        return [[] for _ in range(0)]
+        return []
     M = np.array([[json.loads(r["mood_sims"])[k] for k in MOOD_PROMPTS] for r in d["rows"]])
     z = (M - M.mean(0)) / (M.std(0) + 1e-9)
     names = list(MOOD_PROMPTS)
@@ -203,8 +204,8 @@ def _picks_varied(d, gi, comp, sc, row_i):
 
 def partners(d):
     out = []
-    for s in range(0, d["n"], 256):
-        idx = np.arange(s, min(s + 256, d["n"]))
+    for s in range(0, d["n"], 128):  # (a block is several rows x library matrices: 256 rows peaked at ~760 MB)
+        idx = np.arange(s, min(s + 128, d["n"]))
         comp = compat_block(d, idx)
         sc = comp["score"].copy()
         sc[np.arange(len(idx)), idx] = -1
@@ -212,11 +213,47 @@ def partners(d):
     return out
 
 
+_LOADED = {}
+_LOAD_LOCK = __import__("threading").Lock()
+LOAD_FRESH = 600  # s: cached() reloads in full this often anyway (rows changed in place: a key, a quality)
+
+
+def cached(con):
+    """load(con), kept for the server (partners for each saved edit, sets): rows added since are loaded and appended
+    (a saved edit: one row, not the whole library); anything else (a delete, a move, LOAD_FRESH passed) reloads it
+    all. The dict is never changed in place, so a caller can keep using the one it got."""
+    import time
+    from .sets import _stamp
+    with _LOAD_LOCK:
+        db = con.execute("PRAGMA database_list").fetchone()[2]  # ("": in memory, never kept)
+        key = (db, *_stamp(con))
+        top = key[2]
+        c, now, d = _LOADED, time.time(), None
+        fresh = db and c and now - c["at"] < LOAD_FRESH
+        if fresh and c["key"] == key:
+            return c["d"]
+        if fresh and key[0] == c["key"][0] and key[3:] == c["key"][3:] and c["top"] is not None and \
+                con.execute("SELECT COUNT(*) FROM samples WHERE rowid > ?", (c["top"],)).fetchone()[0] \
+                == key[1] - c["key"][1]:  # (only rows added since)
+            old, new = c["d"], load(con, after=c["top"])
+            if new["n"] == 0:
+                d = old
+            elif old["n"] and (old["Fa"] is None) == (new["Fa"] is None):
+                d = dict(rows=list(old["rows"]) + list(new["rows"]), n=old["n"] + new["n"], Fa=None, Gb=None)
+                d.update({k: np.concatenate([v, new[k]]) for k, v in old.items() if isinstance(v, np.ndarray)})
+        at = c["at"] if d is not None else now
+        if d is None:
+            d = load(con)
+        _LOADED.clear()
+        _LOADED.update(key=key, top=top, d=d, at=at)
+        return d
+
+
 def partners_for(sample_id):
     """'Goes well with' picks for one sample (e.g. an edit just saved), as [id, score, harmony, vibe]:
     the same scoring as a full build, so a clip moved to a new key gets picks for its new key right away."""
     from .db import connect
-    d = load(connect())
+    d = cached(connect())
     gi = next((k for k, r in enumerate(d["rows"]) if r["id"] == sample_id), None)
     if gi is None:
         return []
@@ -284,7 +321,6 @@ def build_views(d, kits):
     for v in ("_By Key", "_By Tempo", "Kits"):
         if (root / v).exists():
             shutil.rmtree(root / v)
-    from .audio import PITCHES
     for r in d["rows"]:
         src = root / r["path"]
         if not src.exists():
@@ -326,12 +362,12 @@ def build(n_kits=60):
         d["ref_sim"] = sims.max(1)
         d["ref_match"] = [names[j] for j in sims.argmax(1)]
         print(f"reference set: {len(names)} sounds")
-    if True:  # train the arrangement model every build (used by "learned"/"blend" and the pair test)
-        from .pairing import train, vectors
-        ok = np.array([r["source"] != "edit" and not r["parent_id"] for r in d["rows"]])
-        st = train(d["emb"], d["cat"], d["track"], ok)
-        if st is not None:
-            d["Fa"], d["Gb"] = vectors(d["emb"], d["cat"], st)
+    # train the arrangement model every build (used by "learned"/"blend" and the pair test)
+    from .pairing import train, vectors
+    ok = np.array([r["source"] != "edit" and not r["parent_id"] for r in d["rows"]])
+    st = train(d["emb"], d["cat"], d["track"], ok)
+    if st is not None:
+        d["Fa"], d["Gb"] = vectors(d["emb"], d["cat"], st)
     try:  # sustain loops for what's new since the last build (the whole library: the Processing page's pass)
         from .loopfind import _db as loop_db, todo, run as find_loops
         if 0 < len(todo(loop_db())) <= 400:

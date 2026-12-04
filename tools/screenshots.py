@@ -3,15 +3,43 @@
     uvx --from playwright==1.55.0 playwright install chromium     # once
     uv run --with playwright==1.55.0 python tools/screenshots.py [out_dir]
 """
+import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
 URL = "http://localhost:8765/"
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "docs" / "img")
 OUT.mkdir(parents=True, exist_ok=True)
-VOX, PAD, MEL = "a59109", "4484c1", "0947ae"  # walkthrough samples: three different artists, compatible keys
+
+# taking screenshots must not change your library or its logs (listens, stars, impressions, saved sketches): of the
+# requests that can write, only these reach the server; every other POST, and the GETs that save, get an empty "ok"
+READ_POSTS = re.compile(r"/api/(edit/preview|refsearch|drumkit)$")  # POSTs that only read (or fill a cache)
+WRITE_GETS = re.compile(r"/api/(quit|setup/(save|start|choose))\b")
+NO_BEACONS = "navigator.sendBeacon=(u,d)=>{fetch(u,{method:'POST',body:d,keepalive:true}).catch(()=>{});return true}"
+
+
+def readonly(route):
+    r = route.request
+    path = urlparse(r.url).path
+    write = WRITE_GETS.search(path) if r.method in ("GET", "HEAD") else not READ_POSTS.search(path)
+    if write:
+        route.fulfill(status=200, content_type="application/json", body="{}")
+    else:
+        route.continue_()
+
+
+# the walkthrough's samples, picked from your library when it loads (DIGITALCRATE_SHOTS="vox,pad,mel" ids to choose):
+# the best-liked vocal phrase, pad and chords, three different artists, the key matched where it can be
+PICK = """specs=>{const sc=i=>TASTE.score[S[i][F.path]]||0,ids=[],arts=[];let cam=null;
+  for(const p of specs){const ok=(i,k)=>{const s=S[i];return s[F.cat]===p.cat&&s[F.dur]>=p.min&&s[F.dur]<=p.max&&!GONE.has(i)
+      &&!arts.includes(s[F.artist])&&(!k||s[F.cam]===k)};
+    const all=S.map((s,i)=>i).sort((a,b)=>sc(b)-sc(a)),i=all.find(i=>ok(i,cam))??all.find(i=>ok(i,null));
+    if(i==null)throw new Error('no '+p.cat+' sample to show');
+    ids.push(S[i][F.id]);arts.push(S[i][F.artist]);cam=cam||S[i][F.cam]}
+  return ids}"""
 
 # names that must never appear in the docs: your reference-only artists, plus anything in DIGITALCRATE_SCRUB (comma-separated)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -55,10 +83,17 @@ def close_modal(page):
 with sync_playwright() as p:
     b = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
     page = b.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
-    page.add_init_script("try{localStorage.clear()}catch(e){}")
+    page.add_init_script("try{localStorage.clear()}catch(e){};" + NO_BEACONS)
+    page.route(re.compile(r"/api/"), readonly)
     page.goto(URL)
     page.wait_for_function("typeof S!=='undefined' && document.querySelectorAll('#list .row').length>10")
     page.wait_for_timeout(800)
+    if os.environ.get("DIGITALCRATE_SHOTS"):
+        VOX, PAD, MEL = os.environ["DIGITALCRATE_SHOTS"].split(",")
+    else:
+        page.wait_for_function("TASTE.loaded", timeout=60000)
+        VOX, PAD, MEL = page.evaluate(PICK, [dict(cat="Vocals", min=2, max=12), dict(cat="Pads & Atmospheres", min=4, max=60),
+                                             dict(cat="Chords & Keys", min=4, max=30)])
 
     # 1. the browser, ordered by the taste model
     page.select_option("#sort", "you")

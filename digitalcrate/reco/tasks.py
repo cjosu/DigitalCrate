@@ -67,6 +67,7 @@ class SampleTaste(Task):
     splits = ("sample", "song", "forward")
     reference = "taste"
     min_pos = 18
+    hide_songs = True  # by song: a held-out song's Mashup parts and collection rows are hidden too (unseen means unseen)
 
     def examples(self, con):
         lib = _library_paths(con)
@@ -109,6 +110,10 @@ class NewSongs(SampleTaste):
                     got |= {r[0] for r in train.con.execute(q.format(t))}
                 except Exception:
                     pass
+            try:  # used in Mashup counts too: the shared model learns a song's effect from its parts
+                got |= {it.item[1] for it in L.interactions(train.con, tables=["stem_events", "stem_mixes"])}
+            except Exception:
+                pass
             train.cache["touched"] = got
         return example.group not in train.cache["touched"]
 

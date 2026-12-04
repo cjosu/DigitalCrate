@@ -6,8 +6,10 @@ laptop that's already running Live and a browser a few of them at once push macO
     wait(what)    before loading models: wait while memory is low (up to 10 minutes, then go ahead anyway)
     breathe()     between items of a long library pass: wait while memory is low, and on 16 GB Macs or smaller also
                   while a job you started (mining, ingest, scout) is running, so the two don't compete
+DIGITALCRATE_NO_MEMWAIT=1 (the tests) never waits for memory.
 """
 import fcntl
+import os
 import re
 import subprocess
 import time
@@ -18,6 +20,8 @@ SMALL_MAC = 16 * 2 ** 30
 
 
 def free_pct():
+    if os.environ.get("DIGITALCRATE_NO_MEMWAIT"):
+        return 100
     try:
         out = subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True, timeout=10).stdout
         m = re.search(r"free percentage:\s*(\d+)", out)
@@ -50,7 +54,6 @@ def _job_running():
     if not f.exists():
         return False
     with open(f, "a+") as fh:
-        import os
         fh.seek(0)
         m = re.search(r"pid (\d+)", fh.read())
         if m and int(m.group(1)) == os.getpid():
@@ -64,7 +67,6 @@ def _job_running():
 
 
 def breathe():
-    import os
     if os.environ.get("DIGITALCRATE_NO_SLOT"):
         return
     yield_if_paused()
@@ -136,7 +138,6 @@ def resume():
 def yield_if_paused():
     """Called by a job between items: when paused, note itself and stop cleanly (resumable passes pick up where they
     left off; a mining run carries on with the songs it hadn't reached)."""
-    import os
     import sys
     if os.environ.get("DIGITALCRATE_NO_SLOT") or not paused():
         return

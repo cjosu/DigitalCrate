@@ -32,8 +32,8 @@ dev = ["pytest>=8", "playwright==1.55.0"]  # playwright: pytest --ui (then: play
 [project.scripts]
 digitalcrate = "digitalcrate.__main__:main"
 
-[tool.setuptools]
-packages = ["digitalcrate"]
+[tool.setuptools.packages.find]
+include = ["digitalcrate*"]
 
 [tool.setuptools.package-data]
 digitalcrate = ["static/*", "dragpad.swift"]

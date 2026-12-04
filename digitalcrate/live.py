@@ -84,8 +84,8 @@ def _new_rows(con, since_min, known=()):
 def _partners(ids):
     """'Goes well with' for each new sample, scored against the whole library like a build (one load for all)."""
     try:
-        from .build import load, compat_block, _picks
-        d = load(connect())
+        from .build import cached, compat_block, _picks
+        d = cached(connect())
         pos = {r["id"]: k for k, r in enumerate(d["rows"])}
         out = []
         for sid in ids:

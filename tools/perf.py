@@ -9,7 +9,8 @@ impressions, the Mashup's renders, a draft. Point it at a mirror, not at the ser
 database copied consistently (sqlite's backup, from a read-only connection) into DIR/_data, the small files under _data
 copied, its folders rebuilt with links to the files in them (cached renders are read, new ones land in DIR), and the
 library's other folders linked. `serve` runs the app on it inside a macOS sandbox that refuses every write under
-LIBRARY, so a file reached through a link is still read-only. Audio is muted; the medians of --n runs are printed.
+LIBRARY (and your music, Found Sounds and Live folders), so a file reached through a link is still read-only; downloads
+land in DIR/_out. Audio is muted; the medians of --n runs are printed.
 """
 import argparse
 import json
@@ -76,12 +77,17 @@ def serve(dest, port):
     lib = Path((dest / ".mirror_of").read_text().strip())
     scratch = dest / "_out"
     scratch.mkdir(exist_ok=True)
-    deny = [lib, Path.home() / ".config/digitalcrate", ROOT / "digitalcrate.toml", Path.home() / "Music"]
+    sys.path.insert(0, str(ROOT))
+    from digitalcrate import config as C  # (this machine's real folders: the mirror may read them, never write)
+    deny = [lib, Path.home() / ".config/digitalcrate", ROOT / "digitalcrate.toml", Path.home() / "Music", C.LIB_ROOT,
+            C.MUSIC_ROOT, C.FOUND_DIR, C.ABLETON_SAMPLES, C.MASHUPS_DIR]
+    deny = [p for p in dict.fromkeys(deny) if not (dest == p.resolve() or p.resolve() in dest.parents)]  # (the mirror writes)
     prof = dest / "nowrite.sb"
     prof.write_text("(version 1)\n(allow default)\n" + "".join(
         f'(deny file-write* (subpath "{p.resolve() if p.exists() else p}"))\n' for p in deny))
     env = dict(os.environ, DIGITALCRATE_LIBRARY=str(dest), DIGITALCRATE_ABLETON_SAMPLES=str(scratch / "ableton"),
-               DIGITALCRATE_MASHUPS=str(scratch / "mashups"), DIGITALCRATE_NO_SCOUT="1", DIGITALCRATE_NO_DIALOG="1")
+               DIGITALCRATE_MASHUPS=str(scratch / "mashups"), DIGITALCRATE_FOUND=str(scratch / "found"),
+               DIGITALCRATE_MUSIC=str(C.MUSIC_ROOT), DIGITALCRATE_NO_SCOUT="1", DIGITALCRATE_NO_DIALOG="1")
     cmd = ["sandbox-exec", "-f", str(prof), sys.executable, "-m", "digitalcrate", "serve", "--port", str(port),
            "--no-browser"]
     print(f"serving the mirror at http://localhost:{port}/ (writes under {lib} refused)", flush=True)

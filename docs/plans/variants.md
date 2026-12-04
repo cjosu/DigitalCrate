@@ -86,7 +86,7 @@ past 5) were never offered. Now every shift from -12 to 12 is offered and scored
   a fourth 0.5, a 9th or 7th 0.4, a tritone -0.4, a semitone -0.8 to -1), plus `OUTK` outside the key. A quarter
   where nothing pitched sounds says nothing; a turn where the track rests counts as such (its `every`).
 - Ranked with small priors: the track's own pitch first unless another fits clearly better (`STAY` 0.1), shifts down
-  a little ahead (`DOWN` 0.03), far shifts behind (`FAR` 0.3 an octave). Frames on the beat count a little more
+  a little ahead (`DOWN` 0.06), far shifts behind (`FAR` 0.5 an octave; both raised after A/B listening, where the smaller and the downward shift won near ties). Frames on the beat count a little more
   (`METER`), notes held under `PASS` (0.1 s) less. The menu shows the best 8 and "all 25".
 - The dice: a dealt one-shot or pad plays at the key's shift unless another within 7 semitones fits better by
   `DEAL_BY` (0.1) beyond `STAY` (`deal_off`). On the 119 samples kept at their dealt pitch in the saved mashups it

@@ -25,7 +25,7 @@ def _library(path, n_tracks=12, per=5, seed=0):
                    x TEXT, y INTEGER, w REAL)""")
     con.execute("""CREATE TABLE edit_ratings (ts REAL, path TEXT, sample_id TEXT, source TEXT, move TEXT, family TEXT,
                    material TEXT, arm TEXT, params TEXT, delta BLOB, close REAL, rating INTEGER, reason TEXT)""")
-    con.execute("CREATE TABLE collection_items (collection TEXT, path TEXT, sample_id TEXT, added_at REAL)")
+    con.execute("CREATE TABLE IF NOT EXISTS collection_items (collection TEXT, path TEXT, sample_id TEXT, added_at REAL)")
     con.execute("CREATE TABLE stem_mixes (name TEXT PRIMARY KEY, state TEXT, updated_at TEXT)")
     for c, t in (("mode", "TEXT"), ("seen", "INTEGER"), ("emb", "BLOB")):  # added to yt_scout by ytscout._db
         con.execute(f"ALTER TABLE yt_scout ADD COLUMN {c} {t}")
@@ -255,44 +255,27 @@ class _Draw:
 
 
 @pytest.fixture
-def mashup(tmp_path, monkeypatch):
-    """The stem mixer on its own throwaway database: 12 prepared songs and a few dozen one-shots and pads."""
-    from digitalcrate import stems, taste
+def mashup(twelve_songs, monkeypatch):
+    """The stem mixer on its own throwaway database: 12 prepared songs and 50 one-shots and pads over 10 of them."""
+    from digitalcrate import taste
     from digitalcrate.db import SCHEMA
-    from test_units import _fake_stem_song
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
+    stems = twelve_songs
     monkeypatch.setattr(stems, "SHOWN", 3)          # so that some candidates fall outside what an impression lists
     monkeypatch.setattr(taste, "cached_scores", lambda: {})
-
-    def _con():
-        c = sqlite3.connect(tmp_path / "t.sqlite")
-        c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={})
-    stems._EMB.clear()
-    stems._OS["n"] = -1
-    stems._PADS["n"] = -1
-    stems._STASH.clear()
-    for t in range(1, 13):
-        _fake_stem_song(tmp_path, t, 96 + t, 0, "major", (t * 5) % 12)
-    con = _con()
+    con = stems.connect()
     con.executescript(SCHEMA)
     con.execute("ALTER TABLE samples ADD COLUMN parent_id TEXT")                    # (as db.connect adds it)
-    con.execute("INSERT INTO tracks (id, path, artist, title) VALUES (1, 'm/1.wav', 'A', 'T')")
+    for t in range(1, 11):
+        con.execute("INSERT INTO tracks (id, path, artist, title) VALUES (?, ?, ?, ?)", (t, f"m/{t}.wav", f"A{t}", f"T{t}"))
     rng = np.random.default_rng(1)
-    for i in range(50):
+    for i in range(50):  # spread over songs: the one-shot and pad dice draw a song first (its best sample)
         cat, dur, kind = (("Vocals", 0.8, "oneshot") if i < 25 else ("Pads & Atmospheres", 3.0, "loop"))
         con.execute("""INSERT INTO samples (id, track_id, category, kind, dur, key, scale, key_from, chroma, path)
-                       VALUES (?,?,?,?,?,?,?,?,?,?)""", (f"s{i}", 1, cat, kind, dur, "C", "major", "file",
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""", (f"s{i}", 1 + i % 10, cat, kind, dur, "C", "major", "file",
                                                           json.dumps(rng.random(12).round(3).tolist()), f"{cat}/s{i}.wav"))
     con.commit()
     yield stems, con
     con.close()
-    stems._LIB.update(n=-1, lib={})
-    stems._OS["n"] = -1
-    stems._PADS["n"] = -1
 
 
 STATE = dict(bpm=100, key=None, slots=dict(other=dict(stem="other", track=1, bar0=0, n=4, k=1, off=0),
@@ -338,6 +321,7 @@ def test_a_deal_records_every_candidate_with_its_exact_chance(mashup):
         assert [s["p"] for s in rec["shown"]] == pytest.approx(P[:3].tolist()), role
         assert _sums_to_one(rec) == pytest.approx(1.0) and rec["chosen"] == ("sample", part["sample"])
         assert rec["context"]["p"] == pytest.approx(P[4]) and rec["policy"]["model"] == f"stems.{role}"
+        assert len(P) == 10, role                                                     # the draw is over songs: one chance each
     rec = {}
     assert stems.oneshot(STATE, 1, path="Vocals/s3.wav", rec=rec)["sample"] == "Vocals/s3.wav"
     assert rec["shown"][0]["p"] == 1.0 and rec["chosen"] == ("sample", "Vocals/s3.wav")

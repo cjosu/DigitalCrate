@@ -167,9 +167,9 @@ class Critic:
         if self.new is not None and sample_path in self.new.pos:
             return
         self.new = None
-        taste._old_payload(None)  # fit (or reuse the cached fit)
-        self.r = taste._FIT.get(None) or {}
-        self.L = taste._library(taste._db())
+        res, _ = taste._old_fit(None, wait=False)  # the last fit, at once (a refit runs in the background)
+        self.r = res or {}
+        self.L = self.r.get("_lib") or taste._library(taste._db()) or dict(pos={}, meta={})  # (the fit's own rows)
         self.c = self.r.get("critic")
         self.i = self.L["pos"].get(sample_path)
         self.meta = self.L["meta"].get(sample_path, {})

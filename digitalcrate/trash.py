@@ -22,10 +22,7 @@ SIDE = [("favorites", "path"), ("collection_items", "path"), ("variants", "sampl
 
 
 def _db():
-    con = connect()
-    con.execute("""CREATE TABLE IF NOT EXISTS trash (sample_id TEXT PRIMARY KEY, path TEXT, track_id INTEGER,
-                   rows TEXT, files TEXT, deleted_at REAL)""")
-    return con
+    return connect()  # (its tables: db.SCHEMA)
 
 
 def _has(con, t):

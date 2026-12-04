@@ -58,13 +58,20 @@ def build(root=None):
     return out
 
 
+_LOG_LOCK = threading.Lock()
+
+
 def _log(*parts):
     """One line in _data/dragpad.log (the last few hundred kept): what the page asked and what the helper did, to see
-    what happened on a drag that didn't work."""
+    what happened on a drag that didn't work. Appended; cut back to its last 400 lines once it passes 100 KB."""
     try:
         f = C.DATA_DIR / "dragpad.log"
-        old = f.read_text().splitlines()[-400:] if f.exists() else []
-        f.write_text("\n".join(old + [time.strftime("%H:%M:%S ") + " ".join(str(x) for x in parts)]) + "\n")
+        with _LOG_LOCK:
+            with open(f, "a") as fh:
+                fh.write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in parts) + "\n")
+                big = fh.tell() > 100_000
+            if big:
+                f.write_text("\n".join(f.read_text().splitlines()[-400:]) + "\n")
     except OSError:
         pass
 

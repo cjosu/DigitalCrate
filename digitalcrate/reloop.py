@@ -17,7 +17,6 @@ It is careful with what you've touched:
 """
 import json
 import shutil
-import time
 
 import numpy as np
 
@@ -55,7 +54,7 @@ def _grid(beats, downs):
 def run(fix=False, limit=None):
     from tqdm import tqdm
     from .analyze import beat_this, _fold
-    from .audio import decode, write_wav, to_mono48
+    from .audio import decode, write_wav, to_mono48, clap_clip, envelope64
     con = connect()
     prot = _protected(con)
     tracks = con.execute("""SELECT DISTINCT t.id, t.path, t.artist, t.title FROM tracks t JOIN samples s ON s.track_id=t.id
@@ -118,14 +117,8 @@ def run(fix=False, limit=None):
                 (backup / s["path"]).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, backup / s["path"])
             write_wav(f, clip, fade_in=0.003, fade_out=0.003)
-            m = clip.mean(0)
-            if len(m) > C.SR * 10:
-                mid = len(m) // 2
-                m = m[mid - C.SR * 5: mid + C.SR * 5]
-            emb = cl.embed_audio([to_mono48(m)])[0]
-            amp = np.abs(clip).max(0)
-            env = [float(x.max()) for x in np.array_split(amp, 64)]
-            env = (np.array(env) / (max(env) + 1e-9) * 99).astype(int).tolist()
+            emb = cl.embed_audio([to_mono48(clap_clip(clip.mean(0)))])[0]
+            env = envelope64(clip)
             con.execute("""UPDATE samples SET start=?, dur=?, bpm=?, clap=?, env=?,
                            ops=json_set(COALESCE(ops,'{}'), '$.recut', ?) WHERE id=?""",
                         (a, b - a, round(_fold(60.0 / period), 2), emb.astype(np.float16).tobytes(), json.dumps(env),

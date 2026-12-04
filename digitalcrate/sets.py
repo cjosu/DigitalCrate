@@ -19,12 +19,21 @@ MAX_SIZE, MIN_SIZE = 6, 3
 _D = {}
 
 
-def _data(con):
-    from .build import load
+def _stamp(con):
+    """Changes when the library does: a sample added or removed, or one moved (recategorised, sorted out of Pads: its
+    path changes in place, and recat records it in `moved`)."""
     key = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone())
-    if _D.get("key") != key:
-        d = load(con)
-        _D.update(key=key, d=d, pos={r["path"]: k for k, r in enumerate(d["rows"])})
+    try:
+        return key + tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM moved").fetchone())
+    except Exception:  # (no move yet)
+        return key
+
+
+def _data(con):
+    from .build import cached
+    d = cached(con)  # (shared with the partners of a saved edit: one copy of the library)
+    if _D.get("d") is not d:
+        _D.update(d=d, pos={r["path"]: k for k, r in enumerate(d["rows"])})
     return _D["d"], _D["pos"]
 
 
@@ -49,7 +58,7 @@ def sets(n_complete=4, collection=None):
         paths = [r[0] for r in cdb().execute("SELECT path FROM collection_items WHERE collection=?", (collection,))]
     else:
         paths = [r[0] for r in con.execute("SELECT path FROM favorites")]
-    key = (tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone()), collection, tuple(sorted(paths)))
+    key = (_stamp(con), collection, tuple(sorted(paths)))
     if key not in _CACHE:
         if len(_CACHE) > 20:
             _CACHE.clear()

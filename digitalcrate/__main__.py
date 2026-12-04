@@ -13,7 +13,7 @@ from . import config as C
 # Jobs that load the big audio models (CLAP, Demucs, Whisper…: several GB each) take a slot first, so clicking
 # around never runs five copies at once and fills memory. Two slots: one for what you start (mining, ingest, scout),
 # one for library passes, so a long pass never holds up your scouting. A job waiting for its slot says so in its log.
-FOREGROUND = {"process", "drums", "ingest", "ytscout", "shootout", "reclassify", "mangle", "transform"}
+FOREGROUND = {"process", "firstrun", "drums", "ingest", "ytscout", "shootout", "mangle", "transform"}
 BACKGROUND_PASSES = {"sections", "pads", "styles", "lyrics", "grain", "stems"}
 _SLOT = None
 
@@ -175,7 +175,7 @@ def main():
     ap_.add_argument("--dest", default=str(__import__("pathlib").Path.home() / "Applications"))
     fr = sub.add_parser("firstrun", help="scan your music, find promising songs, mine a first batch, build (the setup page runs this)")
     fr.add_argument("--scout", type=int, default=400); fr.add_argument("--mine", type=int, default=25)
-    sub.add_parser("taste", help="fit the taste model and report how well it predicts your ratings")
+    sub.add_parser("taste", help="how well the taste model predicts your ratings (reco eval --task sample_taste --quick)")
     rc = sub.add_parser("reco", help="the recommendation harness: how well each surface's model predicts you (read-only)")
     rcs = rc.add_subparsers(dest="reco_cmd", required=True)
     rce = rcs.add_parser("eval", help="measure tasks on held-out data; results under _data/reco/runs")
@@ -201,7 +201,6 @@ def main():
     ex.add_argument("--kit"); ex.add_argument("--ids", nargs="*", default=[])
     ex.add_argument("--rack", action="store_true", help="also build an Ableton Drum Rack (.adg) of the export")
     ex.add_argument("--key", help="conform to this key (e.g. Fm, 8A)"); ex.add_argument("--bpm", type=float)
-    sub.add_parser("reclassify", help="re-apply category rules to existing samples (fast, no audio work)")
     ys = sub.add_parser("ytscout", help="search YouTube, listen to a minute of each result, score for clean singing")
     ys.add_argument("query", nargs="?"); ys.add_argument("--n", type=int, default=15)
     ys.add_argument("--more", metavar="VIDEO_ID", help="more like a find: its channel and a search from its title")
@@ -279,8 +278,9 @@ def main():
         from .transform import run as trun
         trun(a.recipe, a.ids, a.file, a.category, a.top)
     elif a.cmd == "taste":
-        from .taste import fit
-        fit(verbose=True)
+        from argparse import Namespace
+        from .reco.eval import cli
+        cli(Namespace(reco_cmd="eval", task=["sample_taste"], model=None, split=None, quick=True, show=False))
     elif a.cmd == "reco":
         from .reco.eval import cli
         cli(a)
@@ -320,9 +320,6 @@ def main():
                 print(f"{r['material']:8} {r['method']:10} {r['avg']:.2f}  ({r['n']} votes)")
         else:
             render(a.force); print("open http://localhost:8765/shootout")
-    elif a.cmd == "reclassify":
-        from .process import reclassify
-        reclassify()
     elif a.cmd == "reloop":
         from .reloop import run as reloop
         reloop(a.fix, a.limit)

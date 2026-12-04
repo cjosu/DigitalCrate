@@ -33,9 +33,9 @@ class Items:
         self.con = con
         key = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone()) + \
             tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM tracks").fetchone())
+        global _CACHE
         if _CACHE.get("key") != key:
-            _CACHE.clear()
-            _CACHE["key"] = key
+            _CACHE = {"key": key}  # a new dict, never cleared in place: an Items made before keeps its own tables
         self._c = _CACHE
 
     # ---------------------------------------------------------------- tables, loaded once
@@ -128,27 +128,27 @@ class Items:
 
     # ---------------------------------------------------------------- features
     def _clap1(self, item):
-        S = self._samples()
         k = item[0]
-        if k in ("sample", "move"):
-            i = S["pos"].get(item[1])
-            return (S["E"][i], True) if i is not None and S["have"][i] else (None, False)
-        if k == "part":
+        if k == "part":  # (a part, a video: no need to load the samples table)
             from .. import stems
             try:
                 e = stems._emb(item[1], item[2])
             except Exception:
                 return None, False
             return (e.astype(np.float32), True) if np.any(e) else (None, False)
+        if k == "video":
+            e = self._videos().get(item[1])
+            return (e, True) if e is not None else (None, False)
+        S = self._samples()
+        if k in ("sample", "move"):
+            i = S["pos"].get(item[1])
+            return (S["E"][i], True) if i is not None and S["have"][i] else (None, False)
         if k == "song":
             idx = [S["pos"][p] for p in S["by_track"].get(item[1], []) if S["have"][S["pos"][p]]]
             return (_unit(S["E"][idx].mean(0)), True) if idx else (None, False)
         if k == "pair":
             a, b = self._clap1(("sample", item[1])), self._clap1(("sample", item[2]))
             return (_unit((a[0] + b[0]) / 2), True) if a[1] and b[1] else (None, False)
-        if k == "video":
-            e = self._videos().get(item[1])
-            return (e, True) if e is not None else (None, False)
         return None, False
 
     def clap(self, items):

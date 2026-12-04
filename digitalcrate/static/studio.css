@@ -228,7 +228,7 @@ body.mash .projbar{display:none}
 .mxpctop{display:flex;gap:12px;align-items:baseline;margin-bottom:4px}.mxpclen{margin-left:auto;font-size:12px;white-space:nowrap}.mxpclen b{font-size:15px;color:var(--ink)}.mxpclen .ok{color:#9fd08a}.mxpclen .off{color:#ee8f7f}
 .mxpcruler{position:relative;height:14px;margin-top:2px}.mxpcruler>span{position:absolute;top:0;padding-left:3px;border-left:1px solid var(--line);font:10px ui-monospace,Menlo,monospace;color:var(--mute)}
 .trname[draggable]::after{content:"⋮⋮";opacity:.4;margin-left:auto;letter-spacing:-2px;font-weight:400}
-.mxpc>i>u,.trgrip{text-decoration:none;opacity:.55;margin-right:3px;letter-spacing:-2px;font-weight:400}
+.mxpc>i>u{text-decoration:none;opacity:.55;margin-right:3px;letter-spacing:-2px;font-weight:400}
 .mxpcstrip>span.dropbefore{box-shadow:inset 4px 0 0 #fff}.mxpcstrip>span.dropafter{box-shadow:inset -4px 0 0 #fff}.mxpcstrip>span.dragging{opacity:.35}
 .mxpc.dropbefore>*{box-shadow:0 -2px 0 #fff}.mxpc.dropafter>*{box-shadow:0 2px 0 #fff}.mxpc.dragging>*{opacity:.35}
 .trk.dropbefore{box-shadow:0 -3px 0 var(--acc)}.trk.dropafter{box-shadow:0 3px 0 var(--acc)}.trk.dragging{opacity:.4}.mxpc.hi>i,.mxpcstrip>span.hi{outline:2px solid #fff;outline-offset:-2px}

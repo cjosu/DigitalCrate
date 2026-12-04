@@ -71,7 +71,8 @@ def chords(notes, dur, win=None):
 
 def transcribe(rel, bpm=None):
     src = C.LIB_ROOT / rel
-    h = hashlib.sha1(f"{rel}|{src.stat().st_mtime}".encode()).hexdigest()[:14]
+    # (bpm in the key: it sets the .mid's tempo and the chord windows; none keeps the key it always had)
+    h = hashlib.sha1(f"{rel}|{src.stat().st_mtime}{f'|{float(bpm):.2f}' if bpm else ''}".encode()).hexdigest()[:14]
     MIDI_DIR.mkdir(parents=True, exist_ok=True)
     js = MIDI_DIR / f"{h}.json"
     if js.exists():
@@ -86,7 +87,6 @@ def transcribe(rel, bpm=None):
     notes = sorted([[round(float(s), 3), round(float(e), 3), int(p), int(v * 127) if v <= 1 else int(v)]
                     for s, e, p, v, *_ in events], key=lambda n: (n[0], n[2]))
     if bpm:  # write the tempo so the MIDI lines up in Live
-        midi.estimate_tempo = lambda: bpm
         try:
             import pretty_midi
             pm = pretty_midi.PrettyMIDI(initial_tempo=float(bpm))

@@ -2438,7 +2438,8 @@ def test_a_stem_track_fades_in_and_out(site, page):
     page.fill("#mxname", "fade mix")
     page.click("#mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.click("#mxclear")
+    page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
+    page.wait_for_function("!CRATE.MX.slots.vocals")
     page.select_option("#mxload", "fade mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s", timeout=120000)
     assert page.evaluate("[CRATE.MX.slots.vocals.fadein,CRATE.MX.slots.vocals.fadeout,CRATE.MX.snaps[0].slots.vocals.fadein]") == [2, 1, 2]
@@ -2531,7 +2532,8 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
     page.fill("#mxname", "back mix")
     page.click("#mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.click("#mxclear")
+    page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
+    page.wait_for_function("!CRATE.MX.slots.vocals")
     page.select_option("#mxload", "back mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals.back===true", timeout=120000)
     page.wait_for_function(mirrored)
@@ -2862,13 +2864,17 @@ def _give_tops(site, track):
     assert "GIVEN" in r.stdout, r.stderr[-2000:]
 
 
+_old_saves = itertools.count()
+
+
 def _old_state(site, page, track, snap_only=False):
     """A mixer as it was saved before Tops: four tracks, a Drums part with settings of its own, one snapshot, v 2, clean."""
     _kits(site); _mixer(site, page); _roll(page, "drums", track)
     page.evaluate("""(async()=>{const M=CRATE.MX;M.order=M.order.filter(id=>id!=='tops');delete M.roles.tops;delete M.slots.tops;
       Object.assign(M.slots.drums,{db:-5,lock:true,eq:[1,0,2],dly:0.2,rev:0.3});await CRATE.mxSync()})()""")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    page.fill("#mxname", "before tops"); page.click("#mxsave")
+    # (a name of its own each time: saving over another saved mix of the same name asks first, with a confirm)
+    page.fill("#mxname", f"before tops {next(_old_saves)}"); page.click("#mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()")
     saved = page.evaluate("""snapOnly=>{CRATE.mxPlay(false);const s=JSON.parse(localStorage.getItem('dcStems'));s.v=2;
       [s,...s.snaps].forEach(x=>Object.values(x.slots).forEach(p=>{delete p.kit}));

@@ -4,7 +4,8 @@ and only then decide what to ingest — the Burial sourcing method, automated.
     python -m digitalcrate ytscout "acapella cover" [--n 15]
 
 Only a ~60 s audio section of each candidate is fetched (into _data/scout_yt/), a 10 s preview snippet of its best
-moment is kept, and nothing enters the library until you press "add source" in the app.
+moment is kept (prune deletes it once the find is over 14 days old and skipped, filtered or added), and nothing enters
+the library until you press "add source" in the app.
 """
 import json
 import re
@@ -155,24 +156,6 @@ def _snip(y, s0, path):
     sf.write(str(path), (seg * 0.9 / (np.abs(seg).max() + 1e-9)).T, C.SR, subtype="PCM_16")
 
 
-def _backfill(con, cl):
-    """Older finds have no embedding: take it from their preview, so ✕ and add source on them still teach."""
-    from scipy.signal import resample_poly
-    from .audio import decode
-    rows = con.execute("SELECT id, snippet FROM yt_scout WHERE emb IS NULL AND snippet IS NOT NULL").fetchall()
-    for r in rows:
-        f = C.LIB_ROOT / r["snippet"]
-        if not f.exists():
-            continue
-        try:
-            y = decode(f)
-            e = cl.embed_audio([resample_poly(y.mean(0), 160, 147).astype(np.float32)])[0]
-            con.execute("UPDATE yt_scout SET emb=? WHERE id=?", (e.astype(np.float16).tobytes(), r["id"]))
-        except Exception:
-            pass
-    con.commit()
-
-
 def _listen(label, ents, n, mode, style, auto=False, via=None):
     """Listen to up to n new videos from ents and score them; label is the search they're filed under."""
     from scipy.signal import resample_poly
@@ -180,7 +163,6 @@ def _listen(label, ents, n, mode, style, auto=False, via=None):
     from .models import clap
     con = _db()
     cl = clap()
-    _backfill(con, cl)
     pos, neg_, room = {"voice": (VOCAL, NEG, ROOM), "pads": (PAD, PAD_NEG, PAD_ROOM)}.get(mode, (VOCAL, GUIDED_NEG, ROOM))
     tv, tn, tr = (cl.embed_text(tuple(x)) for x in (pos, neg_, room))
     if mode == "guided":
@@ -403,7 +385,41 @@ def auto_run(n=8):
                 run(p["query"], n, p["mode"], p["style"], auto=True)
         except Exception as ex:
             log(f"    failed: {str(ex)[:120]}")
+    try:
+        n, size = prune()
+        if n:
+            log(f"    deleted {n} old previews ({size / 2**20:.0f} MB) of finds you skipped, filtered or added")
+    except Exception as ex:
+        log(f"    preview cleanup failed: {str(ex)[:120]}")
     log("SCOUT DONE")
+
+
+PRUNE = ("skipped", "filtered", "ingested")
+PRUNE_DAYS = 14
+
+
+def prune(days=PRUNE_DAYS):
+    """Delete the previews and sections in DIR of finds that are done with (skipped, filtered or added as a source)
+    and were found more than `days` ago. Waiting ones (scored) keep theirs; so does a file no find claims.
+    -> (files, bytes) deleted."""
+    if not DIR.is_dir():
+        return 0, 0
+    con = _db()
+    old = {r[0] for r in con.execute(f"""SELECT id FROM yt_scout WHERE status IN ({','.join('?' * len(PRUNE))})
+                                         AND created_at < datetime('now', ?)""", (*PRUNE, f"-{int(days)} days"))}
+    con.close()
+    n = size = 0
+    for f in DIR.iterdir():
+        m = re.fullmatch(r"(.+)_(?:preview|m\d+)\.wav", f.name)  # a preview; else a section (<id>.m4a, .part...)
+        if (m[1] if m else f.name.split(".")[0]) not in old or not f.is_file() or f.is_symlink():
+            continue
+        try:
+            sz = f.stat().st_size
+            f.unlink()
+        except OSError:
+            continue
+        n, size = n + 1, size + sz
+    return n, size
 
 
 # ---- results

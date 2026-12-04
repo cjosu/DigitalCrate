@@ -107,18 +107,6 @@ def run(redo=False):
     print(f"TASK DONE {grainy} of {done} stem samples are grainy (ranked lower, tagged)", flush=True)
 
 
-def reapply():
-    """Scale every scored sample's quality again (after the line moved): from its original quality."""
-    con = _db()
-    cols = {r[1] for r in con.execute("PRAGMA table_info(samples)")}
-    rows = con.execute(f"SELECT id, grain, {'recut' if 'recut' in cols else 'NULL'} recut FROM samples "
-                       "WHERE grain IS NOT NULL").fetchall()
-    for r in rows:
-        apply(con, r["id"], r["grain"], r["recut"])
-    con.commit()
-    return len(rows)
-
-
 def recut(min_grain=GRAINY, model=None, limit=None):
     """Cut the grainy samples again from a better separation (htdemucs_ft: blind listening found it far less grainy),
     in place: same file, same id, so favorites, sketches and collections still point at them. Kept only if it's
@@ -126,7 +114,7 @@ def recut(min_grain=GRAINY, model=None, limit=None):
     redone too."""
     import shutil
     from . import models
-    from .audio import decode, write_wav, to_mono48
+    from .audio import decode, write_wav, to_mono48, clap_clip
     from .memguard import breathe
     model = model or C.DEMUCS_MODEL
     con = _db()
@@ -164,10 +152,7 @@ def recut(min_grain=GRAINY, model=None, limit=None):
             if g < (r["grain"] or 0) - 0.005:
                 shutil.copy2(f, backup / f.name)
                 write_wav(f, new, fade_in=0.003, fade_out=0.003 if r["kind"] == "loop" else 0.12)
-                m = decode(f).mean(0)
-                if len(m) > C.SR * 10:
-                    m = m[len(m) // 2 - C.SR * 5: len(m) // 2 + C.SR * 5]
-                e = cl.embed_audio([to_mono48(m)])[0]
+                e = cl.embed_audio([to_mono48(clap_clip(decode(f).mean(0)))])[0]
                 con.execute("UPDATE samples SET clap=?, recut=?, loop_q=NULL, loop_start=NULL, loop_end=NULL, "
                             "loop_xf=NULL WHERE id=?", (e.astype(np.float16).tobytes(), model, r["id"]))
                 apply(con, r["id"], g, model)

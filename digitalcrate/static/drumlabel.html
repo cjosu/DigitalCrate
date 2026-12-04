@@ -23,12 +23,12 @@ About 150 hits; any number helps, and you can stop and come back.</p>
 <div class="nav"><button id="back">← back</button><button id="skip">skip</button><button id="save" class="pill">save &amp; next <kbd style="float:none">enter</kbd></button><span class="prog" id="prog"></span></div>
 <div class="bar"><i id="bar"></i></div></div>
 <script>
-const AC=new AudioContext();let M,L={},k=0,sel=new Set(),src=null;
+const AC=new AudioContext();let M,L={},k=0,sel=new Set(),src=null,TOK=0;
 const NAMES={kick:['Kick','k'],snare:['Snare','s'],rim_clap:['Rim / clap','c'],hat_closed:['Closed hat','h'],hat_open:['Open hat','o'],shaker:['Shaker / tamb','t'],ride:['Ride','r'],crash:['Crash','x'],tom:['Tom','m'],hand_drum:['Hand drum (conga…)','b'],wood_metal:['Wood / metal (cowbell, block…)','w'],orchestral:['Timpani / orchestral','p'],not_drum:['Not a drum / junk','n'],unsure:['Not sure (my best guess)','u']};
 const KEY=Object.fromEntries(Object.entries(NAMES).map(([p,[_,key]])=>[key,p]));
 const url=p=>'/'+p.split('/').map(encodeURIComponent).join('/');
-async function play(){AC.resume();if(src)try{src.stop()}catch(e){};const it=M.items[k];const b=await AC.decodeAudioData(await (await fetch(url(it.path))).arrayBuffer());
-  src=AC.createBufferSource();src.buffer=b;src.connect(AC.destination);src.start()}
+async function play(){AC.resume();if(src)try{src.stop()}catch(e){};const tok=++TOK,it=M.items[k];const b=await AC.decodeAudioData(await (await fetch(url(it.path))).arrayBuffer());
+  if(tok!==TOK)return;if(src)try{src.stop()}catch(e){};src=AC.createBufferSource();src.buffer=b;src.connect(AC.destination);src.start()}
 function draw(){const it=M.items[k];if(!it){document.querySelector('.card').innerHTML='<h2>All done, thank you!</h2><p class="sub">Tell Claude the labels are in.</p>';return}
   sel=new Set(L[it.id]||[]);
   document.getElementById('grid').innerHTML=M.pieces.map(p=>`<button data-p="${p}" class="${sel.has(p)?'on':''}">${NAMES[p][0]}<kbd>${NAMES[p][1]}</kbd></button>`).join('');

@@ -23,12 +23,12 @@ Keys: <b>↑/↓</b> move between partners, <b>space</b> play/stop, <b>1–5</b>
 <div class="top"><button id="stop">■ stop</button><button id="reveal">reveal picks</button><button id="res">results</button><button id="fresh" title="draw a new set of samples (keeps your votes on the old set)">new set</button><span class="prog" id="prog"></span></div>
 <div id="out"></div><div id="items"></div></main>
 <script>
-const AC=new AudioContext();let M,V={},REVEAL=false,cur=null,FOCUS=0;const BUF={},RMS={};
+const AC=new AudioContext();let M,V={},REVEAL=false,cur=null,FOCUS=0,TOK=0;const BUF={},RMS={};
 const url=p=>'/'+p.split('/').map(encodeURIComponent).join('/');
-async function buf(p){if(!BUF[p])BUF[p]=fetch(url(p)).then(r=>r.arrayBuffer()).then(a=>AC.decodeAudioData(a)).then(b=>{let s=0,n=0;for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let i=0;i<d.length;i+=4){s+=d[i]*d[i];n++}}RMS[p]=Math.sqrt(s/n)+1e-6;return b});return BUF[p]}
+async function buf(p){if(!BUF[p])BUF[p]=fetch(url(p)).then(r=>r.arrayBuffer()).then(a=>AC.decodeAudioData(a)).then(b=>{let s=0,n=0;for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let i=0;i<d.length;i+=4){s+=d[i]*d[i];n++}}RMS[p]=Math.sqrt(s/n)+1e-6;return b}).catch(e=>{delete BUF[p];throw e});return BUF[p]}
 function stop(){if(cur){cur.srcs.forEach(s=>{try{s.stop()}catch(e){}});cur.btn.classList.remove('on');cur=null}}
-async function play(paths,btn){AC.resume();if(cur&&cur.btn===btn){stop();return}stop();
-  const bs=await Promise.all(paths.map(buf));const t=AC.currentTime+.05;
+async function play(paths,btn){AC.resume();const tok=++TOK;if(cur&&cur.btn===btn){stop();return}stop();
+  let bs;try{bs=await Promise.all(paths.map(buf))}catch(e){return}if(tok!==TOK)return;stop();const t=AC.currentTime+.05;  // (a later click owns playback)
   const srcs=bs.map((b,k)=>{const s=AC.createBufferSource();s.buffer=b;s.loop=true;const g=AC.createGain();g.gain.value=Math.min(4,.1/RMS[paths[k]])*(paths.length>1?.75:1);s.connect(g).connect(AC.destination);s.start(t);return s});
   btn.classList.add('on');cur={srcs,btn}}
 const rows=()=>[...document.querySelectorAll('.row')];
@@ -53,7 +53,7 @@ async function results(){const r=await (await fetch('/api/pairtest/results')).js
   const name={clap:'current (sound similarity)',learned:'learned from your arrangements',blend:'new: blend of sound + arrangement'};
   o.innerHTML=`<div class="item"><h2>Results so far</h2><table><tr><th>model</th><th>mean rating</th><th>95% range</th><th>ratings</th></tr>${Object.entries(r.methods).map(([k,v])=>`<tr><td>${name[k]||k}</td><td>${v.mean}</td><td>${v.ci[0]} – ${v.ci[1]}</td><td>${v.n}</td></tr>`).join('')}</table>
   <div class="sub" style="margin-top:8px">round ${r.round} · per sample, whose picks you rated higher: new ${r.wins.new} · current ${r.wins.current} · tie ${r.wins.tie}</div></div>`}
-document.getElementById('stop').onclick=stop;
+document.getElementById('stop').onclick=()=>{TOK++;stop()};  // (also drops a play still loading)
 document.getElementById('reveal').onclick=e=>{REVEAL=!REVEAL;e.target.textContent=REVEAL?'hide picks':'reveal picks';render()};
 document.getElementById('res').onclick=results;
 document.getElementById('fresh').onclick=async e=>{e.target.textContent='building…';await load(true);e.target.textContent='new set'};

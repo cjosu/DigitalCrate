@@ -213,10 +213,10 @@ def test_suggestions_are_precomputed_and_go_stale_on_a_rating(monkeypatch):
     assert "a.wav" not in sg._SHOWN  # not shown yet
     r = sg.suggest_now("a.wav", None, 0, 2, log=False)
     assert r["precomputed"] and len(calls) == 2 and sg._SHOWN["a.wav"][-1]["ids"] == {1}  # the next is on its way
-    time.sleep(0.3)
-    t = time.time()
-    assert sg.suggest_now("a.wav", None, 0, 2, log=False)["precomputed"] and time.time() - t < 0.1
-    time.sleep(0.3)
+    ready = lambda: all(p["ev"].wait(10) for p in list(sg._PRE.values()))  # (the precompute runs in a thread)
+    assert ready()
+    assert sg.suggest_now("a.wav", None, 0, 2, log=False)["precomputed"]
+    assert ready()
     sg.stale("a.wav")
     assert not sg.suggest_now("a.wav", None, 0, 2, log=False)["precomputed"]
 
@@ -397,12 +397,21 @@ def test_a_struck_key_is_not_a_pad():
     assert pads.where(dict(kind="oneshot", subtype="One-Shots", instrument="pad"), b) == (pads.PADS, "One-Shots")
 
 
+def _job_env(tmp_path):
+    """The env for a job run as a subprocess: its own library and the slots on (conftest's DIGITALCRATE_NO_MEMWAIT
+    carries over, so memguard never sits waiting for memory)."""
+    import os
+    (tmp_path / "c.toml").write_text(f'library = "{tmp_path / "lib"}"\n')
+    env = dict(os.environ, DIGITALCRATE_LIBRARY=str(tmp_path / "lib"), DIGITALCRATE_CONFIG=str(tmp_path / "c.toml"),
+               DIGITALCRATE_NO_MEMWAIT="1")
+    env.pop("DIGITALCRATE_NO_SLOT", None)
+    return env
+
+
 def test_heavy_jobs_take_turns(tmp_path):
     """Jobs that load the big models wait for a slot: one for jobs you start, one for library passes."""
-    import os, subprocess, sys, time
-    env = dict(os.environ, DIGITALCRATE_LIBRARY=str(tmp_path / "lib"), DIGITALCRATE_CONFIG=str(tmp_path / "c.toml"))
-    env.pop("DIGITALCRATE_NO_SLOT", None)
-    (tmp_path / "c.toml").write_text(f'library = "{tmp_path / "lib"}"\n')
+    import subprocess, sys, time
+    env = _job_env(tmp_path)
     hold = "from digitalcrate.__main__ import _slot;import time,sys;_slot(sys.argv[1]);print('got',flush=True);time.sleep(float(sys.argv[2]))"
     a = subprocess.Popen([sys.executable, "-c", hold, "ytscout", "3"], env=env, stdout=subprocess.PIPE, text=True)
     assert a.stdout.readline().strip() == "got"
@@ -473,18 +482,9 @@ def _fake_stem_song(tmp, tid, bpm, pc, scale, chroma_pc, monkeypatch=None):
     (d / "meta.json").write_text(json.dumps(meta))
 
 
-def test_stem_mixer_renders_fits_and_learns(tmp_path, monkeypatch):
+def test_stem_mixer_renders_fits_and_learns(tmp_path, monkeypatch, stems_scratch):
     import soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    import sqlite3
-    def _con():  # its own database: never the library's
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={})
-    stems._EMB.clear()
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)    # C major, playing C
     _fake_stem_song(tmp_path, 2, 110, 2, "major", 2)    # D major, playing D
     _fake_stem_song(tmp_path, 3, 100, 0, "major", 6)    # says C major but plays F#: a wrong key on file
@@ -583,10 +583,8 @@ def test_a_saved_loop_keeps_its_length_and_its_start(monkeypatch):
 
 def test_pause_stops_jobs_and_resume_lists_them(tmp_path):
     """⏸ pause: a job stops at its next checkpoint and notes itself; resume gives the list back and clears the pause."""
-    import os, subprocess, sys
-    env = dict(os.environ, DIGITALCRATE_LIBRARY=str(tmp_path / "lib"), DIGITALCRATE_CONFIG=str(tmp_path / "c.toml"))
-    env.pop("DIGITALCRATE_NO_SLOT", None)
-    (tmp_path / "c.toml").write_text(f'library = "{tmp_path / "lib"}"\n')
+    import subprocess, sys
+    env = _job_env(tmp_path)
     job = "import sys;sys.argv=['x','pads','--mine'];from digitalcrate.memguard import breathe;breathe();print('RAN')"
     run = lambda code: subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert "RAN" in run(job).stdout                                       # not paused: carries on
@@ -599,18 +597,9 @@ def test_pause_stops_jobs_and_resume_lists_them(tmp_path):
     assert "RAN" in run(job).stdout                                       # resumed: runs again
 
 
-def test_stem_snapshot_counts_as_a_weak_yes(tmp_path, monkeypatch):
+def test_stem_snapshot_counts_as_a_weak_yes(tmp_path, monkeypatch, stems_scratch):
     """📸 a snapshot teaches the stem mixer like locking a part does: a yes of weight 0.6, for the slots it names."""
-    import sqlite3
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    def _con():  # its own database: never the library's
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={})
-    stems._EMB.clear()
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     _fake_stem_song(tmp_path, 2, 110, 2, "major", 2)
     state = dict(bpm=100, key="C", slots=dict(other=dict(stem="other", track=1, bar0=0, n=4, off=0),
@@ -622,10 +611,8 @@ def test_stem_snapshot_counts_as_a_weak_yes(tmp_path, monkeypatch):
     assert rows[0]["stem"] == "bass"
 
 
-def test_stem_picture_is_the_whole_stem(tmp_path, monkeypatch):
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    stems._LIB.update(n=-1, lib={})
+def test_stem_picture_is_the_whole_stem(tmp_path, monkeypatch, stems_scratch):
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     m = stems.library()[1]
     r = stems.peaks(1, "other")
@@ -638,12 +625,9 @@ def test_stem_picture_is_the_whole_stem(tmp_path, monkeypatch):
         stems.peaks(999, "other")
 
 
-def test_parts_take_fractions_of_a_semitone_and_drums_take_your_offset(tmp_path, monkeypatch):
+def test_parts_take_fractions_of_a_semitone_and_drums_take_your_offset(tmp_path, stems_scratch):
     import soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)    # C major
     _fake_stem_song(tmp_path, 2, 110, 2, "major", 2)    # D major
     a, b, c = (stems.render(1, "other", 0, 2, 100, semis=s) for s in (0, 0.5, 1))
@@ -663,13 +647,10 @@ def test_parts_take_fractions_of_a_semitone_and_drums_take_your_offset(tmp_path,
     assert np.allclose(W0, W4) and np.allclose(W1, W6) and not np.allclose(W0, W1)
 
 
-def test_a_cached_legacy_loop_survives_a_missing_stem(tmp_path, monkeypatch):
+def test_a_cached_legacy_loop_survives_a_missing_stem(tmp_path, monkeypatch, stems_scratch):
     import hashlib
 
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", stems.DIR / "cache")
-    stems._LIB.update(n=-1, lib={})
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     made = stems.render(1, "other", 1, 4, 100, semis=-1)
     legacy_key = hashlib.sha1(b"1|other|1|4|1.0|100.00|-1|v3").hexdigest()[:16]
@@ -682,13 +663,10 @@ def test_a_cached_legacy_loop_survives_a_missing_stem(tmp_path, monkeypatch):
         stems.render(1, "other", 1, 4, 100, semis=-1.5)
 
 
-def test_legacy_whole_song_loops_keep_their_original_source_span(tmp_path, monkeypatch):
+def test_legacy_whole_song_loops_keep_their_original_source_span(tmp_path, monkeypatch, stems_scratch):
     import soundfile as sf
 
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", stems.DIR / "cache")
-    stems._LIB.update(n=-1, lib={})
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     bars = len(stems.library()[1]["bars"]) - 1
     source = np.zeros(bars * round(2.4 * SR), dtype=np.float32)
@@ -701,10 +679,10 @@ def test_legacy_whole_song_loops_keep_their_original_source_span(tmp_path, monke
     assert np.max(np.abs(sf.read(full)[0])) > 0.1
 
 
-def _mash_env(tmp_path, monkeypatch):
+def _mash_env(stems_scratch, tmp_path, monkeypatch):
     """Two fake songs in a scratch library for the Mashup export tests -> (stems, part(stem, track, **kw), sections)"""
-    import sqlite3
-    from digitalcrate import als, stems
+    from digitalcrate import als
+    stems = stems_scratch
     try:
         als.template()
     except FileNotFoundError:
@@ -713,15 +691,8 @@ def _mash_env(tmp_path, monkeypatch):
         als._shipped_extras = als.DEFAULT_EXTRAS
     monkeypatch.setattr(als, "DEFAULT_EXTRAS", ())   # (these tests look at the set without the harmonics, glue and master devices,
     #                                                   which have their own test: test_mashup_export_extras)
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
     monkeypatch.setattr(stems.C, "ABLETON_SAMPLES", tmp_path / "ableton")
     monkeypatch.setattr(stems.C, "MASHUPS_DIR", tmp_path / "ableton" / "Mashups")
-    def _con():
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
     split = _fake_kit_song(tmp_path, 1, 100)
     stems.make_tops(1, split=split, embed=lambda _: np.ones(512, np.float32))
     _fake_stem_song(tmp_path, 2, 110, 2, "major", 2)
@@ -739,12 +710,12 @@ def _live_set(path):
     return ET.parse(gzip.open(path)).getroot().find("LiveSet")
 
 
-def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
+def test_mashup_exports_a_live_set(tmp_path, monkeypatch, stems_scratch):
     """The mashup as a Live set, dry: a track per slot, the sections end to end with a locator each, every part a
     looping clip of exactly its bars; a snapshot's own level is the clip's gain, and a muted slot has no clip."""
     import gzip, xml.etree.ElementTree as ET
     import soundfile as sf
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False, layout="arrangement")
     assert (r["layout"], r["scenes"]) == ("arrangement", 0)
     assert (r["tracks"], r["clips"], r["sections"]) == (4, 7, 3)
@@ -770,12 +741,12 @@ def test_mashup_exports_a_live_set(tmp_path, monkeypatch):
     assert len(bass_files) == 3
 
 
-def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
+def test_mashup_exports_session_scenes(tmp_path, monkeypatch, stems_scratch):
     """Session layout: a scene per snapshot named after it, as many clip slots on every track; a clip where the
     track plays, looping over the part's own length; an empty slot with its stop button where it is muted or absent;
     nothing in the Arrangement. "both" adds the arrangement as the "arrangement" layout writes it."""
     import xml.etree.ElementTree as ET
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
     r = stems.export("Unit mash", 100, "C", [A, B, C], bars=8, reveal=False)
     assert (r["layout"], r["scenes"], r["tracks"], r["clips"]) == ("session", 3, 4, 7)
@@ -824,12 +795,12 @@ def test_mashup_exports_session_scenes(tmp_path, monkeypatch):
         stems.export("Unit mash", 100, "C", [A], reveal=False, layout="clips")
 
 
-def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatch):
+def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatch, stems_scratch):
     """Pitch areas in the Live export. By default they are rendered into the part (another file than the part without
     them) and every clip is in Beats mode, which plays a file at its own tempo untouched. areas="live": the part is the
     plain one and each area is a step in the clip's Transposition envelope (pointing at its track's transposition
     target, in the clip's beats), the clip in Complex Pro. Drums never get areas."""
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit pitch"
     A["slots"]["other"]["pr"] = [[0, 8, 5], [8, 16, -2], [40, 48, 3]]
     A["slots"]["drums"]["pr"] = [[0, 16, 4]]
@@ -875,7 +846,7 @@ def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatc
         stems.export("Unit pitch", 100, "C", [A], reveal=False, areas="both")
 
 
-def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch):
+def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch, stems_scratch):
     """The mixer's EQ, delay and reverb in the Live set, from Live's own default presets: an EQ Eight with the three
     bands, a Delay at the note value and feedback with its Dry/Wet from the amount (and the dry made up in the clip's
     gain), and a Hybrid Reverb on the track playing our impulse response, its own EQ as the mixer's filters round the
@@ -884,7 +855,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     import xml.etree.ElementTree as ET
     import soundfile as sf
     from digitalcrate import als
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     try:
         als.devices_ok()
     except FileNotFoundError:
@@ -900,9 +871,12 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
     man = lambda d, k: d.find(k + "/Manual").get("Value")
-    assert [[d.tag for d in devs(tr[k])] for k in ("Drums", "Other", "Tops", "Bass")] == [["Hybrid"], ["Eq8", "Delay", "Hybrid"], [], ["Eq8"]]
-    assert [d.get("Id") for d in devs(tr["Other"])] == ["0", "1", "2"]
-    eq, dl, hy = devs(tr["Other"])
+    assert [[d.tag for d in devs(tr[k])] for k in ("Drums", "Other", "Tops", "Bass")] == [["Hybrid"], ["Eq8", "AudioEffectGroupDevice"], [], ["Eq8"]]
+    assert [d.get("Id") for d in devs(tr["Other"])] == ["0", "1"]
+    eq, fxr = devs(tr["Other"])                                              # a delay and a reverb: side by side in a rack, as the mixer
+    chains = list(fxr.find("Branches"))
+    assert [b.find("Name/EffectiveName").get("Value") for b in chains] == ["Dry", "Delay", "Reverb"] and not len(chains[0].find("DeviceChain")[0].find("Devices"))
+    dl, hy = (chains[i].find("DeviceChain")[0].find("Devices")[0] for i in (1, 2))
     band = lambda d, i: (man(d, f"Bands.{i}/ParameterA/IsOn"), man(d, f"Bands.{i}/ParameterA/Mode"),
                          float(man(d, f"Bands.{i}/ParameterA/Freq")), float(man(d, f"Bands.{i}/ParameterA/Gain")))
     assert [band(eq, i) for i in range(3)] == [("true", "2", 200, 3), ("true", "3", 1000, 0), ("true", "5", 5000, -4.5)]
@@ -911,14 +885,16 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch)
     assert man(devs(tr["Bass"])[0], "On") == "false"                         # its EQ is switched off: the device too
     assert (man(dl, "DelayLine_SyncL"), man(dl, "DelayLine_SyncR"), man(dl, "DelayLine_SyncedSixteenthL"),
             man(dl, "DelayLine_SyncedSixteenthR"), man(dl, "DelayLine_Link"), man(dl, "Filter_On")) == ("true", "true", "2", "2", "true", "true")
-    assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and abs(float(man(dl, "DryWet")) - 2 / np.pi * np.arctan(0.5)) < 1e-5   # amount 0.25: cos^2 / sin^2, as measured in Live
+    assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and float(man(dl, "DryWet")) == 1 and float(man(hy, "DryWet")) == 1   # all wet: the chains set the levels
     assert dl.find("DryWetMode").get("Value") == "0"
     clip = lambda t: next(t.iter("AudioClip"))
     rw = lambda amount: als.reverb_wet(0.9 * amount)                           # (Dry/Wet, what it leaves of the dry)
     assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 / rw(0.4)[1]) < 1e-3   # the dry at its level again: delay 1 + amount, the reverb's knob
     assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
     assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 1 / rw(0.1)[1]) < 1e-3
-    assert abs(float(man(hy, "DryWet")) - rw(0.4)[0]) < 1e-5 and abs(float(man(devs(tr["Drums"])[0], "DryWet")) - rw(0.1)[0]) < 1e-5
+    m = 1.25 / rw(0.4)[1]                                                      # (the clip's make-up, taken back out on the chains)
+    assert np.allclose([float(man(b, "MixerDevice/Volume")) for b in chains], [1 / m, 0.25 / m, 0.36 / als.HR_WET / m], atol=1e-5)
+    assert abs(float(man(devs(tr["Drums"])[0], "DryWet")) - rw(0.1)[0]) < 1e-5
     # the knob's curve as measured in Live: at w the dry is cos(pi/2 s), the reverb sin(pi/2 s) x 0.708, s = sin^2(w pi/2)
     for amount in (0.1, 0.4, 1.0):
         w, dry = rw(amount)
@@ -1059,13 +1035,13 @@ def test_mixer_effects_wrap_round_the_loop():
     assert np.abs(y[:, :900]).max() > 1e-3                                   # the tail has come round into the start
 
 
-def test_mashup_export_renders_the_effects_into_the_parts(tmp_path, monkeypatch):
+def test_mashup_export_renders_the_effects_into_the_parts(tmp_path, monkeypatch, stems_scratch):
     """effects="rendered": no devices; a part with an effect in use is another file than the dry one, as long, and the
     same as the dry part through mixfx.channel; each snapshot's clip has that snapshot's settings; a part with its
     effects off or at zero is the dry file. "live" (the default) writes devices and plays the dry files; "dry" neither."""
     import soundfile as sf
     from digitalcrate import mixfx
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit baked"
     A["slots"]["other"].update(eq=[3, 0, -4.5], dly=0.25, dt="3/16", fb=0.5, rev=0.4)
     A["slots"]["bass"].update(eq=[2, 0, 0], eqOn=False, dly=0.3, dlyOn=False, rev=0.6, revOn=False)
@@ -1458,7 +1434,7 @@ def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
         ET.tostring(ls)
 
 
-def test_mashup_export_extras(tmp_path, monkeypatch):
+def test_mashup_export_extras(tmp_path, monkeypatch, stems_scratch):
     """The rest of the mixer as Live devices. By default harmonics, glue and master (the duck only when asked for);
     extras=False leaves them all out. A track with harmonics gets a rack (its EQ on the dry chain, the shaper and
     filters on the other at the mixer's gain for that path, both turned down by the part's level compensation times
@@ -1467,7 +1443,7 @@ def test_mashup_export_extras(tmp_path, monkeypatch):
     gets the master chain and its fader at 0.9."""
     import xml.etree.ElementTree as ET
     from digitalcrate import als, mixfx
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     try:
         als.devices_ok(); als._rack_template(); als._group_template()
         for n in ("Saturator", "Roar", "Compressor", "Multiband Dynamics"):
@@ -1481,7 +1457,7 @@ def test_mashup_export_extras(tmp_path, monkeypatch):
     lp = _live_set(dest / plain["als"])
     assert "extras" not in plain["effects"] and not list(lp.iter("AudioEffectGroupDevice")) and not list(lp.iter("GroupTrack"))
     assert not len(lp.find("MainTrack/DeviceChain/DeviceChain/Devices"))
-    assert als._shipped_extras == ("harmonics", "glue", "master") and als.EXTRAS["measured"]
+    assert als._shipped_extras == ("harmonics", "glue", "master")
     monkeypatch.setattr(als, "DEFAULT_EXTRAS", als._shipped_extras)
     d0 = stems.export("Unit extras", 100, "C", [A, B, C], reveal=False)
     l0 = _live_set(dest / d0["als"])
@@ -1571,12 +1547,12 @@ def test_the_reverb_impulse_response_is_the_pages():
     assert abs(float(np.abs(stems.reverb_ir("room")).max()) - float(np.abs(stems.reverb_ir("room", 0.7)).max())) < 1e-9
 
 
-def test_clean_takes_leaked_drum_hits_out_of_a_part(tmp_path, monkeypatch):
+def test_clean_takes_leaked_drum_hits_out_of_a_part(tmp_path, monkeypatch, stems_scratch):
     """Clean on an Other (or Vocals) part: the render with cond 1 (and 2, stronger) is another file of exactly the
     same length in which a click train that leaked into the stem is mostly gone and a held tone stays within about a
     dB. Drums never get it; an unknown strength is refused; the Live export writes the cleaned part."""
     import soundfile as sf
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     bar = 240.0 / 110
     n = int(24 * bar * SR)
     t = np.arange(n) / SR
@@ -1621,11 +1597,11 @@ def test_clean_takes_leaked_drum_hits_out_of_a_part(tmp_path, monkeypatch):
     assert " clean1" in f and rel(a) - rel(read(f)) > 10
 
 
-def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
+def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch, stems_scratch):
     """The mashups folder is a setting of its own (config key "mashups"): export_root(folder) writes it to the config
     file and exports go there at once, each in a folder of its own."""
     from digitalcrate import app
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     cfg = tmp_path / "cfg.toml"
     cfg.write_text('music = "/x"\nmashups = "/old"\n')
     monkeypatch.setattr(stems.C, "CONFIG_FILE", cfg)
@@ -1639,13 +1615,13 @@ def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch):
     assert not (tmp_path / "ableton" / "Mashups").exists()
 
 
-def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch):
+def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch, stems_scratch):
     """A drum rack slot (pads of library drum hits with steps): its loop has each pad's hits where its steps are, at
     the pad's level and each hit's own strength, muted pads left out, as long as the cycle (times "every"); the Live
     export's audio form (racks="audio") writes it as an audio track of its own; and the functions that read the
     mixer's state pass over it."""
     import soundfile as sf
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     lib = tmp_path / "lib"
     (lib / "Percussion").mkdir(parents=True)
     monkeypatch.setattr(stems.C, "LIB_ROOT", lib)
@@ -1732,7 +1708,7 @@ def _ids_ok(path):
     return not [k for k, v in ids.items() if v > 1] and max(ids) < int(root.find("LiveSet/NextPointeeId").get("Value"))
 
 
-def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
+def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch, stems_scratch):
     """By default a rack slot is a MIDI track in the Live set: a Drum Rack (from Live's own files) with a pad per rack
     pad and per take, named after the pad, playing its sample copied into the parts (trim, tune, decay, level, choke
     group, and a pad muted throughout as a muted pad), then a Utility with the make-up an audio track puts in its clips'
@@ -1742,7 +1718,7 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
     import xml.etree.ElementTree as ET
     import soundfile as sf
     from digitalcrate import als
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     lib = _rack_lib(tmp_path, monkeypatch, stems)
     rack = _rack_slot()
     A["order"].append("rk1"); A["slots"]["rk1"] = rack
@@ -1755,7 +1731,7 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
     assert _ids_ok(dest / r["als"])
     t = _rack_track(ls)
     assert t.find("Name/EffectiveName").get("Value").startswith("Drum rack")
-    assert [d.tag for d in t.find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Eq8", "Delay", "Hybrid"]
+    assert [d.tag for d in t.find("DeviceChain/DeviceChain/Devices")] == ["DrumGroupDevice", "StereoGain", "Eq8", "AudioEffectGroupDevice"]
     # the pads
     rk = t.find("DeviceChain/DeviceChain/Devices/DrumGroupDevice")
     br = list(rk.find("Branches"))
@@ -1829,13 +1805,13 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch):
     assert [b.find("MixerDevice/Speaker/Manual").get("Value") for b in t.iter("DrumBranch")] == ["true", "true", "true", "false"]
 
 
-def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch):
+def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch, stems_scratch):
     """racks="audio" writes the rack exactly as before (its pattern as a rendered loop on an audio track); a mashup
     without racks is written the same either way; with effects rendered, or a Live without what the MIDI form needs,
     racks are audio and the result says why; dry, the MIDI rack has no devices after it."""
     import gzip
     from digitalcrate import als
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     _rack_lib(tmp_path, monkeypatch, stems)
     dest = tmp_path / "ableton" / "Mashups" / "Unit forms"
     sets = [gzip.open(dest / stems.export("Unit forms", 100, "C", [A, B, C], reveal=False, layout="both", racks=f)["als"]).read()
@@ -1858,7 +1834,7 @@ def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch):
     r = stems.export("Unit forms", 100, "C", [A], reveal=False)
     assert r["racks"] == dict(form="audio", tracks=1, note="as audio: no factory Drum Rack")
     monkeypatch.undo()
-    stems, part, _ = _mash_env(tmp_path, monkeypatch)
+    stems, part, _ = _mash_env(stems_scratch, tmp_path, monkeypatch)
     _rack_lib(tmp_path, monkeypatch, stems)
     r = stems.export("Unit forms", 100, "C", [A], reveal=False, effects="dry")
     t = _rack_track(_live_set(dest / r["als"]))
@@ -1867,14 +1843,14 @@ def test_a_drum_rack_export_audio_form_and_fallbacks(tmp_path, monkeypatch):
         stems.export("Unit forms", 100, "C", [A], reveal=False, racks="loop")
 
 
-def test_a_drum_rack_exports_with_an_editable_groove(tmp_path, monkeypatch):
+def test_a_drum_rack_exports_with_an_editable_groove(tmp_path, monkeypatch, stems_scratch):
     """racks="groove": the notes on the grid (a flam's grace hit still 20 ms before its hit, the velocities as the
     baked form's), the swing and humanize as a groove in the set's Groove Pool, one per distinct setting, named after
     the swing: its reference bar has every other 16th where the mixer's swing puts it, base 1/16, Timing 100%, Random
     from the humanize, Velocity and Quantize 0; every clip of a rack points at its groove; a rack with no swing and no
     humanize gets none; the global groove amount at 100%. The baked form keeps the timing in the notes and no groove."""
     from digitalcrate import als
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     _rack_lib(tmp_path, monkeypatch, stems)
     rack = _rack_slot()
     A["order"] += ["rk1", "rk2", "rk3"]
@@ -2247,10 +2223,10 @@ def test_sketchpad_drum_rack_levels(tmp_path, monkeypatch):
     assert [round(v, 2) for v in vols] == [-7.51, -13.51]
 
 
-def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
+def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch, stems_scratch):
     """export(to=...): the set is written at that path under that name, its parts in "<name> Parts" beside it, the
     clips pointing there; nothing goes to the default Mashups folder. Without it, the default place (export_default)."""
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     to = tmp_path / "elsewhere" / "My set.als"
     r = stems.export("Unit mash", 100, "C", [A], reveal=False, to=str(to))
     assert to.exists() and r["als"] == "My set.als" and r["dest"] == str(to.parent)
@@ -2266,10 +2242,10 @@ def test_mashup_export_to_a_place_you_choose(tmp_path, monkeypatch):
     assert Path(r["dest"]) / r["als"] == stems.export_default("Unit mash")
 
 
-def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch):
+def test_mashup_export_carries_mute_and_solo(tmp_path, monkeypatch, stems_scratch):
     """Muted in every snapshot: the track keeps its clips and its mute button is off. Muted in some: an empty slot
     with its stop button there. Soloed the same everywhere: the track's solo button; otherwise soloed away = muted."""
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     A["slots"]["tops"]["mute"] = True                                        # tops is only in A: muted throughout
     dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
     for layout in ("session", "arrangement"):
@@ -2371,12 +2347,9 @@ def test_tame_holds_peaks_and_leaves_the_rest():
     assert stems.tame(0.9 * stems.PEAK_CEILING * np.sign(ref)).min() > 0.9999   # a part under the ceiling: untouched
 
 
-def test_drum_peaks_are_tamed_at_render_and_the_kit_still_adds_up(tmp_path, monkeypatch):
+def test_drum_peaks_are_tamed_at_render_and_the_kit_still_adds_up(tmp_path, monkeypatch, stems_scratch):
     import soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
+    stems = stems_scratch
     split = _fake_kit_song(tmp_path, 1, 100, kick_len=0.02, kick_hz=200, kick_amp=0.9)   # a spiky kit: its hits level to about -3 dBFS
     read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0]
     c = stems.PEAK_CEILING
@@ -2393,13 +2366,10 @@ def test_drum_peaks_are_tamed_at_render_and_the_kit_still_adds_up(tmp_path, monk
 
 
 @pytest.mark.parametrize("version", [5, 7])
-def test_cached_split_plays_when_the_tops_source_is_missing(tmp_path, monkeypatch, version):
+def test_cached_split_plays_when_the_tops_source_is_missing(tmp_path, monkeypatch, version, stems_scratch):
     import hashlib
-    from digitalcrate import stems
+    stems = stems_scratch
 
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
     split = _fake_kit_song(tmp_path, 1, 100)
     stems.make_tops(1, split=split, embed=lambda s: np.ones(512, np.float32))
     cached = {}
@@ -2415,12 +2385,9 @@ def test_cached_split_plays_when_the_tops_source_is_missing(tmp_path, monkeypatc
         assert stems.render(1, role, 4, 4, 100) == path
 
 
-def test_a_songs_tops_are_made_and_known(tmp_path, monkeypatch):
+def test_a_songs_tops_are_made_and_known(tmp_path, monkeypatch, stems_scratch):
     import json, soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    stems._LIB.update(n=-1, lib={})
-    stems._EMB.clear()
+    stems = stems_scratch
     one = lambda seg: np.ones(512, np.float32)
     split = _fake_kit_song(tmp_path, 1, 100)
     assert "tops" not in stems.library()[1]["stems"] and not stems.has_tops(1)
@@ -2446,12 +2413,9 @@ def test_a_songs_tops_are_made_and_known(tmp_path, monkeypatch):
     assert stems.make_tops(4, split=split, embed=one) is None and not stems.has_tops(4)
 
 
-def test_drums_and_tops_add_back_up_to_the_kit(tmp_path, monkeypatch):
+def test_drums_and_tops_add_back_up_to_the_kit(tmp_path, monkeypatch, stems_scratch):
     import soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
+    stems = stems_scratch
     split = _fake_kit_song(tmp_path, 1, 100)
     read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0]
     db = lambda y: 20 * np.log10(np.sqrt(np.mean(y ** 2)) + 1e-9)
@@ -2470,17 +2434,8 @@ def test_drums_and_tops_add_back_up_to_the_kit(tmp_path, monkeypatch):
         stems.render(2, "tops", 0, 4, 100)                                                  # a song that has none
 
 
-def test_tops_are_picked_like_drums(tmp_path, monkeypatch):
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    import sqlite3
-    def _con():  # its own database: never the library's
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={})
-    stems._EMB.clear()
+def test_tops_are_picked_like_drums(tmp_path, monkeypatch, stems_scratch):
+    stems = stems_scratch
     one = lambda seg: np.ones(512, np.float32)
     for tid in (1, 2):
         stems.make_tops(tid, split=_fake_kit_song(tmp_path, tid, 100), embed=one)
@@ -2496,10 +2451,8 @@ def test_tops_are_picked_like_drums(tmp_path, monkeypatch):
     assert stems.alts(st, "tops")[0]["stem"] == "tops" and stems.log("like", st) == 2
 
 
-def test_the_tops_pass_tops_up_times_itself_and_survives(tmp_path, monkeypatch, capsys):
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    stems._LIB.update(n=-1, lib={})
+def test_the_tops_pass_tops_up_times_itself_and_survives(tmp_path, monkeypatch, capsys, stems_scratch):
+    stems = stems_scratch
     one = lambda seg: np.ones(512, np.float32)
     splits = {tid: _fake_kit_song(tmp_path, tid, 100) for tid in (1, 2, 3, 4)}
     stems.make_tops(1, split=splits[1], embed=one)
@@ -2524,10 +2477,9 @@ def test_the_tops_pass_tops_up_times_itself_and_survives(tmp_path, monkeypatch, 
     assert stems.top_up(limit=1, split=splits[left[0]], embed=one) == 1 and stems.top_up(split=split, embed=one) == 0
 
 
-def test_tops_pass_retries_if_the_song_metadata_was_left_unfinished(tmp_path, monkeypatch):
-    from digitalcrate import stems
+def test_tops_pass_retries_if_the_song_metadata_was_left_unfinished(tmp_path, monkeypatch, stems_scratch):
+    stems = stems_scratch
 
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
     split = _fake_kit_song(tmp_path, 1, 100)
     embed = lambda _: np.ones(512, np.float32)
     stems.library()
@@ -2605,16 +2557,10 @@ def test_even_bass_does_not_raise_a_quiet_loop_with_a_click():
     assert bed[1] / bed[0] < 1.2
 
 
-def test_new_bass_parts_are_rendered_even_and_old_ones_as_before(tmp_path, monkeypatch):
-    import soundfile as sf, sqlite3
-    from digitalcrate import stems, basscond
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    def _con():
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+def test_new_bass_parts_are_rendered_even_and_old_ones_as_before(tmp_path, monkeypatch, stems_scratch):
+    import soundfile as sf
+    from digitalcrate import basscond
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     _fake_stem_song(tmp_path, 2, 100, 0, "major", 0)
     y = _bass("spiky", 24 * 2.4)                                                     # song 1's bass has stray peaks
@@ -2664,17 +2610,10 @@ def test_a_songs_keys_follow_its_chords():
     assert K.notes_fit(in_c, 0) > K.notes_fit(in_c, 8) + 0.5
 
 
-def test_parts_are_shifted_by_the_key_of_their_own_bars(tmp_path, monkeypatch):
+def test_parts_are_shifted_by_the_key_of_their_own_bars(tmp_path, monkeypatch, stems_scratch):
     """A song that changes key: a part from its second stretch is shifted from that stretch's key, not the filed one."""
-    import json, sqlite3
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    def _con():
-        c = sqlite3.connect(tmp_path / "t.sqlite"); c.row_factory = sqlite3.Row
-        return c
-    monkeypatch.setattr(stems, "connect", _con)
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+    import json
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)          # C major throughout
     _fake_stem_song(tmp_path, 2, 100, 5, "minor", 5)          # filed F minor ...
     monkeypatch.setattr(stems.songkeys, "SWITCH", 2.0)        # (24 bars: a change of key has little time to show)
@@ -2734,12 +2673,13 @@ def test_one_shot_export_plays_backwards_and_in_part(tmp_path, monkeypatch):
     assert abs(c[q] - a[q]) < 1e-3 and abs(c[3 * q]) < 1e-4 and abs(a[3 * q]) > 0.5   # the first half only
 
 
-def test_one_shot_export_renders_pitch_areas(tmp_path, monkeypatch):
+def test_one_shot_export_renders_pitch_areas(tmp_path, monkeypatch, stems_scratch):
     """A one-shot's pitch areas in the Live set's loop, as the mixer plays them: a hit in an area sounds at its shift
     (here an octave up), one outside doesn't; a held hit changes pitch at the area's edge without a gap; the loop is
     as long as without areas, and areas=False leaves them out."""
     import soundfile as sf
-    from digitalcrate import conform, stems
+    from digitalcrate import conform
+    stems = stems_scratch
     t = np.arange(int(3.0 * SR)) / SR
     tone = (0.5 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
     sample = tmp_path / "tone.wav"
@@ -2855,7 +2795,7 @@ def test_pitch_areas_to_a_quarter_step(tmp_path, monkeypatch):
     assert len(c) == len(a) and abs(hz(c, 8.5, 9.25) - 440) < 25 and abs(hz(c, 9.25, 10.25) - 220) < 25
 
 
-def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypatch):
+def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypatch, stems_scratch):
     """A 440 Hz tone with bar 2 of a 2-bar loop moved up 3: about 440 Hz in bar 1 and 523 Hz in bar 2, exactly as long
     as without the area, its level steady across the joins (also where the loop comes round). Its own cache file;
     without areas the file and its name are as before; a whole-loop area sounds as that many semitones would. Drums
@@ -2863,10 +2803,8 @@ def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypat
     import hashlib
 
     import soundfile as sf
-    from digitalcrate import config as C, stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
+    from digitalcrate import config as C
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     sr, nb = C.SR, len(stems.library()[1]["bars"]) - 1
     t = np.arange(int(nb * 2.4 * sr)) / sr
@@ -2896,17 +2834,15 @@ def test_a_pitch_area_renders_at_its_pitch_in_its_steps_only(tmp_path, monkeypat
     assert sp != stems.render(1, "other", 0, 2, 100, cut=cut) and sf.info(str(sp)).frames == 2 * B
 
 
-def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch):
+def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch, stems_scratch):
     """A part from the middle of a bar (bar0 12.5) plays the song from there, its own cache file; a whole bar renders
     the file it always did (a saved mashup's 4 and 4.0 both). Fades: the loop rises from silence over its first beats
     and falls over its last, a straight line in level, the rest untouched; too long a fade is cut to the loop."""
     import hashlib
 
     import soundfile as sf
-    from digitalcrate import config as C, stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={})
+    from digitalcrate import config as C
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     sr, nb, bar = C.SR, len(stems.library()[1]["bars"]) - 1, round(2.4 * C.SR)
     y = (0.2 * np.random.default_rng(3).standard_normal(nb * bar)).astype(np.float32)   # (no two half bars alike)
@@ -2945,7 +2881,7 @@ def test_a_part_starts_on_a_half_bar_and_fades(tmp_path, monkeypatch):
         assert abs(g - at) < 0.05, (at, g)
 
 
-def test_a_part_plays_backwards_after_its_splice_and_before_its_fades(tmp_path, monkeypatch):
+def test_a_part_plays_backwards_after_its_splice_and_before_its_fades(tmp_path, monkeypatch, stems_scratch):
     """Shape's reverse on a stem part: the render's exact mirror (its own file beside the plain one, which is as it was
     with reverse off). On a splice the whole loop as it plays is mirrored: the last piece first, each one backwards
     (a piece already backwards comes out forwards). The fades come after: in at the start of what you hear, out at its
@@ -2953,10 +2889,8 @@ def test_a_part_plays_backwards_after_its_splice_and_before_its_fades(tmp_path, 
     import hashlib
 
     import soundfile as sf
-    from digitalcrate import layers, stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+    from digitalcrate import layers
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     f = stems.DIR / "t1" / "vocals.flac"                                   # each bar at its own level, rising inside the bar
     n, bar = sf.info(str(f)).frames, int(2.4 * SR)
@@ -2995,13 +2929,13 @@ def test_a_part_plays_backwards_after_its_splice_and_before_its_fades(tmp_path, 
     assert layers.layer_key("vocals", dict(track=1, bar0=2, n=2, back=False)) == layers.layer_key("vocals", dict(track=1, bar0=2, n=2))
 
 
-def test_mashup_export_places_half_bars_and_keeps_fades_editable(tmp_path, monkeypatch):
+def test_mashup_export_places_half_bars_and_keeps_fades_editable(tmp_path, monkeypatch, stems_scratch):
     """A part from a half bar exports as the mixer renders it (named for its bars, 5.5-8.5). A track's fades: a Utility
     first on its track and, on each of its clips, an envelope on its Gain from 0 up to 1 and back down over each pass
     of the loop; the part itself is the plain one. A track without fades has neither. "effects rendered": the fades in
     the audio, no envelope."""
     import soundfile as sf
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit fades"
     A["slots"]["other"].update(bar0=4.5, fadein=1, fadeout=2)
     r = stems.export("Unit fades", 100, "C", [A], reveal=False, layout="both")
@@ -3066,11 +3000,11 @@ def test_a_reversed_slot_scores_parts_as_they_will_sound():
     assert x(fw, dict(o=dict(stem="other", track=9101, bar0=0, n=2, back=False))) == x(fw, {})
 
 
-def test_mashup_export_writes_a_reversed_part_and_keeps_its_fades_editable(tmp_path, monkeypatch):
+def test_mashup_export_writes_a_reversed_part_and_keeps_its_fades_editable(tmp_path, monkeypatch, stems_scratch):
     """A part played backwards (Shape) exports as reversed audio (Live has no reverse to switch on a clip), and its
     fades stay the Utility's Gain envelope, at the start and end of what you hear. Editable pitch areas land where
     they sound: mirrored."""
-    stems, part, (A, B, C) = _mash_env(tmp_path, monkeypatch)
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     dest = tmp_path / "ableton" / "Mashups" / "Unit back"
     A["slots"]["other"].update(back=True, fadein=1, fadeout=2, pr=[[0, 8, 2]])
     r = stems.export("Unit back", 100, "C", [A], reveal=False, areas="live")
@@ -3097,14 +3031,10 @@ def test_mashup_export_writes_a_reversed_part_and_keeps_its_fades_editable(tmp_p
     assert r["fades"] == dict(clips=1, form="rendered")
 
 
-def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):
+def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch, stems_scratch):
     """A part made of pieces of the song, one after the other (half bars allowed): as long as they add up to."""
-    import sqlite3
     import soundfile as sf
-    from digitalcrate import stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    monkeypatch.setattr(stems, "CACHE", tmp_path / "stems" / "cache")
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+    stems = stems_scratch
     _fake_stem_song(tmp_path, 1, 100, 0, "major", 0)
     f = stems.DIR / "t1" / "vocals.flac"                                   # each bar at its own level: bar b is 0.02 * (b + 1)
     n = sf.info(str(f)).frames
@@ -3155,14 +3085,13 @@ def test_a_part_can_be_spliced_from_pieces(tmp_path, monkeypatch):
     assert stems.shot_source("stem:1:vocals:2:3:1:0:0:0:2+1,10+0.5,5+1.5", None, 100) == out
 
 
-def test_mining_can_keep_a_songs_stems_for_mashup(tmp_path, monkeypatch):
+def test_mining_can_keep_a_songs_stems_for_mashup(tmp_path, monkeypatch, stems_scratch):
     """Mining with "also prepare for Mashup": the stems mining separated are kept as they are, with the bars and key it
     found; nothing is decoded or separated a second time."""
     import json
     import soundfile as sf
-    from digitalcrate import audio, models, stems
-    monkeypatch.setattr(stems, "DIR", tmp_path / "stems")
-    stems._LIB.update(n=-1, lib={}); stems._EMB.clear()
+    from digitalcrate import audio, models
+    stems = stems_scratch
     monkeypatch.setattr(audio, "decode", lambda *a, **k: (_ for _ in ()).throw(AssertionError("decoded again")))
     monkeypatch.setattr(models, "separate", lambda *a, **k: (_ for _ in ()).throw(AssertionError("separated again")))
     monkeypatch.setattr(models, "clap", lambda: type("C", (), {"embed_audio": staticmethod(lambda xs: np.ones((len(xs), 512), np.float32))})())

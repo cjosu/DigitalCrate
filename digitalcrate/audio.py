@@ -1,4 +1,5 @@
 """Decoding, writing and small DSP helpers."""
+import hashlib
 import subprocess
 import numpy as np
 import soundfile as sf
@@ -56,9 +57,37 @@ def camelot(pc, scale):
     return f"{n or 12}A"
 
 
-def camelot_parts(code):
-    return int(code[:-1]), code[-1]
-
-
 def key_label(pc, scale):
     return PITCHES[pc] + ("m" if scale == "minor" else "")
+
+
+def envelope64(clip):
+    """The 64-point peak envelope (0-99) stored with a sample for its waveform."""
+    a = np.abs(clip).max(0) if clip.ndim > 1 else np.abs(clip)
+    if len(a) < 64:
+        return [0] * 64
+    env = np.array([float(x.max()) for x in np.array_split(a, 64)])
+    return (env / (env.max() + 1e-9) * 99).astype(int).tolist()
+
+
+def clap_clip(m, secs=10):
+    """A mono signal cut to its middle `secs` for a CLAP embedding (the whole thing when shorter)."""
+    if len(m) > SR * secs:
+        mid = len(m) // 2
+        m = m[mid - SR * secs // 2: mid + SR * secs // 2]
+    return m
+
+
+def sample_id(con, key, taken=(), ours=lambda r: False):
+    """A sample's id: the first 6 hex of sha1(key), as always (overrides, favorites and file names depend on it).
+    Only when that id is already another sample's (in `taken`, this batch, or a row in the DB that `ours(row)`
+    doesn't claim, i.e. one the caller isn't about to replace) is a longer slice of the same digest taken."""
+    h = hashlib.sha1(key.encode()).hexdigest()
+    for n in (6, 8, 10, 12, 16, 40):
+        sid = h[:n]
+        if sid in taken:
+            continue
+        r = con.execute("SELECT * FROM samples WHERE id=?", (sid,)).fetchone() if con is not None else None
+        if r is None or ours(r):
+            return sid
+    raise ValueError(f"no free sample id for {key}")

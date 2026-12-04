@@ -27,7 +27,7 @@ import numpy as np
 
 from . import config as C
 
-from .taste import CATS, KINDS, N_PCA, _db, _library, _new_fit, _old_payload, fit, item_labels
+from .taste import CATS, KINDS, N_PCA, _db, _library, _new_fit, _old_fit, fit, item_labels
 
 ENG = ["longer", "brighter", "noisier / breathier", "more pitched", "minor key", "a variation (reworked)",
        "cleaner (quality score)", "louder", "clearer key", "has a steady tempo"]
@@ -285,15 +285,27 @@ def _edits():
         return None
 
 
+def _words_text():
+    """The CLAP text embeddings of WORDS (they never change: computed once)."""
+    if "T" not in _WORDS_T:
+        from .models import clap
+        _WORDS_T["T"] = clap().embed_text(tuple(WORDS))
+    return _WORDS_T["T"]
+
+
+_WORDS_T = {}
+
+
 def explain():
     con = _history(_db())
-    L = _library(con)
+    # what the earlier model learned is read from its last fit, served at once (a refit runs in the background)
+    res, labels = _old_fit(None, wait=False)
+    res = res or {}
+    L = res.get("_lib") or _library(con)  # the library the fit saw: its rows line up with the scores
     if L is None:
         return dict(ready=False)
-    labels = item_labels(con, None, L["durs"])
-    _old_payload(None)  # fits (or reuses) the earlier model: what it learned is read from it
-    from .taste import _FIT
-    res = _FIT.get(None) or {}
+    if labels is None:
+        labels = item_labels(con, None, L["durs"])
     new = _new_fit()
     try:
         from .reco.eval import RUNS
@@ -361,8 +373,7 @@ def explain():
         b_eng = beta[N_PCA + len(CATS) + len(KINDS):]
         # these weights are "with the sound held equal": e.g. among samples that sound alike, the longer one
         learned["features"] = sorted([[e, round(float(b), 2)] for e, b in zip(ENG, b_eng)], key=lambda x: -x[1])
-        from .models import clap
-        T = clap().embed_text(tuple(WORDS))
+        T = _words_text()
         Z = ((T / np.linalg.norm(T, axis=1, keepdims=True)) * np.linalg.norm(L["E"], axis=1).mean() - fz.mu) @ fz.P / fz.sd
         sw = Z @ beta[:N_PCA]
         sw = (sw - sw.mean()) / (sw.std() + 1e-9)

@@ -22,7 +22,10 @@ ABLETON_SAMPLES = C.ABLETON_SAMPLES
 
 
 def _safe(s):
-    return re.sub(r'[/:\\\\*?"<>|]+', "-", s).strip() or "Export"
+    """A file or folder name: no path separators or characters Finder/Live dislike, no control characters, no
+    leading dots (".." would climb out of the export folder)."""
+    s = re.sub(r"[\x00-\x1f\x7f]+", "", s)
+    return re.sub(r'[/:\\\\*?"<>|]+', "-", s).strip().lstrip(".").strip() or "Export"
 
 
 def trim_to_hit(y, sr=C.SR):
@@ -58,7 +61,7 @@ def export(paths, name=None, reveal=True, rack=False, key=None, bpm=None, midi=F
     pkey, pbpm = key, bpm
     name = _safe(name or f"Export {date.today().isoformat()}")
     dest = ABLETON_SAMPLES / name
-    rows, pads, extra = [], [], []
+    rows, pads, extra, note = [], [], [], None
     for rel in paths:
         src = C.LIB_ROOT / rel
         if not src.exists():
@@ -161,12 +164,14 @@ def export(paths, name=None, reveal=True, rack=False, key=None, bpm=None, midi=F
                 w.writeheader()
             w.writerows(rows)
         if rack and pads:
-            from .ableton import drum_rack
+            from .ableton import MAX_PADS, drum_rack
             drum_rack(pads, name, dest / f"{name}.adg")
             extra.append(f"{name}.adg")
+            if len(pads) > MAX_PADS:
+                note = f"the rack holds the first {MAX_PADS} samples: {len(pads) - MAX_PADS} left out of it"
         if reveal:
             subprocess.run(["open", str(dest)])
-    return dict(dest=str(dest), count=len(rows), extra=extra)
+    return dict(dest=str(dest), count=len(rows), extra=extra, **({"note": note} if note else {}))
 
 
 def favorites_paths():

@@ -1,5 +1,6 @@
 """Writes Browser.html: a self-contained, offline sample browser at the library root."""
 import json
+import os
 from . import config as C
 
 ABBR = {"Vocals": "VOX", "Vocal Atmospheres": "VATM", "Pads & Atmospheres": "PAD", "Chords & Keys": "KEYS",
@@ -53,8 +54,6 @@ def write_browser(d, tags, parts, kits):
                   r["parent_id"] or "", r["root_id"] or "", _ops_label(r["ops"])])
     from .db import connect
     con = connect()
-    con.execute("""CREATE TABLE IF NOT EXISTS variants (sample_id TEXT, idx INTEGER, technique TEXT,
-                   chain TEXT, seed INTEGER, path TEXT, PRIMARY KEY(sample_id, idx))""")
     pos = {r["id"]: i for i, r in enumerate(d["rows"])}
     V = {}
     for r in con.execute("SELECT * FROM variants ORDER BY sample_id, idx"):
@@ -157,10 +156,17 @@ def write_page(data):
     parts = data.pop("partners", None)
     if parts is not None:
         js = "window.__PARTNERS=" + json.dumps(parts, separators=(",", ":")) + ";"
-        (C.LIB_ROOT / "Browser-partners.js").write_text(js, encoding="utf-8")
+        _write(C.LIB_ROOT / "Browser-partners.js", js)
         data["partners_v"] = hashlib.md5(js.encode()).hexdigest()[:10]
     html = TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")).replace("</", "<\\/"))
-    (C.LIB_ROOT / "Browser.html").write_text(html, encoding="utf-8")
+    _write(C.LIB_ROOT / "Browser.html", html)
+
+
+def _write(f, text):
+    """Whole or not at all: a page loaded while a build writes gets the old file, not half of the new one."""
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, f)
 
 
 TEMPLATE = r"""<!doctype html>
@@ -698,7 +704,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-xp]');if(!
 function modal(html){$('modalBody').innerHTML=html;$('modal').hidden=false}
 $('modal').addEventListener('click',e=>{if(e.target.id==='modal'||e.target.dataset.close!=null)$('modal').hidden=true});
 let jobTimer=null;
-async function pollJobs(){const js=await (await fetch('api/jobs')).json();const el=$('jobs');if(!el){clearInterval(jobTimer);return}
+async function pollJobs(){const el=$('jobs');if(!el||$('modal').hidden){clearInterval(jobTimer);return}const js=await (await fetch('api/jobs?kind=ingest')).json();
  el.innerHTML=js.slice(-3).reverse().map(j=>`<div class="prov"><b>${esc(j.target)}</b> — ${j.running?'running…':j.ok?'<span style="color:var(--acc)">done</span>':'stopped'}
   <div class="meta" style="white-space:pre-wrap">${j.tail.map(esc).join('\n')}</div>${!j.running&&j.ok&&j.tracks?`<button class="pill" onclick="location.hash='tracks=${j.tracks}';location.reload()">show the new samples →</button>`:''}</div>`).join('')}
 $('addsrc').onclick=()=>{if(!SERVED){alert('needs the local server');return}

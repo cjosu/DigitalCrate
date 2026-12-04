@@ -93,7 +93,8 @@ def match(path=None, name=None, b64=None, k=400):
     starts = list(range(0, max(1, len(m48) - win), win))
     if len(starts) > 36:
         starts = [int(x) for x in np.linspace(0, len(m48) - win, 36)]
-    clips = [m48[s:s + win] for s in starts if np.abs(m48[s:s + win]).max() > 1e-3] or [m48[:win]]
+    starts = [s for s in starts if np.abs(m48[s:s + win]).max() > 1e-3] or [0]  # (silent windows left out)
+    clips = [m48[s:s + win] for s in starts]
     W = clap().embed_audio(clips)
     W /= np.linalg.norm(W, axis=1, keepdims=True) + 1e-9
     mat = matrix()
@@ -124,7 +125,7 @@ def match(path=None, name=None, b64=None, k=400):
                        "relative key" if shift[i] == 0 else f"shift {int(shift[i]):+d}")
         if meta["loop"][i] and meta["bpm"][i]:
             why.append("on tempo" if pct[i] < 1 else f"stretch {pct[i]:.0f}%")
-        b = starts[min(best[i], len(starts) - 1)] / 48000
+        b = starts[best[i]] / 48000
         why.append(f"sounds like {int(b // 60)}:{int(b % 60):02d}")
         out.append(dict(path=mat["paths"][i], score=round(float(score[i]), 3), why=" · ".join(why)))
     key = key_label(tk["pc"], tk["scale"])

@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS variants (sample_id TEXT, idx INTEGER, technique TEXT
 CREATE TABLE IF NOT EXISTS favorites (path TEXT PRIMARY KEY, sample_id TEXT,
     label TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sketches (name TEXT PRIMARY KEY, state TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS trash (sample_id TEXT PRIMARY KEY, path TEXT, track_id INTEGER,
+    rows TEXT, files TEXT, deleted_at REAL);
+CREATE TABLE IF NOT EXISTS collections (name TEXT PRIMARY KEY, created_at REAL, note TEXT);
+CREATE TABLE IF NOT EXISTS collection_items (collection TEXT, path TEXT, sample_id TEXT, added_at REAL,
+    PRIMARY KEY (collection, path));
 CREATE TABLE IF NOT EXISTS events (ts REAL, path TEXT, sample_id TEXT, type TEXT, value REAL, context TEXT);
 CREATE INDEX IF NOT EXISTS events_path ON events(path);
 CREATE TABLE IF NOT EXISTS embeddings (path TEXT PRIMARY KEY, clap BLOB);

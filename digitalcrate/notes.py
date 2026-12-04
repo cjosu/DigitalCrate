@@ -88,15 +88,29 @@ _N = dict(n=-1, got={})
 _T = dict(n=-1, got={})
 
 
+def _key(con, table):
+    """What a map of `table` is kept against: its rows, its newest row (a re-measure replaces a row: a new rowid), and,
+    for sample_notes, the samples moved since (recat: their notes found under the new path)."""
+    k = tuple(con.execute(f"SELECT (SELECT COUNT(*) FROM {table}), (SELECT MAX(rowid) FROM {table})").fetchone())
+    if table == "sample_notes" and con.execute("SELECT 1 FROM sqlite_master WHERE name='moved'").fetchone():
+        k += tuple(con.execute("SELECT (SELECT COUNT(*) FROM moved), (SELECT MAX(rowid) FROM moved)").fetchone())
+    return k  # (tuples: a sqlite3.Row can't be added to)
+
+
 def notes(con):
-    """{sample path: (profile, cents, clarity, clear)} of every sample measured so far."""
+    """{sample path: (profile, cents, clarity, clear)} of every sample measured so far (a sample moved since it was
+    measured: under its new path too)."""
     _tables(con)
-    n = con.execute("SELECT COUNT(*) FROM sample_notes").fetchone()[0]
+    n = _key(con, "sample_notes")
     if _N["n"] != n:
         got = {}
         for path, blob, cents, clarity in con.execute("SELECT path, fine, cents, clarity FROM sample_notes"):
             f = np.frombuffer(blob, np.float32)
             got[path] = (profile(f, cents), cents, clarity, clear(f, cents))
+        if len(n) > 2:
+            for old, new in con.execute("SELECT old, new FROM moved"):
+                if old in got and new not in got:
+                    got[new] = got[old]
         _N.update(n=n, got=got)
     return _N["got"]
 
@@ -104,7 +118,7 @@ def notes(con):
 def song_tuning(con):
     """{track: (cents, clarity)} of the songs prepared for Mashup."""
     _tables(con)
-    n = con.execute("SELECT COUNT(*) FROM track_tuning").fetchone()[0]
+    n = _key(con, "track_tuning")
     if _T["n"] != n:
         _T.update(n=n, got={int(t): (c, q) for t, c, q in con.execute("SELECT track, cents, clarity FROM track_tuning")})
     return _T["got"]
@@ -179,10 +193,10 @@ def run(limit=None, quiet=False, pause=0.0):
         if m is not None:
             con.execute("INSERT OR REPLACE INTO sample_notes (path, fine, cents, clarity) VALUES (?, ?, ?, ?)", (p, *m))
             done += 1
-        if k % 200 == 0:
+        if k % 20 == 0:  # (often: the Mashup's catch-up thread must not hold the write lock for long)
             con.commit()
-            if not quiet:
-                print(f"  {k}/{len(paths)} samples", flush=True)
+        if k % 200 == 0 and not quiet:
+            print(f"  {k}/{len(paths)} samples", flush=True)
         if pause:
             time.sleep(pause)
     con.commit()
@@ -190,7 +204,7 @@ def run(limit=None, quiet=False, pause=0.0):
         m = _song(t)
         if m is not None:
             con.execute("INSERT OR REPLACE INTO track_tuning (track, cents, clarity) VALUES (?, ?, ?)", (int(t), *m))
-    con.commit()
+            con.commit()
     con.close()
     if not quiet:
         print(f"TASK DONE notes: {done} samples, {len(tracks)} songs", flush=True)
@@ -268,9 +282,18 @@ def line(path, cents=None, cache=None):
             return None
         P, w = line_of(frames(y), cents)
         out = (P, w, HOP / SR)
-        try:
+        try:  # (through a temp file of its own: two requests measuring the same sample never meet half a file)
+            import os
+            import tempfile
             f.parent.mkdir(parents=True, exist_ok=True)
-            np.savez_compressed(f, P=P.astype(np.float16), w=w.astype(np.float16), hop=out[2])
+            fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".line-", suffix=".npz")
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    np.savez_compressed(fh, P=P.astype(np.float16), w=w.astype(np.float16), hop=out[2])
+                os.replace(tmp, f)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
         except Exception:
             pass
     if len(_LINES) > 256:

@@ -1,0 +1,544 @@
+"""One-shot loops and drum racks rendered to audio: shot_source, oneshot_warp, oneshot_loop, rack_*."""
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from .. import config as C
+from . import core
+from .core import _cache_output
+from .render import clean_pr, half_bar, parse_cut, _pr_at, render
+
+
+def _loop_points(path):
+    """A sample's (dur, loop_start, loop_end) from the library, or None."""
+    try:
+        con = core.connect()
+        try:
+            r = con.execute("SELECT dur, loop_start, loop_end FROM samples WHERE path=?", (path,)).fetchone()
+        finally:
+            con.close()
+        return (r["dur"], r["loop_start"], r["loop_end"]) if r else None
+    except Exception:
+        return None
+
+
+def _sustain(y, frames, path, pts=None):
+    """A hit held for `frames`: the sample, going round its seamless loop (where the library found one) until then.
+    pts: its _loop_points, when already looked up."""
+    if y.shape[1] >= frames:
+        return y[:, :frames]
+    try:
+        dur, a, b = pts if pts is not None else _loop_points(path)
+        k = y.shape[1] / (float(dur) * C.SR)  # the sample was re-pitched to the key: its loop points move with it
+        a, b = int(a * C.SR * k), min(y.shape[1], int(b * C.SR * k))
+        if b - a < 2000:
+            raise ValueError
+    except Exception:
+        return np.pad(y, ((0, 0), (0, frames - y.shape[1])))
+    x = min(int(0.05 * C.SR), (b - a) // 4)  # each time round, 50 ms of crossfade
+    ramp = np.linspace(0, 1, x, dtype=np.float32)
+    out, have = [y[:, :b].copy()], b
+    while have < frames:
+        prev = out[-1]
+        prev[:, -x:] = prev[:, -x:] * ramp[::-1] + y[:, a:a + x] * ramp
+        out.append(y[:, a + x:b].copy())
+        have += b - a - x
+    return np.concatenate(out, axis=1)[:, :frames]
+
+
+def shot_source(sample, key, bpm):
+    """The audio a one-shot slot plays: a library sample shifted to the key, or, for a stem part turned into a one-shot
+    ("stem:<track>:<stem>:<bar0>:<n>:<k>:<semis>:<cond>:<legacy>"), that part rendered at the tempo (its shift is the
+    one it had when it was turned). -> path"""
+    if str(sample).startswith("stem:"):
+        _, track, stem, bar0, n, k, semis, cond, legacy, *more = str(sample).split(":")
+        pieces, _, xf = (more[0] if more else "").partition("~")
+        cut = parse_cut(pieces)
+        return render(int(track), stem, half_bar(bar0), int(n), float(bpm), float(semis), float(k), legacy=legacy == "1",
+                      cond=int(cond or 0), cut=cut, xf=int(xf or 0))
+    from ..conform import render as conform
+    return conform(sample, key=key or None)[0]
+
+
+def oneshot_warp(path, key, trim, beats, bpm, semis=0):
+    """A one-shot's piece (trim: [from, to] as fractions of the sample shifted to the key) stretched to exactly
+    `beats` at bpm, its pitch kept (plus `semis`, your own offset, also without changing the length). -> cached WAV.
+    Stretches beyond 2.5x or under 0.4x smear: refused."""
+    import soundfile as sf
+    from ..stretch import signalsmith
+    src = shot_source(path, key, bpm)
+    semis = round(float(semis), 2) or 0.0
+    t = trim if trim and trim[1] - trim[0] > 0.005 else [0, 1]
+    h = hashlib.sha1(f"{path}|{src.stat().st_mtime}|{key}|{t[0]:.5f}|{t[1]:.5f}|{beats}|{float(bpm):.2f}|{semis}".encode()).hexdigest()[:16]
+    out = core.CACHE / f"os-{h}.wav"
+    if out.exists():
+        return out
+    core.CACHE.mkdir(parents=True, exist_ok=True)
+    y, sr = sf.read(str(src), dtype="float32", always_2d=True)
+    y = y.T
+    if y.shape[0] == 1:
+        y = np.repeat(y, 2, 0)
+    y = np.ascontiguousarray(y[:, int(t[0] * y.shape[1]):int(t[1] * y.shape[1])])
+    N = int(round(float(beats) * 60.0 / float(bpm) * sr))
+    ratio = N / max(1, y.shape[1])
+    if not 0.4 <= ratio <= 2.5:
+        raise ValueError(f"that would stretch it {ratio:.1f}x: trim it closer to the length, or choose another length")
+    y = signalsmith(y, float(semis or 0), ratio)
+    y = y[:, :N] if y.shape[1] >= N else np.pad(y, ((0, 0), (0, N - y.shape[1])))
+    with _cache_output(out) as tmp:
+        sf.write(str(tmp), y.T, sr, subtype="PCM_24")
+    return out
+
+
+def _rk_rand(seed, ps, j, s, salt):
+    """A number in [0, 1) fixed by the rack's seed, the pass, the pad and the step (rkRand in studio.js): humanize
+    that sounds the same every time round and in the export."""
+    from ..drumexport import _hash
+    return _hash((int(seed) * 7919 + ps * 100003 + j * 1009 + s * 31 + salt * 7) & 0xFFFFFFFF) / 4294967296.0
+
+
+def _rk_steps(x, cyc):
+    return sorted({int(v) for v in x.get("steps") or [] if 0 <= int(v) < cyc})
+
+
+def rack_passes(p):
+    """How many times round the pattern goes before every pad's takes line up again (rkPasses in studio.js): 1
+    without takes; a shuffled pad four times; at most 6."""
+    from math import gcd
+    cyc, P = 16 * max(1, int(p.get("n") or 1)), 1
+    for x in p.get("pads") or ():
+        nt, act = 1 + len(x.get("takes") or []), len(_rk_steps(x, cyc))
+        if nt < 2 or not act:
+            continue
+        m = nt // gcd(act, nt)
+        P = P * m // gcd(P, m)
+        if x.get("order") == "shuffle":
+            P = P * 4 // gcd(P, 4)
+    return min(P, 6)
+
+
+def rack_hits(p, k, step, straight=False):
+    """The hits of a rack slot on its k-th 16th from the start (rkPlan in studio.js, which plays them):
+    [(pad index, seconds from the step, strength, take (0: the pad's own sample), grace)]. Swing delays every other
+    16th by a share of a step; humanize moves a hit up to 12 ms and its strength up to 15% (seeded: the same every
+    time); a flam adds a soft grace hit 20 ms before; takes go round hit by hit (drumexport.take_idx).
+    straight: the hits on the grid, without swing and humanize's timing (humanize's strengths and the flams kept): the
+    timing a Live groove then adds (rack_groove)."""
+    from ..drumexport import take_idx
+    n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
+    cyc = 16 * n
+    c, s = divmod(int(k), cyc)
+    if c % every:
+        return []
+    ps = (c // every) % rack_passes(p)
+    swing, human, seed = float(p.get("swing") or 0), float(p.get("human") or 0), int(p.get("seed") or 1)
+    out = []
+    for j, x in enumerate(p.get("pads") or ()):
+        if x.get("mute"):
+            continue
+        steps = _rk_steps(x, cyc)
+        if s not in steps:
+            continue
+        vel = {int(a): float(b) for a, b in (x.get("vel") or {}).items()}
+        v = vel.get(s, 1.0)
+        nt, w = 1 + len(x.get("takes") or []), 0
+        if nt > 1:
+            pins = [0] * cyc
+            for a, b in (x.get("pins") or {}).items():
+                if 0 <= int(a) < cyc:
+                    pins[int(a)] = int(b)
+            w = take_idx(dict(pins=pins, order=x.get("order"), seed=x.get("seed")), ps * len(steps) + steps.index(s), s, nt)
+        dt = swing * step if s % 2 and not straight else 0.0
+        if human:
+            if not straight:
+                dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
+            v = max(0.05, min(1.0, v * (1 + (2 * _rk_rand(seed, ps, j, s, 2) - 1) * 0.15 * human)))
+        if s in {int(q) for q in x.get("flam") or []}:
+            out.append((j, dt - 0.02, v * 0.45, w, True))
+        out.append((j, dt, v, w, False))
+    return out
+
+
+def hit_start(y, sr):
+    """Where a drum hit really starts (padAttack in studio.js): the first sample above a quarter of the peak, backed
+    up to where it rises from quiet (at most 20 ms), less a millisecond. -> seconds"""
+    d = np.abs(y[0, :min(y.shape[1], sr * 3)])
+    if not d.size or d.max() <= 0:
+        return 0.0
+    pk = float(d.max())
+    a = int(np.argmax(d >= 0.25 * pk))
+    b, lim = a, max(0, a - int(0.02 * sr))
+    while b > lim and d[b] > 0.03 * pk:
+        b -= 1
+    return max(0.0, b / sr - 0.001)
+
+
+def _rk_voice(x, y, take, v):
+    """One hit of a pad as the page plays it (rkHit): from its start (a take from its own hit) for its length,
+    tape-tuned, its decay or a 4 ms fade at a set end, at its level and the hit's strength."""
+    dur = y.shape[1] / C.SR
+    rate = 2 ** (float(x.get("tune") or 0) / 12)
+    a = hit_start(y, C.SR) if take else min(float(x.get("start") or 0), dur)
+    end = x.get("end")
+    span = float(end) - float(x.get("start") or 0) if end else dur - a
+    seg = y[:, int(round(a * C.SR)):int(round((a + max(0.0, min(span, dur - a))) * C.SR))]
+    if rate != 1 and seg.shape[1] > 1:
+        L = max(1, int(seg.shape[1] / rate))
+        at = np.arange(L) * rate
+        seg = np.stack([np.interp(at, np.arange(seg.shape[1]), ch) for ch in seg]).astype(np.float32)
+    seg = seg * (v * 10 ** (float(x.get("db") or 0) / 20))
+    t = np.arange(seg.shape[1]) / C.SR
+    decay = float(x.get("decay") or 0)
+    if decay:
+        seg = seg[:, :int(decay * 1.5 * C.SR)] * np.where(t < 0.005, 1.0, np.exp(-(t - 0.005) / (decay / 4.6)))[None, :int(decay * 1.5 * C.SR)]
+    elif end and seg.shape[1]:
+        f = max(1, int(0.004 * C.SR))
+        seg[:, -f:] *= np.linspace(1, 0, min(f, seg.shape[1]))[None]
+    return seg.astype(np.float32)
+
+
+def rack_loop(p, bpm, out, root=None):
+    """A drum rack slot's pattern as a loop, played as the page plays it (rack_hits): each pad's sample as it is
+    (drums are never shifted to the key), trimmed, tuned and decayed as set, its takes in turn, at its level and each
+    hit's own strength, swing, humanize and flams included, choke groups cutting each other off. The file is exactly
+    as long as the pattern takes to come round (cycle x every x rack_passes). Muted pads are left out; a hit rings on
+    past the end into the start. -> beats"""
+    import soundfile as sf
+    n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
+    beats = n * every * 4 * P
+    N = int(round(beats * 60.0 / float(bpm) * C.SR))
+    loop = np.zeros((2, N), np.float32)
+    step = 60.0 / float(bpm) / 4
+    base = Path(root or C.LIB_ROOT)
+    root = base.resolve()
+    sounds = {}
+
+    def sound(path):
+        if path in sounds:
+            return sounds[path]
+        f = (base / str(path)).resolve()
+        y = None
+        if path and root in f.parents and f.exists():
+            y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+            y = y.T
+            if y.shape[0] == 1:
+                y = np.repeat(y, 2, 0)
+            if sr != C.SR:
+                from scipy.signal import resample_poly
+                y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+            y = np.ascontiguousarray(y[:2])
+        sounds[path] = y
+        return y
+
+    pads = p.get("pads") or []
+    events = []
+    for k in range(16 * n * every * P):
+        for j, dt, v, w, grace in rack_hits(p, k, step):
+            x = pads[j]
+            takes = x.get("takes") or []
+            y = sound(takes[w - 1] if w and w - 1 < len(takes) else x.get("sample"))
+            if y is not None:
+                events.append([k * step + dt, len(events), j, _rk_voice(x, y, bool(w), v), grace])
+    events.sort(key=lambda e: (e[0], e[1]))
+    groups = {}
+    for e in events:  # choke groups: a hit cuts off the one before it in its group (grace hits stay out of it)
+        g = int(pads[e[2]].get("choke") or 0)
+        if g and not e[4]:
+            groups.setdefault(g, []).append(e)
+    for G in groups.values():
+        for a_, b_ in zip(G, G[1:] + G[:1]):
+            cut = b_[0] - a_[0] + (N / C.SR if b_ is G[0] else 0)
+            if cut <= 0 and b_ is not G[0]:
+                cut = 0.0
+            c0 = int(round(cut * C.SR))
+            y = a_[3]
+            if c0 < y.shape[1]:
+                tt = np.arange(y.shape[1] - c0) / C.SR
+                y[:, c0:] *= np.where(tt < 0.06, np.exp(-tt / 0.004), 0.0)[None]
+    for t, _, _, y, _ in events:
+        a = int(round(t * C.SR)) % N
+        while y.shape[1]:  # it rings past the end: into the start of the next time round
+            seg = y[:, :N - a]
+            loop[:, a:a + seg.shape[1]] += seg
+            y, a = y[:, seg.shape[1]:], 0
+    sf.write(str(out), np.clip(loop, -1, 1).T, C.SR, subtype="PCM_24")
+    return beats
+
+
+RACK_KEYS = ("n", "every", "swing", "human", "seed", "pads")
+
+
+def rack_render(p, bpm):
+    """A rack slot's pattern as one loop at bpm (rack_loop), cached by what it plays: the play strip plays it, as it
+    plays the other parts' rendered loops. -> the WAV"""
+    q = {k: p.get(k) for k in RACK_KEYS}
+    files = sorted({str(x.get("sample")) for x in q.get("pads") or ()} | {str(t) for x in q.get("pads") or () for t in x.get("takes") or ()})
+    when = [(_rack_file(f).stat().st_mtime if _rack_file(f) else 0) for f in files]
+    h = hashlib.sha1(json.dumps([q, float(bpm), files, when], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = core.CACHE / f"rk-{h}.wav"
+    if out.exists():
+        return out
+    core.CACHE.mkdir(parents=True, exist_ok=True)
+    with _cache_output(out) as tmp:
+        rack_loop(q, bpm, tmp)
+    return out
+
+def rack_notes(p, bpm, note_of, straight=False):
+    """A rack slot's pattern as MIDI notes for a Drum Rack, once round (cycle x every x rack_passes beats, as long as
+    rack_loop's file): every hit of rack_hits at its exact time (swing, humanize and a flam's grace hit as timing; one
+    before the start comes round from the end), its strength as the velocity the Drum Sampler plays it at
+    (als.drum_velocity), on the note note_of(pad index, take) gives (None: left out). Muted pads are in it too (the
+    caller decides). Notes last 0.9 of a 16th, a grace hit 15 ms, and every note ends before the next one on its key
+    (once round, the first comes after the last): in Calibration 3 a swung 16th that overlapped the next 16th's note
+    on the same key silenced it (swing 30 and 60% baked: only the odd 16ths and each loop's first note played).
+    straight: on the grid, the swing and humanize's timing left to a groove (rack_groove); a grace hit stays 20 ms
+    before its hit.
+    -> ([(beat, pitch, length in beats, velocity, pad index)], beats)"""
+    from ..als import drum_velocity
+    n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
+    beats = n * every * 4 * P
+    step, bps = 60.0 / float(bpm) / 4, float(bpm) / 60.0
+    q = dict(p, pads=[dict(x, mute=False) for x in p.get("pads") or ()])
+    out = []
+    for k in range(16 * n * every * P):
+        for j, dt, v, w, grace in rack_hits(q, k, step, straight):
+            pitch = note_of(j, w)
+            if pitch is None:
+                continue
+            t = (k / 4 + dt * bps) % beats
+            out.append([t, int(pitch), 0.015 * bps if grace else 0.225, drum_velocity(v), j])
+    out.sort()
+    by_key = {}
+    for e in out:
+        by_key.setdefault(e[1], []).append(e)
+    gap = 0.005 * bps   # (5 ms between a note's end and the next on its key)
+    for es in by_key.values():
+        for a, b in zip(es, es[1:] + es[:1]):
+            room = (b[0] - a[0]) % beats or beats
+            a[2] = min(a[2], max(0.001, room - gap))
+    return [tuple(e) for e in out], beats
+
+
+def rack_groove(p, bpm):
+    """The Live groove that plays a rack slot's swing and humanize over its notes on the grid (rack_notes straight):
+    a 16ths groove whose reference bar puts every other 16th as late as the mixer's swing does, at Timing 100%, and
+    humanize as its Random at this tempo (als.groove_random: Live's Random is a share of the grid, the mixer's
+    humanize in ms; measured in Calibrations 3 and 4). None for a rack with neither. A swing past
+    what a groove can carry (als.groove_fits) still gets one here: the export checks it and bakes that rack instead.
+    -> als.groove's {name, swing, timing, random} or None"""
+    from ..als import groove_random
+    swing, human = max(0.0, float(p.get("swing") or 0)), max(0.0, float(p.get("human") or 0))
+    if not swing and not human:
+        return None
+    name = f"DigitalCrate swing {round(swing * 100)}%" + (f" humanize {round(human * 100)}%" if human else "")
+    return dict(name=name, swing=swing, timing=100.0, random=groove_random(human, bpm))
+
+
+def _rack_file(path, root=None):
+    """A rack pad's sample in the library (None when the path is not a library file there)."""
+    root = Path(root or C.LIB_ROOT).resolve()
+    f = (root / str(path)).resolve() if path else None
+    return f if f is not None and root in f.parents and f.exists() else None
+
+
+def rack_pad_cell(x, f, take=False):
+    """How the Drum Sampler is set to play a pad as the page plays it (rkHit): from its start (a take from its own hit)
+    for its length (start and length as shares of the whole sample), tape-tuned, and its decay (held 5 ms, then the
+    decay) or, with an end set, held until the end less 4 ms and faded over 4 ms, as the page fades it. Live's Decay
+    is the page's x als.DRUM_DECAY_RATIO (Calibration 4: the Drum Sampler falls 2.1 times as fast for the same
+    setting), so the two fall alike; the 4 ms fade too (Live's then reaches -40 dB at the page's end).
+    -> drum_cell's {start, length, transpose, hold, decay}"""
+    import soundfile as sf
+    from ..als import DRUM_DECAY_RATIO
+    info = sf.info(str(f))
+    dur = info.frames / info.samplerate
+    tune = float(x.get("tune") or 0)
+    rate = 2 ** (tune / 12)
+    if take:
+        y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+        a = hit_start(y.T, sr)
+    else:
+        a = min(float(x.get("start") or 0), dur)
+    end = x.get("end")
+    span = max(0.0, min(float(end) - float(x.get("start") or 0) if end else dur - a, dur - a))
+    decay = float(x.get("decay") or 0)
+    if decay:
+        hold, dec = 0.005, decay * DRUM_DECAY_RATIO
+    elif end:
+        hold, dec = max(0.001, span / rate - 0.004), 0.004 * DRUM_DECAY_RATIO
+    else:
+        hold, dec = span / rate + 0.05, 0.25
+    return dict(start=a / dur if dur else 0.0, length=span / dur if dur else 1.0, transpose=tune, hold=hold, decay=dec)
+
+
+def oneshot_loop(p, bpm, key, out, areas=True):
+    """A one-shot slot's pattern as a loop: its sample (shifted to the key, trimmed, at your pitch offset) at each of
+    its steps, in a file exactly as long as the pattern takes to come round (cycle x every). -> beats
+    areas: pitch areas rendered in, as the mixer plays them: a hit starts at its step's shift and, held or just
+    ringing, changes pitch at each area edge while it sounds, carrying on from where it was. An area changes the pitch
+    and not the timing (a held hit: tape-style, on its loop)."""
+    import soundfile as sf
+    from ..stretch import repitch
+    warped = bool(p.get("warp"))
+    semis = float(p.get("off") or 0) + float(p.get("ct") or 0) / 100
+    src = oneshot_warp(p["sample"], key, p.get("trim"), p["warp"], bpm, semis) if warped \
+        else shot_source(p["sample"], key, bpm)
+    y, sr = sf.read(str(src), dtype="float32", always_2d=True)
+    y = y.T
+    if y.shape[0] == 1:
+        y = np.repeat(y, 2, 0)
+    if sr != C.SR:
+        from scipy.signal import resample_poly
+        y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+    if not warped:
+        t = p.get("trim") or [0, 1]
+        if t[1] - t[0] > 0.005:
+            y = y[:, int(t[0] * y.shape[1]):int(t[1] * y.shape[1])]
+        if semis:
+            y = repitch(y, semis)  # as the mixer plays it: pitch and length together
+    if p.get("back"):
+        y = y[:, ::-1]  # played backwards
+
+    def hit(frac, src=None):
+        """The piece as one hit plays: its first `frac` (a step can play half or a quarter), with your fades."""
+        src = y if src is None else src
+        h = src[:, :max(1, int(src.shape[1] * frac))].copy()
+        for ms, tail in ((p.get("fin") or 3, False), (p.get("fout") or 3, True)):  # 3 ms at least: no clicks
+            f = min(int(max(3.0, float(ms)) / 1000 * C.SR), h.shape[1] // 2)
+            if f:
+                ramp = np.linspace(0, 1, f, dtype=np.float32)
+                if tail:
+                    h[:, -f:] *= ramp[::-1]
+                else:
+                    h[:, :f] *= ramp
+        return h
+
+    gate = {int(k): float(v) for k, v in (p.get("gate") or {}).items()}
+    n, every = int(p.get("n") or 1), int(p.get("every") or 1)
+    pr = clean_pr(p.get("pr"), 16 * n) if areas else []
+    shifted = {0: y}
+
+    def at(r):
+        """The piece an area's shift r plays."""
+        if r not in shifted:
+            if warped:
+                w, _ = sf.read(str(oneshot_warp(p["sample"], key, p.get("trim"), p["warp"], bpm, semis + r)), dtype="float32", always_2d=True)
+                w = w.T if w.shape[1] == 2 else np.repeat(w.T, 2, 0)
+                shifted[r] = w[:, ::-1] if p.get("back") else w
+            else:  # the piece shifted, as long as before (an area changes the pitch, not the timing)
+                from ..stretch import signalsmith
+                w = signalsmith(np.ascontiguousarray(y), float(r), 1.0)
+                shifted[r] = w[:, :y.shape[1]] if w.shape[1] >= y.shape[1] else np.pad(w, ((0, 0), (0, y.shape[1] - w.shape[1])))
+        return shifted[r]
+    beats = n * every * 4
+    N = int(round(beats * 60.0 / float(bpm) * C.SR))
+    loop = np.zeros((2, N), np.float32)
+    step = 60.0 / float(bpm) / 4 * C.SR
+    # (as the mixer: a stale step past the cycle plays nothing)
+    steps_ = sorted(v for v in (int(v) for v in p.get("steps") or []) if 0 <= v < 16 * n)
+    lp_ = []
+
+    def pts():
+        """The sample's loop points, looked up once (a held hit at every step asks)."""
+        if not lp_:
+            lp_.append(_loop_points(p["sample"]) or (None, None, None))
+        return lp_[0]
+    sub = 4 if any(a_ != int(a_) or b_ != int(b_) for a_, b_, _ in pr) else 1  # (an area on quarter steps: looked for that finely)
+    u = step / sub
+
+    def ring(st, frac):
+        """A hit that isn't held, as it rings: it starts at its step's shift and changes pitch wherever an area begins
+        or ends while it sounds, going on from where the sample had got to (as the mixer plays it)."""
+        r0 = _pr_at(pr, st % (16 * n))
+        if not pr:
+            return hit(frac)
+        total = max(1, int(y.shape[1] * frac))  # (the piece is as long at any shift)
+        runs, used, j = [], 0.0, 0
+        while used < total and j < 16 * n * every * 2 * sub:
+            r = _pr_at(pr, (st + j / sub) % (16 * n))
+            if runs and runs[-1][1] == r:
+                runs[-1][0] += 1
+            else:
+                runs.append([1, r])
+            used += u
+            j += 1
+        if len(runs) < 2:
+            return hit(frac, at(r0))
+        xf_, pos, parts = int(0.012 * C.SR), 0.0, []
+        for i, (c, r) in enumerate(runs):
+            take = c * u
+            lim = total if i == len(runs) - 1 else min(total, int(pos + take) + xf_)
+            src = at(r)
+            piece = src[:, int(pos):lim]
+            if not piece.shape[1]:
+                break
+            piece = piece.copy()
+            if i < len(runs) - 1:
+                want = int(round(c * u)) + xf_
+                piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
+            parts.append(piece)
+            pos += take
+        out = np.zeros((2, sum(q.shape[1] for q in parts)), np.float32)
+        ramp = np.sin(np.linspace(0, np.pi / 2, xf_, dtype=np.float32))
+        o = 0
+        for i, piece in enumerate(parts):
+            piece = piece.copy()
+            f = min(xf_, piece.shape[1])
+            if i:
+                piece[:, :f] *= ramp[:f]
+            if i < len(parts) - 1:
+                piece[:, -f:] *= ramp[::-1][-f:]
+            out[:, o:o + piece.shape[1]] += piece
+            o += piece.shape[1] - (xf_ if i < len(parts) - 1 else 0)
+        return hit(1.0, out[:, :max(1, o)])
+
+    for st in steps_:
+        a = int(round(st * step))
+        if p.get("hold") and not warped and not p.get("back"):  # held until the next hit (or once round, with one hit)
+            later = [s2 for s2 in steps_ if s2 > st]
+            g = (later[0] if later else n * 16 if every > 1 else steps_[0] + n * 16) - st  # (a track that rests every other time round: to the end of its turn)
+            gap = g * step
+            runs = []  # [steps (quarter steps where an area is that fine), shift]: the hold, split where the pitch changes
+            for j in range(int(g * sub)):
+                r = _pr_at(pr, (st + j / sub) % (16 * n))
+                if runs and runs[-1][1] == r:
+                    runs[-1][0] += 1
+                else:
+                    runs.append([1, r])
+            if len(runs) < 2:
+                r = runs[0][1] if runs else 0
+                y1 = hit(1.0, _sustain(at(r), int(gap), p["sample"], pts()))
+            else:
+                full = _sustain(y, int(sum(c * u * 2 ** (r / 12) for c, r in runs)) + 64, p["sample"], pts())
+                xf_, pos, parts = int(0.012 * C.SR), 0.0, []
+                for c, r in runs:
+                    take = c * u * 2 ** (r / 12)
+                    piece = full[:, int(pos):int(pos + take) + int(xf_ * 2 ** (r / 12))]
+                    piece = repitch(piece, r) if r else piece.copy()
+                    want = int(round(c * u)) + xf_
+                    piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))
+                    parts.append(piece)
+                    pos += take
+                y1 = np.zeros((2, int(gap) + xf_), np.float32)
+                ramp = np.sin(np.linspace(0, np.pi / 2, xf_, dtype=np.float32))
+                o = 0
+                for i, piece in enumerate(parts):
+                    piece = piece.copy()
+                    if i:
+                        piece[:, :xf_] *= ramp
+                    piece[:, -xf_:] *= ramp[::-1]
+                    m_ = min(piece.shape[1], y1.shape[1] - o)
+                    y1[:, o:o + m_] += piece[:, :m_]
+                    o += piece.shape[1] - xf_
+                y1 = hit(1.0, y1[:, :int(gap)])
+        else:
+            y1 = ring(int(st), gate.get(int(st), 1.0))
+        seg = y1[:, :max(0, N - a)]
+        loop[:, a:a + seg.shape[1]] += seg
+        if y1.shape[1] > N - a:  # it rings past the end: into the start of the next time round
+            tail = y1[:, N - a:N - a + N]
+            loop[:, :tail.shape[1]] += tail
+    sf.write(str(out), np.clip(loop, -1, 1).T, C.SR, subtype="PCM_24")
+    return beats

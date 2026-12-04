@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-_lock = threading.Lock()  # a plugin instance isn't safe to run from two server threads at once
+_lock = threading.RLock()  # a plugin instance isn't safe to use from two server threads at once (load, params, apply)
 
 DIRS = [Path("/Library/Audio/Plug-Ins"), Path.home() / "Library/Audio/Plug-Ins"]
 HIDE = ("reserved", "bypass", "clear", "midi", "program")
@@ -29,18 +29,23 @@ def scan():
 
 
 def load(path):
-    if path not in _loaded:
-        import pedalboard
-        p = pedalboard.load_plugin(path)
-        if getattr(p, "is_instrument", False):
-            raise ValueError(f"{Path(path).stem} is an instrument, not an effect")
-        _loaded[path] = p
-    return _loaded[path]
+    with _lock:
+        if path not in _loaded:
+            import pedalboard
+            p = pedalboard.load_plugin(path)
+            if getattr(p, "is_instrument", False):
+                raise ValueError(f"{Path(path).stem} is an instrument, not an effect")
+            _loaded[path] = p
+        return _loaded[path]
 
 
 def params(path):
     """The plugin's controls: [{key, name, kind, min, max, step, choices, value}] (housekeeping ones hidden)."""
-    p = load(path)
+    with _lock:
+        return _params(load(path))
+
+
+def _params(p):
     out = []
     for k, v in p.parameters.items():
         if any(h in k.lower() for h in HIDE):
@@ -63,6 +68,10 @@ def apply(y, sr, chain, tail=0.0):
     reverbs and delays can ring out."""
     if not chain:
         return y
+    known = {x["path"] for x in scan()}  # (an edit's chain names bundle paths: only installed plugins load)
+    bad = [str(step.get("path")) for step in chain if step.get("path") not in known]
+    if bad:
+        raise ValueError(f"not an installed plugin: {Path(bad[0]).stem}")
     with _lock:
         return _apply(y, sr, chain, tail)
 

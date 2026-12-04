@@ -87,13 +87,22 @@ def policy(surface):
 # ---------------------------------------------------------------- the shared taste model, refitted in the background
 
 class Fit:
-    def __init__(self, t, paths, mean, sd, key, chooser=None, seconds=0.0):
+    def __init__(self, t, paths, mean, sd, key, chooser=None, seconds=0.0, evidence=None):
         self.t, self.paths, self.mean, self.sd, self.key = t, paths, mean, sd, key
         ok = np.isfinite(mean)
         self.mu, self.scale = float(mean[ok].mean()), float(mean[ok].std() + 1e-9)
         self.z = np.where(ok, (mean - self.mu) / self.scale, np.nan)
         self.chooser, self.seconds, self.when = chooser, seconds, time.time()
         self.pos = {p: i for i, p in enumerate(paths)}
+        self.evidence = evidence  # evidence_hash() of what it was fitted on
+        self._scores = None
+
+    def scores(self):
+        """{path: z} of every sample with a score, built once (a Fit never changes); callers only read it."""
+        if self._scores is None:
+            ok = np.isfinite(self.z)
+            self._scores = {p: float(v) for p, v, g in zip(self.paths, self.z.tolist(), ok.tolist()) if g}
+        return self._scores
 
     def discover(self, rng=None):
         rng = rng or np.random.default_rng()
@@ -116,16 +125,35 @@ def evidence_key(con):
     return tuple(out)
 
 
-def refit(con=None):
-    """Fit now (in this thread) -> the Fit, also kept as the current one. None if there is too little to learn from."""
+def evidence_hash(con, key):
+    """What the fit actually learns from: the labels evidence() reads (a re-listen, a ✨ suggestion, a pair test change
+    nothing there), plus the library's and the Mashup log's sizes (the dice's own model reads every stem event)."""
+    from .models import taste as T
+    samples, parts = T.evidence(con)
+    h = hashlib.sha1(json.dumps([sorted(samples.items()), sorted([list(k), v] for k, v in parts.items()),
+                                 [key[3], key[4], key[5]]], default=str).encode())
+    return h.hexdigest()
+
+
+def refit(con=None, force=True):
+    """Fit now (in this thread) -> the Fit, also kept as the current one. None if there is too little to learn from.
+    force=False: keep the current Fit when what it learns from is unchanged (only its table key is updated)."""
     from .models import mashup as MM, taste as T
     t0 = time.time()
     con = con or _con()
     key = evidence_key(con)
+    try:
+        ev = evidence_hash(con, key)
+    except Exception:
+        ev = None
+    cur = _S["fit"]
+    if not force and cur is not None and ev is not None and cur.evidence == ev:
+        _S.update(key=key, error=None)
+        return cur
     t = T.fit(con)
     if t is None:
         return None
-    t.items._samples(), t.items._tracks()  # loaded here, not on the first request
+    t.items._tracks()  # loaded here, not on the first request (live scoring never reads Items' samples table)
     paths = list(t.lib["paths"])
     mean, sd = t.score([("sample", p) for p in paths])
     ch = None
@@ -133,15 +161,17 @@ def refit(con=None):
         ch = MM.taste_only(con, t, sound=MASHUP_SOUND)
     except Exception as e:
         print(f"reco: Mashup taste term not fitted ({type(e).__name__}: {e})")
-    f = Fit(t, paths, mean, sd, key, ch, time.time() - t0)
+    f = Fit(t, paths, mean, sd, key, ch, time.time() - t0, evidence=ev)
     _S.update(fit=f, key=key, error=None)
     return f
 
 
 def _go():
     try:
-        refit()
-        f = _S["fit"]
+        old = _S["fit"]
+        f = refit(force=False)
+        if f is old:  # the evidence didn't change: nothing refitted
+            return
         if f is not None and f.chooser is not None:  # each song's stems scored ahead of the first roll
             try:
                 from .. import stems

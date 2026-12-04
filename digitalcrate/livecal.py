@@ -14,6 +14,8 @@ bounce by test and reports the gains, times and frequency responses.
     python -m digitalcrate.livecal --rack-analyze bounce.wav [manifest rack.json]     baked MIDI, groove MIDI and audio
     python -m digitalcrate.livecal --cal4 [folder]       Calibration 4 (write_cal4): the Drum Sampler's level and
     python -m digitalcrate.livecal --cal4-analyze bounce.wav [manifest 4.json]        velocity laws, what else Cal 3 left
+    python -m digitalcrate.livecal --fx [folder]         Calibration 5 (write_fx): the delay and reverb side by side,
+    python -m digitalcrate.livecal --fx-analyze bounce.wav [manifest 5.json]          as the export writes them
 """
 import json
 import sys
@@ -1424,6 +1426,114 @@ def analyze4(wav, man):
     return out
 
 
+# ---------------------------------------------------------------- Calibration 5: the delay and the reverb together
+# The mixer plays a track's delay and reverb side by side, each fed the part after its fader; the export puts them on
+# parallel chains of one rack (als.delay_reverb_rack). This set checks that in one bounce, each test in its own
+# 8 bars of the test signal (click, sweep): the reference; the delay alone and the reverb alone (as the export writes
+# them); both as the export writes them; and both in series as it used to (for comparison). analyze_fx reads the
+# bounce: each test's level against the mixer's own (mixfx.channel) in three windows, and how far "both" is from the
+# two alone added up (all of it is linear: the rack is right when "both" = delay alone + reverb alone - reference).
+
+FX_DELAY = dict(note="1/8", feedback=0.35, amount=0.5)
+FX_SEND = 0.5
+FX_WINDOWS = (("click tail", 0.01, 3.5), ("sweep", 4.0, 5.0), ("sweep tail", 5.01, 8.0))   # seconds into the slot
+FX_TESTS = ("reference", "delay", "reverb", "both", "series")
+
+
+def default_dest5():
+    return C.ABLETON_SAMPLES / "Mashups" / "_Calibration5"
+
+
+def _fx_of(name):
+    """A test's effects as mixfx takes them."""
+    return dict(delay=FX_DELAY if name in ("delay", "both", "series") else None, send=FX_SEND if name in ("reverb", "both", "series") else 0)
+
+
+def write_fx(dest=None):
+    """Write "Calibration 5.als" and "manifest 5.json" (see above) under dest, the signal and impulse response under
+    Parts/. Faders at 0 dB; each clip's gain is the export's make-up. -> the set's path"""
+    import soundfile as sf
+    from . import als, mixfx, stems
+    dest = Path(dest) if dest else default_dest5()
+    parts = dest / "Parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    y = signal()
+    sig = parts / "Calibration signal.wav"
+    sf.write(str(sig), np.stack([y, y]).T, C.SR, subtype="FLOAT")
+    ir = parts / "Reverb plate.wav"
+    sf.write(str(ir), stems.reverb_ir(*REVERB).T, C.SR, subtype="FLOAT")
+    rev = dict(ir=ir, wet=mixfx.REVERB_WET * FX_SEND)
+    tests, tracks = [], []
+    for k, name in enumerate(FX_TESTS):
+        fx = _fx_of(name)
+        dl, rv = fx["delay"], (rev if fx["send"] else None)
+        tr = dict(label=f"{k + 1:02d} {name}", category=None, volume=1.0, mute=False, drums=False, devices=[])
+        if name == "series":   # (the old layout: a Delay then a Hybrid Reverb on the track)
+            tr["devices"] = [als.mixer_delay(dl["note"], dl["feedback"], dl["amount"]), als.convolver(ir, dest, rev["wet"])]
+        else:
+            tr.update(delay=dl, reverb=rv)
+        t = dict(name=name, start_beat=k * SLOT_BEATS, beats=SLOT_BEATS, fx=fx, makeup=als.series_makeup(dl, rv))
+        tr["clips"] = [dict(file=sig, start=t["start_beat"], end=t["start_beat"] + SLOT_BEATS, beats=SLOT_BEATS, gain=t["makeup"],
+                            label=name, fade=False, edge_fades=False)]
+        tests.append(t); tracks.append(tr)
+    out = als.write_mashup(dest, "Calibration 5", tracks, BPM, len(tests) * SLOT_BEATS, [(t["start_beat"], t["name"]) for t in tests],
+                           scenes=None, arrangement=True)
+    man = dict(version=5, bpm=BPM, sr=C.SR, slot_beats=SLOT_BEATS, signal=str(sig.relative_to(dest)), ir=str(ir.relative_to(dest)),
+               windows=FX_WINDOWS, tests=tests)
+    (dest / "manifest 5.json").write_text(json.dumps(man, indent=1))
+    return out
+
+
+def analyze_fx(wav, man):
+    """A bounce of Calibration 5 (the whole loop brace from bar 1). man: "manifest 5.json"'s path, or its content
+    with "dir". -> {tests: {name: {window: dB against the mixer}}, superposition_db: "both" against delay + reverb -
+    reference (the residual's level under "both": very low when the rack is truly parallel at the right levels),
+    series_vs_parallel_db: per window, the old series layout against the rack, offset_samples}"""
+    import soundfile as sf
+    from . import mixfx
+    if not isinstance(man, dict):
+        f = Path(man)
+        man = dict(json.loads(f.read_text()), dir=str(f.parent))
+    base = Path(man.get("dir", "."))
+    y, sr = sf.read(str(wav), dtype="float64", always_2d=True)
+    x = y[:, 0]
+    if sr != man["sr"]:
+        from scipy.signal import resample_poly
+        x = resample_poly(x, man["sr"], sr)
+        sr = man["sr"]
+    sig = sf.read(str(base / man["signal"]), dtype="float64", always_2d=True)[0][:, 0]
+    ir = sf.read(str(base / man["ir"]), dtype="float64", always_2d=True)[0].T
+    n, beat = len(sig), 60.0 / man["bpm"] * sr
+    tests = {t["name"]: t for t in man["tests"]}
+    a0 = int(round(tests["reference"]["start_beat"] * beat))
+    seg0 = np.zeros(n + 4096); got = x[a0:a0 + len(seg0)]; seg0[:len(got)] = got
+    if float(np.abs(seg0).max()) < 1e-5:
+        raise ValueError("the bounce is silent where the reference should be: was the whole set exported from bar 1?")
+    cc = np.fft.irfft(np.fft.rfft(seg0, 2 * len(seg0)) * np.conj(np.fft.rfft(sig, 2 * len(seg0))), 2 * len(seg0))[:4096]
+    off = int(np.argmax(np.abs(cc)))
+
+    def seg(t):
+        a = int(round(t["start_beat"] * beat)) + off
+        s = np.zeros(n); got = x[a:a + n]; s[:len(got)] = got
+        return s
+    rms = lambda v: float(np.sqrt(np.mean(v * v)) + 1e-15)
+    win = lambda v, a, b: v[int(a * sr):int(b * sr)]
+    S, out = {}, {}
+    for name, t in tests.items():
+        S[name] = seg(t)
+        e = mixfx.channel(sig, sr, man["bpm"], t["fx"], ir if t["fx"].get("send") else None)[0].astype(np.float64)
+        out[name] = {w: round(float(20 * np.log10(rms(win(S[name], a, b)) / rms(win(e, a, b)))), 2) for w, a, b in man["windows"]}
+    res = dict(tests=out, offset_samples=off)
+    if all(k in S for k in ("reference", "delay", "reverb", "both")):
+        rest = S["both"] - (S["delay"] + S["reverb"] - S["reference"])
+        res["superposition_db"] = round(float(20 * np.log10(rms(rest) / rms(S["both"]))), 1)
+    if "series" in S and "both" in S:
+        res["series_vs_parallel_db"] = {w: round(float(20 * np.log10(rms(win(S["series"], a, b)) / rms(win(S["both"], a, b)))), 2) for w, a, b in man["windows"]}
+    res["notes"] = ("dB, measured minus the mixer's; the delay alone and the reverb alone show what the devices themselves "
+                    "miss (the delay's filter), and both should miss by the same; superposition_db below -30 means parallel")
+    return res
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     if a and a[0] == "--analyze":
@@ -1452,6 +1562,15 @@ def main(argv=None):
         m = Path(a[2]) if len(a) > 2 else default_dest4() / "manifest 4.json"
         man = dict(json.loads(m.read_text()), _dir=str(m.parent))
         print(json.dumps(analyze4(a[1], man), indent=1))
+        return
+    if a and a[0] == "--fx":
+        f = write_fx(a[1] if len(a) > 1 else None)
+        print(f"Calibration 5: {f}\nmanifest and signal: {f.parent}")
+        return
+    if a and a[0] == "--fx-analyze":
+        if len(a) < 2:
+            raise SystemExit("usage: python -m digitalcrate.livecal --fx-analyze bounce.wav [manifest 5.json]")
+        print(json.dumps(analyze_fx(a[1], a[2] if len(a) > 2 else default_dest5() / "manifest 5.json"), indent=1))
         return
     if a and a[0] == "--rack":
         f = write_rack(a[1] if len(a) > 1 else None)

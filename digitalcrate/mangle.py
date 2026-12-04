@@ -5,7 +5,6 @@ then a chain is *drawn at random* from technique families suited to that materia
 sampled from ranges. Taste weights bias which techniques get drawn but never lock it to one sound.
 Every render writes a .json sidecar with its exact chain so a good one can be reproduced.
 """
-import hashlib
 import json
 from pathlib import Path
 
@@ -446,6 +445,14 @@ def mangle(y, category=None, seed=None, force=None, prof=None):
                      technique=force, chain=steps)
 
 
+def _clear(d):
+    """Remove a variation family's folder (flat: its wavs and their .json notes)."""
+    if d.exists():
+        for f in d.iterdir():
+            f.unlink()
+        d.rmdir()
+
+
 def run(ids=(), files=(), category=None, top=5, variants=12, seed=None):
     """Render a variation family for each source into Variations/<category>/<source>/ and register it."""
     import os, re
@@ -458,11 +465,13 @@ def run(ids=(), files=(), category=None, top=5, variants=12, seed=None):
         q = ",".join("?" * len(ids))
         srcs += [(C.LIB_ROOT / r["path"], r["category"], r["id"])
                  for r in con.execute(f"SELECT id, path, category FROM samples WHERE id IN ({q})", ids)]
-    rows_by_id = {r["id"]: r for r in con.execute("SELECT * FROM samples")} if (ids or category) else {}
     if category:
         srcs += [(C.LIB_ROOT / r["path"], r["category"], r["id"]) for r in con.execute(
             """SELECT id, path, category FROM samples WHERE category=? AND path NOT LIKE '_Reference/%'
                ORDER BY quality DESC, RANDOM() LIMIT ?""", (category, top))]
+    want = [sid for _, _, sid in srcs if sid]
+    rows_by_id = {r["id"]: r for r in con.execute(
+        f"SELECT * FROM samples WHERE id IN ({','.join('?' * len(want))})", want)} if want else {}
     for src, cat, sid in srcs:
         y = sf.read(str(src), dtype="float32", always_2d=True)[0].T if src.suffix.lower() == ".wav" else decode(src)
         if y.shape[0] == 1:
@@ -473,7 +482,7 @@ def run(ids=(), files=(), category=None, top=5, variants=12, seed=None):
             try:
                 y = hq_vocal(row)
                 hq = True
-                print(f"  (re-isolated with MelBand RoFormer)")
+                print("  (re-isolated with MelBand RoFormer)")
             except Exception as e:
                 print(f"  (RoFormer re-isolation failed, using stored stem: {e})")
         prof = profile(y, cat)
@@ -481,11 +490,11 @@ def run(ids=(), files=(), category=None, top=5, variants=12, seed=None):
             prof["key"] = row["key"] + ("m" if row["scale"] == "minor" else "")  # for tuning + key labels
         stem = re.sub(r"^[A-Za-z]+(-Loop\d+)?_", "", src.stem)[:70]
         fam = C.LIB_ROOT / "Variations" / (cat or "Files") / stem
-        if fam.exists():
-            for f in fam.iterdir():
-                f.unlink()
-        fam.mkdir(parents=True, exist_ok=True)
-        orig = fam / "00 ORIGINAL.wav"
+        # rendered beside it and swapped in at the end: a crash midway leaves the old family whole
+        new = fam.with_name(".new-" + fam.name)
+        _clear(new)
+        new.mkdir(parents=True, exist_ok=True)
+        orig = new / "00 ORIGINAL.wav"
         if hq:
             sf.write(str(orig), _norm(y).T, SR, subtype="PCM_24")
         else:
@@ -493,20 +502,21 @@ def run(ids=(), files=(), category=None, top=5, variants=12, seed=None):
                 os.link(src, orig)
             except OSError:
                 sf.write(str(orig), y.T, SR, subtype="PCM_24")
-        if sid:
-            con.execute("DELETE FROM variants WHERE sample_id=?", (sid,))
         print(f"\n{src.name}  [{prof['kind']}]")
-        seen = {}
+        seen, rows = {}, []
         for k, tech in enumerate(plan(prof["kind"], variants), 1):
             seen[tech] = seen.get(tech, -1) + 1
             out, info = mangle(y, cat, None if seed is None else seed + k, force=tech, prof=dict(prof, slot=seen[tech]))
             detail = " · ".join(info["chain"])
             name = f"{k:02d} {LABELS[tech]} · {detail}"[:110].replace("/", "-") + ".wav"
-            dst = fam / name
+            dst = new / name
             sf.write(str(dst), out.T, SR, subtype="PCM_24")
             dst.with_suffix(".json").write_text(json.dumps(dict(source=str(src), **info), indent=1))
-            if sid:
-                con.execute("INSERT OR REPLACE INTO variants VALUES (?,?,?,?,?,?)",
-                            (sid, k, tech, detail, info["seed"], str(dst.relative_to(C.LIB_ROOT))))
+            rows.append((sid, k, tech, detail, info["seed"], str((fam / name).relative_to(C.LIB_ROOT))))
             print(f"  {name}")
+        _clear(fam)
+        new.rename(fam)
+        if sid:  # one short transaction, after the rendering (a write lock held through it blocks the app)
+            con.execute("DELETE FROM variants WHERE sample_id=?", (sid,))
+            con.executemany("INSERT OR REPLACE INTO variants VALUES (?,?,?,?,?,?)", rows)
         con.commit()

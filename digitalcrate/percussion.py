@@ -7,7 +7,6 @@ Pipeline per track:
   -> one-shots rendered from the drum stem (or the original mix when drums are alone)
   -> loops (1/2/4 bars): Breaks (drums alone in the mix), Full Kit, Tops (kick removed), Percussion; swing %.
 """
-import hashlib
 import json
 import logging
 import os
@@ -21,7 +20,7 @@ import soundfile as sf
 from tqdm import tqdm
 
 from . import config as C
-from .audio import decode, write_wav, to_mono48, PITCHES
+from .audio import decode, write_wav, to_mono48, PITCHES, envelope64, sample_id
 from .analyze import track_tempo_key, SourceFeat, bar_starts
 from .db import connect
 from . import models
@@ -53,10 +52,16 @@ _sep = None
 
 def drumsep(drums):
     """Split a drum stem into kick/snare/toms/hh/ride/crash (mono arrays)."""
+    with tempfile.TemporaryDirectory(dir=str(C.DATA_DIR)) as tmp:  # (removed on a failure too: the stem is ~100 MB)
+        out = _drumsep(drums, tmp)
+    n = drums.shape[1]
+    return {k: np.pad(v, ((0, 0), (0, max(0, n - v.shape[1]))))[:, :n] for k, v in out.items()}
+
+
+def _drumsep(drums, tmp):
     global _sep
-    from audio_separator.separator import Separator
-    tmp = tempfile.mkdtemp(dir=str(C.DATA_DIR))
     if _sep is None:
+        from audio_separator.separator import Separator
         _sep = Separator(model_file_dir=str(C.MODELS_DIR), output_dir=tmp, output_format="WAV",
                          log_level=logging.WARNING)
         _sep.load_model(DRUMSEP)
@@ -71,11 +76,7 @@ def drumsep(drums):
         k = f.split("(")[1].split(")")[0].lower()
         a, _ = sf.read(os.path.join(tmp, os.path.basename(f)), dtype="float32", always_2d=True)
         out[k] = a.T
-        os.unlink(os.path.join(tmp, os.path.basename(f)))
-    os.unlink(src)
-    os.rmdir(tmp)
-    n = drums.shape[1]
-    return {k: np.pad(v, ((0, 0), (0, max(0, n - v.shape[1]))))[:, :n] for k, v in out.items()}
+    return out
 
 
 def _rmsdb(v):
@@ -302,9 +303,36 @@ def process_track(con, row, verbose=True):
             continue
         kept.append(it); cnt[key] = cnt.get(key, 0) + 1
 
-    # ---------- write
+    # ---------- write (the old files go once the new rows are committed; a failure leaves the old ones as they were)
+    old = {r["path"] for r in con.execute(
+        "SELECT path FROM samples WHERE track_id=? AND category='Percussion' AND parent_id IS NULL", (row["id"],))}
+    written = []
+    try:
+        _write(con, row, kept, tk, written)
+    except BaseException:
+        try:
+            con.rollback()
+        finally:
+            for p in written:
+                if p not in old:
+                    (C.LIB_ROOT / p).unlink(missing_ok=True)
+        raise
+    for p in old - set(written):
+        if not con.execute("SELECT 1 FROM samples WHERE path=?", (p,)).fetchone():
+            (C.LIB_ROOT / p).unlink(missing_ok=True)
+    if verbose:
+        from collections import Counter
+        c = Counter(it["sub"] for it in kept)
+        tqdm.write(f"  {row['artist']} - {row['title']}: {len(kept)} percussion ({dict(c)}) {time.time() - t0:.0f}s")
+    return len(kept)
+
+
+def _write(con, row, kept, tk, written):
     con.execute("DELETE FROM samples WHERE track_id=? AND category='Percussion' AND parent_id IS NULL", (row["id"],))
-    from .process import _safe
+    # an id that's another sample's (another song's, or a 2- and 1-bar loop on the same bar) gets a longer one
+    ours = lambda r: r["track_id"] == row["id"] and r["category"] == "Percussion" and r["parent_id"] is None
+    taken = set()
+    from .process import _safe, MOOD_PROMPTS
     from .policy import sample_dir
     bpm = tk["bpm"] if tk["tempo_ok"] else None
     for it in kept:
@@ -312,21 +340,21 @@ def process_track(con, row, verbose=True):
         sub = it["sub"]
         note = _tuning(clip, sub) if sub in ("Kick", "Tom", "Hand Drum", "Orchestral") else None
         swing = _swing(clip, bpm) if it["kind"] == "loop" else None
-        sid = hashlib.sha1(f"{row['path']}|perc|{it['start']:.3f}|{sub}".encode()).hexdigest()[:6]
+        sid = sample_id(con, f"{row['path']}|perc|{it['start']:.3f}|{sub}", taken, ours)
+        taken.add(sid)
         pref = PREFIX[sub] + (f"-Loop{it['l']['bars']}" if it["kind"] == "loop" else "")
         mm, ss = divmod(int(it["start"]), 60)
         extra = f"{note}" if note else (f"swing{swing:.0f}" if swing else "")
         fname = (f"{pref}_{extra + '_' if extra else ''}{f'{bpm:.0f}bpm' if bpm else 'free'}_"
                  f"{_safe(row['artist'], 24)}-{_safe(row['title'], 30)}_{mm}m{ss:02d}s_{sid}.wav")
         path = sample_dir(row["policy"]) / "Percussion" / sub / fname
+        written.append(str(path.relative_to(C.LIB_ROOT)))
         fo = 0.003 if it["kind"] == "loop" else min(0.03, clip.shape[1] / SR / 4)
         write_wav(path, clip, fade_in=0.001 if it["kind"] == "oneshot" else 0.003, fade_out=fo)
-        a = np.abs(clip).max(0)
-        env = (np.array([float(x.max()) for x in np.array_split(a, 64)]) / (a.max() + 1e-9) * 99).astype(int).tolist() \
-            if len(a) >= 64 else [0] * 64
+        env = envelope64(clip)
         tags = ([f"swing {swing:.0f}%"] if swing and swing > 54 else []) + (["break"] if sub == "Breaks" else [])
         con.execute(
-            """INSERT OR REPLACE INTO samples(id, track_id, source, rendered_from, category, subtype, kind, start, dur,
+            """INSERT INTO samples(id, track_id, source, rendered_from, category, subtype, kind, start, dur,
                bpm, bars, key, scale, camelot, key_strength, key_from, note, chroma, centroid, flatness, pratio,
                dominance, drum_leak, loudness, quality, clap, type_probs, mood_sims, instrument, path, env, tags)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -340,11 +368,6 @@ def process_track(con, row, verbose=True):
              str(path.relative_to(C.LIB_ROOT)), json.dumps(env), json.dumps(tags)))
     con.execute("UPDATE tracks SET drums_done=1 WHERE id=?", (row["id"],))
     con.commit()
-    if verbose:
-        from collections import Counter
-        c = Counter(it["sub"] for it in kept)
-        tqdm.write(f"  {row['artist']} - {row['title']}: {len(kept)} percussion ({dict(c)}) {time.time() - t0:.0f}s")
-    return len(kept)
 
 
 # genre families with live drummers (electronic, ambient, hip-hop drums are machines or samples)
@@ -384,5 +407,6 @@ def run(where="1=1", params=(), top=None, limit=None, redo=False):
         except KeyboardInterrupt:
             raise
         except Exception as e:
+            con.rollback()  # else the half-written track is committed with the next one, and its lock held until then
             tqdm.write(f"  ERROR {r['path']}: {e}\n{traceback.format_exc()[-600:]}")
     print(f"done: {total} percussion samples")

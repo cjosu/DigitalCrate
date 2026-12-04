@@ -29,7 +29,6 @@ from .db import connect
 CATS = ["Vocals", "Vocal Atmospheres", "Pads & Atmospheres", "Chords & Keys", "Melodies & Leads",
         "Textures & Field", "Bass & Sub", "Percussion", "Strings & Orchestral"]
 KINDS = ["loop", "free", "phrase", "oneshot"]
-TECH_FILE = C.DATA_DIR / "technique_taste.json"
 N_PCA = 64  # 32 -> 64 lifted held-out accuracy (held-out test)
 
 
@@ -60,6 +59,7 @@ def item_labels(con, recent_hours=None, durs=None, until=None):
     """Aggregate events into (path -> (y, weight)). Explicit signals dominate implicit ones. until: only what you'd
     told it before this time (unix seconds), as the model knew you then (for the time-forward accuracy test)."""
     now = time.time() if until is None else until
+    before = (now + 1,) if until is None else (until,)  # with until: strictly before it (the cut's own event is test)
     lab = {}
     if until is None:
         fav = {r["path"] for r in con.execute("SELECT path FROM favorites")}
@@ -72,7 +72,7 @@ def item_labels(con, recent_hours=None, durs=None, until=None):
     # starred something else. A 1-second clip can't be skipped, so this is the only "not this one" it can get.
     # Held-out test (every heard sample's labels hidden in its own fold): AUC 0.765 -> 0.775, better in 13 of 15 folds.
     session, starred, plays, sess_of, last = 0, {}, {}, {}, None
-    for r in con.execute("SELECT * FROM events WHERE ts < ? ORDER BY ts", (now + 1,)):
+    for r in con.execute("SELECT * FROM events WHERE ts < ? ORDER BY ts", before):
         if last is not None and r["ts"] - last > 600:
             session += 1
         last = r["ts"]
@@ -81,7 +81,7 @@ def item_labels(con, recent_hours=None, durs=None, until=None):
         elif r["type"] == "listen":
             plays[r["path"]] = plays.get(r["path"], 0) + 1
             sess_of.setdefault(r["path"], set()).add(session)
-    for r in con.execute("SELECT * FROM events WHERE ts < ? ORDER BY ts", (now + 1,)):
+    for r in con.execute("SELECT * FROM events WHERE ts < ? ORDER BY ts", before):
         age_d = (now - r["ts"]) / 86400
         w_time = np.exp(-age_d / 60)  # slow decay: taste drifts over months
         if recent_hours and (now - r["ts"]) < recent_hours * 3600:
@@ -117,8 +117,15 @@ def item_labels(con, recent_hours=None, durs=None, until=None):
                 out[p] = (1 if net > 0 else 0, min(1.0, abs(net)))
             elif plays.get(p) == 1 and durs.get(p, 9) <= 3 and any(starred.get(s, set()) - {p} for s in sess_of.get(p, ())):
                 out[p] = (0, PASSED_OVER)
-    from .collections_ import members
-    for p in members(con):  # in a collection: liked, a bit less than a star; a ✕ still wins
+    if until is None:
+        from .collections_ import members
+        coll = members(con)
+    else:
+        try:
+            coll = {r[0] for r in con.execute("SELECT DISTINCT path FROM collection_items WHERE added_at < ?", (until,))}
+        except Exception:
+            coll = set()
+    for p in coll:  # in a collection: liked, a bit less than a star; a ✕ still wins
         if p not in fav and not (p in out and out[p][0] == 0 and out[p][1] >= 1.5):
             out[p] = (1, max(1.2, out.get(p, (1, 0))[1]))
     for p in fav:
@@ -254,11 +261,10 @@ def _trees(Xl, yl, X_all, unl, n_pos, rng):
             clf = HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=15,
                                                  l2_regularization=1.0, random_state=0)
             clf.fit(np.vstack([Xl, X_all[tb]]), np.r_[yl, np.zeros(len(tb))])
-            _trees.last = clf  # kept for scoring audio outside the library (suggest.py)
-            return clf.predict_proba(X_all)[:, 1]
+            return clf.predict_proba(X_all)[:, 1], clf  # (the classifier: for scoring audio outside the library)
     except Exception as e:  # the regression alone still works
         print(f"taste: trees skipped ({e})")
-        return None
+        return None, None
 
 
 N_STYLE = 8  # dimensions of the song's Discogs-EffNet style embedding used as features
@@ -291,6 +297,7 @@ def _extra_features(con, rows):
 
 def _library(con):
     """Every sample's embedding, metadata and features, kept between calls until samples are added or removed."""
+    global _LIB
     key = tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone())
     if _LIB.get("key") != key:
         rows = con.execute("""SELECT s.path, s.clap, s.category, s.kind, s.dur, s.centroid, s.flatness, s.pratio,
@@ -305,15 +312,15 @@ def _library(con):
         fz = Featurizer(E)
         paths = [r["path"] for r in rows]
         extra = _extra_features(con, rows)
-        _LIB.clear()  # (only now: a request in another thread may be reading the last one)
-        _LIB.update(key=key, paths=paths, E=E, fz=fz, X=np.hstack([fz.batch(E, metas), extra]), extra=extra,
+        # published whole, never changed in place: a reader (or a fit) holding the last one keeps it intact
+        _LIB = dict(key=key, paths=paths, E=E, fz=fz, X=np.hstack([fz.batch(E, metas), extra]), extra=extra,
                     tid=np.array([r["track_id"] for r in rows]), meta=dict(zip(paths, metas)),
                     pos={p: i for i, p in enumerate(paths)},
                     durs={r[0]: r[1] or 0 for r in con.execute("SELECT path, dur FROM samples")})
     return _LIB
 
 
-def fit(recent_hours=None, verbose=False, labels=None):
+def fit(recent_hours=None, labels=None):
     con = _db()
     L = _library(con)
     if L is None:
@@ -335,7 +342,7 @@ def fit(recent_hours=None, verbose=False, labels=None):
     lp = [p for p in labels if p in emb]
     n_pos = sum(labels[p][0] for p in lp)
     X_all = L["X"]
-    result = dict(n_labels=len(lp), n_pos=int(n_pos), paths=[r["path"] for r in rows])
+    result = dict(n_labels=len(lp), n_pos=int(n_pos), paths=[r["path"] for r in rows], _lib=L)  # (the library it saw)
 
     # similarity: how close each sample is to its single closest liked one (held-out tests: k=1 beat k=3, and
     # subtracting closeness to ✕'d samples here hurt; the regression already learns from them)
@@ -369,9 +376,9 @@ def fit(recent_hours=None, verbose=False, labels=None):
         result.update(prob=prob, unc=unc, beta=beta, cov=cov)
         z = lambda v: (v - v.mean()) / (v.std() + 1e-9)
         kz, pz = z(knn), z(prob)
-        tz = None
+        tz = clf = None
         if TREES:
-            tp = _trees(Xl, yl, X_all, unl, n_pos, rng)
+            tp, clf = _trees(Xl, yl, X_all, unl, n_pos, rng)
             tz = z(tp) if tp is not None else None
         # songs you've rated lift (or sink) their other samples: the mean label of the song's rated samples
         song = np.zeros(len(rows))
@@ -389,7 +396,7 @@ def fit(recent_hours=None, verbose=False, labels=None):
         result["parts"] = dict(regression=pz, trees=tz, knn=kz, song=sz)
         # for scoring audio that isn't in the library (suggest.py): the models and each part's library scale
         sm = (pz + tz) if tz is not None else pz
-        result["critic"] = dict(trees=getattr(_trees, "last", None) if tz is not None else None, pos_E=np.stack(pos),
+        result["critic"] = dict(trees=clf if tz is not None else None, pos_E=np.stack(pos),
                                 prob=(float(prob.mean()), float(prob.std() + 1e-9)),
                                 tree=(float(tp.mean()), float(tp.std() + 1e-9)) if tz is not None else None,
                                 sum=(float(sm.mean()), float(sm.std() + 1e-9)),
@@ -402,33 +409,7 @@ def fit(recent_hours=None, verbose=False, labels=None):
         result["score"] = knn
         result["unc"] = np.ones(len(rows))
         result["discover"] = knn + np.random.default_rng().normal(0, 0.15, len(rows))
-    if verbose:
-        report(result, labels, lp, emb, fz, meta)
     return result
-
-
-def report(res, labels, lp, emb, fz, meta):
-    """Honest check: hide a fifth of the samples you've rated or played, fit on the rest, and ask whether your
-    hidden favourites outrank the hidden ones you heard but didn't star. (Scoring the training labels themselves
-    would mostly measure "short clips get played to the end".)"""
-    print(f"labels: {res['n_labels']} ({res['n_pos']} positive)")
-    fav = {r["path"] for r in _db().execute("SELECT path FROM favorites")}
-    if len([p for p in lp if p in fav]) < 15:
-        print("held-out evaluation needs ~15+ favourites; keep starring.")
-        return
-    from scipy.stats import rankdata
-    X = np.stack([fz(emb[p], meta[p]) for p in lp])
-    y = np.array([labels[p][0] for p in lp]); w = np.array([labels[p][1] for p in lp])
-    star = np.array([p in fav for p in lp])
-    aucs = []
-    for f in range(5):
-        te = np.arange(len(lp)) % 5 == f
-        b, c = fit_blr(X[~te], y[~te], w[~te])
-        s = predict(X[te], b, c)[0]
-        r = rankdata(s); t = star[te]; n1 = t.sum(); n0 = len(t) - n1
-        if n1 and n0:
-            aucs.append((r[t].sum() - n1 * (n1 + 1) / 2) / (n1 * n0))
-    print(f"held-out AUC (favourites vs heard-but-not-starred): {np.mean(aucs):.2f} (0.5 = guessing)")
 
 
 # ---------------------------------------------------------------- technique taste
@@ -451,8 +432,6 @@ def technique_posteriors(prior):
         for k in keys:
             a, b = post.setdefault(k, [1.0, 1.0])
             post[k] = [a + w * y, b + w * (1 - y)]
-    TECH_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TECH_FILE.write_text(json.dumps(post, indent=1))
     return post
 
 
@@ -533,6 +512,7 @@ def _refit_later(recent_hours):
 
 
 _REFITTING, _REFIT_LOCK = set(), __import__("threading").Lock()
+_FIT_LOCK = __import__("threading").Lock()  # one fit of the live model at a time: a second caller gets that fit
 
 
 def _old_payload(recent_hours=None, wait=True):
@@ -540,28 +520,37 @@ def _old_payload(recent_hours=None, wait=True):
     listen counts, so it stays current); otherwise the last fit is reused and only 'discover' is re-drawn.
     wait=False (the page's requests): with a fit already made, that one is served and the refit runs in the background
     for the next request. Every listen and every newly mined sample changes the key, and a refit takes seconds."""
+    res, _ = _old_fit(recent_hours, wait)
+    return _scores(res, res.get("_disliked") or []) if res else {}
+
+
+def _old_fit(recent_hours=None, wait=True):
+    """_old_payload's fit -> (the fit's result dict or None, the labels as of now or None when not read)."""
     con = _db()
     res = _FIT.get(recent_hours)
     if res and not wait and res["_key"][0] != tuple(con.execute("SELECT COUNT(*), MAX(rowid) FROM samples").fetchone()):
         _refit_later(recent_hours)  # new samples: even loading them takes seconds
-        return _scores(res, res.get("_disliked") or [])
+        return res, None
     L = _library(con)
     if L is None:
-        return {}
+        return None, None
     labels = item_labels(con, recent_hours, L["durs"])
     key = (L["key"], recent_hours, hash(frozenset((p, round(w, 3), y) for p, (y, w) in labels.items())))
     if res and res["_key"] != key and not wait:
         _refit_later(recent_hours)
     elif not res or res["_key"] != key:
-        res = fit(recent_hours, labels=labels)
-        if res is None:
-            return {}
-        res["_key"] = key
-        _FIT[recent_hours] = res
+        with _FIT_LOCK:
+            res = _FIT.get(recent_hours)
+            if not res or res["_key"] != key:  # (not fitted meanwhile by the caller this one waited for)
+                res = fit(recent_hours, labels=labels)
+                if res is None:
+                    return None, labels
+                res["_key"] = key
+                _FIT[recent_hours] = res
     if "beta" in res and res["_key"][0] == L["key"]:  # (X has a row per sample of the fit's library)
         res["discover"] = L["X"] @ np.random.default_rng().multivariate_normal(res["beta"], res["cov"])
     res["_disliked"] = sorted(p for p, (y, w) in labels.items() if y == 0 and w >= 1.5)
-    return _scores(res, res["_disliked"])
+    return res, labels
 
 
 def _scores(res, disliked):
@@ -578,19 +567,10 @@ def cached_scores():
     switch says samples: new and it has been fitted."""
     f = _new_fit()
     if f is not None:
-        return {p: float(v) for p, v in zip(f.paths, f.z) if np.isfinite(v)}
+        return f.scores()
     res = _FIT.get(None)
     if res is None:
-        import threading
-        if not getattr(cached_scores, "_busy", False):
-            cached_scores._busy = True
-
-            def go():
-                try:
-                    _old_payload(None)
-                finally:
-                    cached_scores._busy = False
-            threading.Thread(target=go, daemon=True).start()
+        _refit_later(None)  # (one at a time)
         return None
     return dict(zip(res["paths"], (float(x) for x in res["score"])))
 
@@ -600,9 +580,9 @@ def why(path):
     model + 0.3 x closeness to a favourite + 0.3 x its song), the samples you liked that it's closest to, what you
     did with its song, and what in the regression pushed it up or down (its sound, its type, quality, the song's
     style...). Every number comes from the same fit that ranks the page."""
-    _old_payload(None)
-    res, con = _FIT.get(None), _db()
-    L = _library(con)
+    res, labels = _old_fit(None, wait=False)  # the last fit, at once (a refit runs in the background)
+    con = _db()
+    L = (res or {}).get("_lib") or _library(con)  # the library the fit saw: its rows line up with the scores
     if not res or L is None or path not in L["pos"]:
         return dict(error="no taste model yet, or not a library sample")
     i = L["pos"][path]
@@ -614,7 +594,8 @@ def why(path):
         z = f.z[np.isfinite(f.z)]
         out.update(top=round(float(100 * (z > f.z[f.pos[path]]).mean()), 1), n_labels=f.t.n, n_pos=f.t.n_pos,
                    model=NEW, note="ranked by the shared taste model; the breakdown is the earlier model's")
-    labels = item_labels(con, None, L["durs"])
+    if labels is None:
+        labels = item_labels(con, None, L["durs"])
     pos = [p for p, (y, w) in labels.items() if y == 1 and p in L["pos"] and p != path]
     if pos:
         P = np.array([L["pos"][p] for p in pos])

@@ -168,8 +168,9 @@ function exRow(r,rate){const st=rated[r.path];return `<div class="ex"><button cl
 document.addEventListener('click',async e=>{const rb=e.target.closest('[data-reco]');if(rb){await fetch('api/reco/settings',{method:'POST',body:JSON.stringify({surface:rb.dataset.reco,value:rb.dataset.val})});load();return}
  if(e.target.closest('#recoeval')){await fetch('api/reco/eval',{method:'POST',body:'{}'});load();return}
  const p=e.target.closest('[data-p]');if(p){const path=p.dataset.p;if(audio){audio.pause();audio=null}
-  if(playing===path){playing=null;render();return}playing=path;audio=new Audio('/'+path.split('/').map(encodeURIComponent).join('/'));audio.play();
-  const t0=Date.now();audio.onended=audio.onpause=()=>{fetch('api/event',{method:'POST',body:JSON.stringify({path,type:'listen',value:Math.min(1,(Date.now()-t0)/1000/Math.max(.3,audio?audio.duration||1:1))})}).catch(()=>{});if(playing===path){playing=null;render()}};render();return}
+  if(playing===path){playing=null;render();return}playing=path;const a=audio=new Audio('/'+path.split('/').map(encodeURIComponent).join('/'));a.play();
+  // one listen per play (at its end the browser fires pause and then ended), as a share of this element's length
+  const t0=Date.now();let sent=false;a.onended=a.onpause=()=>{if(sent)return;sent=true;fetch('api/event',{method:'POST',body:JSON.stringify({path,type:'listen',value:Math.min(1,(Date.now()-t0)/1000/Math.max(.3,a.duration||1))})}).catch(()=>{});if(playing===path){playing=null;render()}};render();return}
  const f=e.target.closest('[data-fav]');if(f){const on=rated[f.dataset.fav]!=='fav';rated[f.dataset.fav]=on?'fav':null;
   await fetch('api/fav',{method:'POST',body:JSON.stringify({path:f.dataset.fav,id:f.dataset.id,on,label:'from the Taste page'})});render();return}
  const n=e.target.closest('[data-no]');if(n){const on=rated[n.dataset.no]!=='no';rated[n.dataset.no]=on?'no':null;

@@ -36,7 +36,8 @@ def _saved_jobs():
 
 
 BACKGROUND = {"styles", "lyrics", "credits", "reloop", "loops", "sections", "pads", "grain", "stems", "reco"}
-_SLOW = {}
+_SLOW = {}   # the takes groups, by library size
+_STATS = {}  # the Activity page's library stats ("s": one dict, swapped whole, so a reader never sees half of it)
 
 
 LABELS = dict(pads="pads", grain="separation grain", stems="stems for Mashup", sections="song sections",
@@ -53,31 +54,61 @@ def priority(kind):
     return "5,utility" if kind == "process" else "10,utility"
 
 
+_JOBS_LOCK = threading.RLock()  # start_job's check, start and save (request threads, resume, the daily scout)
+
+
+def _started(pid):
+    """A process's start time ("" when it's gone): with the pid it names one process, since pids are handed out again
+    (after a reboot, the pids in jobs.json belong to other processes). From libproc (no ps to run each poll)."""
+    import ctypes, ctypes.util
+    try:
+        lib = _started.lib = getattr(_started, "lib", None) or ctypes.CDLL(ctypes.util.find_library("proc"))
+        buf = ctypes.create_string_buffer(136)  # struct proc_bsdinfo: pbi_start_tvsec, _tvusec at 120, 128
+        if lib.proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), buf, 136) != 136:  # (3: PROC_PIDTBSDINFO)
+            return ""
+        sec, usec = (int.from_bytes(buf.raw[k:k + 8], "little") for k in (120, 128))
+        return f"{sec}.{usec:06d}"
+    except Exception:
+        return ""
+
+
+def _save_jobs(saved):
+    f = _jobs_file()
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps(dict(list(saved.items())[-40:])))
+    os.replace(tmp, f)  # (a reader never sees a half-written file)
+
+
 def start_job(kind, args, target):
     import subprocess, sys, time
-    for jid, j in _saved_jobs().items():  # the same job already running (a double click): that one, not a second copy
-        if j["kind"] == kind and j.get("args") == list(args) and _alive(j["pid"]):
-            return jid
-    jid = str(int(time.time() * 1000))
-    C.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    logf = C.DATA_DIR / f"{kind}_{jid}.log"
-    import os
-    cmd = [sys.executable, "-u", "-m", "digitalcrate", kind] + args
-    env = dict(os.environ, DC_PRIORITY=priority(kind))  # (the job lowers its own: __main__._priority)
-    if kind in BACKGROUND:  # library-wide passes: a few cores and low priority, so the app stays quick meanwhile
-        env.update({k: "3" for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
-                                     "OPENBLAS_NUM_THREADS", "DC_THREADS")})
-    proc = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), stdout=open(logf, "w"),
-                            stderr=subprocess.STDOUT, start_new_session=True, env=env)  # survives a server restart
-    JOBS[jid] = dict(kind=kind, target=target, proc=proc, log=logf)
-    saved = _saved_jobs()
-    saved[jid] = dict(kind=kind, target=target, pid=proc.pid, log=str(logf), started=time.time(), args=list(args))
-    _jobs_file().write_text(json.dumps(dict(list(saved.items())[-40:])))
-    return jid
+    with _JOBS_LOCK:
+        for jid, j in _saved_jobs().items():  # the same job already running (a double click): that one, not a second copy
+            if j["kind"] == kind and j.get("args") == list(args) and _alive(j):
+                return jid
+        jid = str(int(time.time() * 1000))
+        while jid in JOBS:
+            jid = str(int(jid) + 1)
+        C.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        logf = C.DATA_DIR / f"{kind}_{jid}.log"
+        cmd = [sys.executable, "-u", "-m", "digitalcrate", kind] + args
+        env = dict(os.environ, DC_PRIORITY=priority(kind))  # (the job lowers its own: __main__._priority)
+        if kind in BACKGROUND:  # library-wide passes: a few cores and low priority, so the app stays quick meanwhile
+            env.update({k: "3" for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+                                         "OPENBLAS_NUM_THREADS", "DC_THREADS")})
+        proc = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), stdout=open(logf, "w"),
+                                stderr=subprocess.STDOUT, start_new_session=True, env=env)  # survives a server restart
+        JOBS[jid] = dict(kind=kind, target=target, proc=proc, log=logf)
+        saved = _saved_jobs()
+        saved[jid] = dict(kind=kind, target=target, pid=proc.pid, born=_started(proc.pid), log=str(logf),
+                          started=time.time(), args=list(args))
+        _save_jobs(saved)
+        return jid
 
 
-def _alive(pid):
-    import os
+def _alive(j):
+    """Is this saved job (a jobs.json entry) still running? Only when its pid is still the process we started: same
+    start time (older entries without one: a digitalcrate process)."""
+    pid = j["pid"]
     try:
         os.kill(pid, 0)
     except OSError:
@@ -85,16 +116,26 @@ def _alive(pid):
     try:  # a finished child the server started is a zombie until reaped
         return os.waitpid(pid, os.WNOHANG) == (0, 0)
     except ChildProcessError:
-        return True
+        pass
+    except OSError:
+        return False
+    if j.get("born"):
+        return _started(pid) == j["born"]
+    import subprocess
+    try:
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return False
+    return "digitalcrate" in cmd and f" {j.get('kind', '')}" in cmd
 
 
 _STOPPED = set()
 
 
 def stop_job(jid):
-    import os, signal
+    import signal
     j = _saved_jobs().get(jid)
-    if j and _alive(j["pid"]):
+    if j and _alive(j):  # (never a process that isn't the job: a pid used again after a reboot)
         # the run stops between songs' work; unfinished songs stay unmined. A second Stop on a job that is still
         # there (it ignores the first: deep in a library call, or waiting) ends it outright.
         os.kill(j["pid"], signal.SIGTERM if jid in _STOPPED else signal.SIGINT)
@@ -130,7 +171,7 @@ def activity():
     out = []
     for jid, j in sorted(_saved_jobs().items(), reverse=True):
         f = Path(j["log"])
-        running = _alive(j["pid"])
+        running = _alive(j)
         try:
             st = f.stat()
             sig = (st.st_mtime_ns, st.st_size)
@@ -148,7 +189,7 @@ def activity():
         ps = subprocess.run(["ps", "-axo", "pid=,etime=,command="], capture_output=True, text=True).stdout
         for l in ps.splitlines():
             pid, et, cmd = l.strip().split(None, 2)
-            if "python" in cmd.split()[0].rsplit("/", 1)[-1].lower() and "digitalcrate" in cmd and re.search(r"digitalcrate\W+(process|drums|scout|build|ingest|transform|mangle|lyrics|styles|embed|beats|credits|reloop)\b|process import run|\.build import", cmd) \
+            if "python" in cmd.split()[0].rsplit("/", 1)[-1].lower() and "digitalcrate" in cmd and re.search(r"digitalcrate\W+(process|firstrun|drums|scout|build|ingest|transform|mangle|lyrics|styles|embed|beats|credits|reloop)\b|process import run|\.build import", cmd) \
                     and int(pid) not in mine and "grep" not in cmd:
                 out.append(dict(id="pid" + pid, kind="terminal", target=cmd[-160:], running=True, elapsed=et, external=True))
     except Exception:
@@ -215,13 +256,24 @@ def start_ingest(target, drums, mashup=True):
     return start_job("ingest", [target] + (["--drums"] if drums else []) + ([] if mashup else ["--no-mashup"]), target)
 
 
+def _tail(f, n=65536):
+    """The end of a log (the dialog polls every few seconds; a mining log reaches megabytes)."""
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - n))
+            return fh.read().decode(errors="ignore")
+    except OSError:
+        return ""
+
+
 def job_status(kind=None):
     import re
     out = []
     for jid, j in sorted(JOBS.items()):
         if kind and j.get("kind", "ingest") != kind:
             continue
-        txt = j["log"].read_text(errors="ignore") if j["log"].exists() else ""
+        txt = _tail(j["log"])
         lines = [l for l in re.split(r"[\r\n]+", txt) if l.strip() and not re.search(r"Warning|warn|redirects|Loading weights", l)]
         rc = j["proc"].poll()
         m = re.search(r"INGEST TRACKS ([\d,]+)", txt)
@@ -232,10 +284,7 @@ def job_status(kind=None):
 
 
 def _db():
-    con = connect()
-    con.execute("""CREATE TABLE IF NOT EXISTS favorites (path TEXT PRIMARY KEY, sample_id TEXT,
-                   label TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-    return con
+    return connect()  # (favorites and sketches: db.SCHEMA)
 
 
 def _fav_target(rel):
@@ -270,11 +319,7 @@ def set_fav(rel, on, sample_id=None, label=None):
     con.commit()
 
 
-def _sketch_db():
-    con = connect()
-    con.execute("""CREATE TABLE IF NOT EXISTS sketches (name TEXT PRIMARY KEY, state TEXT,
-                   updated_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
-    return con
+_sketch_db = _db
 
 
 def bounce(req):
@@ -324,10 +369,31 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def send_header(self, k, v):
+        if k.lower() == "cache-control":
+            self._cc = True
+        super().send_header(k, v)
+
     def end_headers(self):
-        if self.path.endswith(".html") or self.path in ("/", "/Browser.html") or self.path.startswith("/api/"):
-            self.send_header("Cache-Control", "no-store")
+        p = self.path.split("?")[0]
+        if not getattr(self, "_cc", False):  # (unless the response set its own)
+            if p in ("/", "/Browser.html"):  # kept, but asked about each load: a 304 while it hasn't changed
+                self.send_header("Cache-Control", "no-cache")
+            elif p.endswith(".html") or p.startswith("/api/"):
+                self.send_header("Cache-Control", "no-store")
+        self._cc = False
         super().end_headers()
+
+    def _ours(self):
+        """Only the app's own pages (and local tools) drive the server: a request whose Host isn't this server's
+        localhost address (DNS rebinding) or that comes from another site's page (its Origin) is refused."""
+        port = self.server.server_port
+        hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if (host is None or host.lower() in hosts) and (origin is None or origin.lower() in {"http://" + h for h in hosts}):
+            return True
+        self._json({"error": "not from this app"}, 403)
+        return False
 
     @staticmethod
     def _notes():
@@ -359,13 +425,24 @@ class Handler(SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # the page stopped waiting (reloaded, or asked again): nothing to tell it
 
-    def _file(self, f, ctype, headers=None):
+    def _file(self, f, ctype, headers=None, revalidate=False):
+        """A file in one response. revalidate: the browser keeps it and asks each time (ETag), a 304 if unchanged."""
+        headers = dict(headers or {})
+        if revalidate:
+            st = Path(f).stat()
+            tag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            headers.update({"ETag": tag, "Cache-Control": "no-cache"})
+            if self.headers.get("If-None-Match") == tag:
+                self.send_response(304)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return
         data = Path(f).read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "max-age=3600")
-        for k, v in (headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -385,10 +462,11 @@ class Handler(SimpleHTTPRequestHandler):
             threading.Thread(target=_restart, daemon=True).start()  # the folders are read at start-up
             return
         if self.path == "/api/setup/start":
-            if any(j["running"] and j["kind"] in ("firstrun", "process", "terminal") for j in activity()):
-                return self._json({"error": "already running"}, 409)
             n = max(5, min(200, int(req.get("n", 25))))
-            return self._json({"job": start_job("firstrun", ["--mine", str(n)], f"first run: {n} songs")})
+            with _JOBS_LOCK:  # (the check and the start together: two clicks start one run)
+                if any(j["running"] and j["kind"] in ("firstrun", "process", "terminal") for j in activity()):
+                    return self._json({"error": "already running"}, 409)
+                return self._json({"job": start_job("firstrun", ["--mine", str(n)], f"first run: {n} songs")})
         if self.path == "/api/quit":
             self._json({"ok": True})
             threading.Thread(target=lambda: (time.sleep(0.3), HTTPD.shutdown()), daemon=True).start()
@@ -396,6 +474,18 @@ class Handler(SimpleHTTPRequestHandler):
         return self._json({"error": "unknown"}, 404)
 
     def do_GET(self):
+        if not self._ours():
+            return
+        try:
+            return self._get()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:  # (an API error goes back to the page as one, not as a dropped connection)
+            if not self.path.startswith("/api/"):
+                raise
+            return self._json({"error": str(e)}, 500)
+
+    def _get(self):
         from . import app
         if self.path == "/api/ping":
             return self._json({"ok": True})
@@ -466,7 +556,7 @@ class Handler(SimpleHTTPRequestHandler):
             f = Path(__file__).resolve().parent / "static" / name
             if f.exists():
                 types = {".css": "text/css", ".js": "application/javascript", ".svg": "image/svg+xml", ".png": "image/png"}
-                return self._file(f, types.get(f.suffix, "application/octet-stream"), {"Cache-Control": "no-store"})
+                return self._file(f, types.get(f.suffix, "application/octet-stream"), revalidate=True)
         if self.path.startswith("/api/why?"):
             from urllib.parse import parse_qs, urlparse
             from .taste import why
@@ -585,11 +675,12 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(dict(jobs=[j for j in activity() if j["running"]]))
             from .backup import last_backup
             import time as _t
-            if _t.time() - _SLOW.get("at", 0) > 20:  # library stats change slowly; the page polls every 3 s in a run
-                _SLOW.update(at=_t.time(), coverage=coverage(), analysis=analysis())
+            st = _STATS.get("s")
+            if not st or _t.time() - st["at"] > 20:  # library stats change slowly; the page polls every 3 s in a run
+                st = _STATS["s"] = dict(at=_t.time(), coverage=coverage(), analysis=analysis())
             from .memguard import paused_jobs
-            return self._json(dict(jobs=activity(), coverage=_SLOW["coverage"], backup=last_backup(),
-                                   analysis=_SLOW["analysis"], paused=paused_jobs()))
+            return self._json(dict(jobs=activity(), coverage=st["coverage"], backup=last_backup(),
+                                   analysis=st["analysis"], paused=paused_jobs()))
         if u.path == "/api/jobs":
             return self._json(job_status(q.get("kind")))
         if self.path == "/api/favs":
@@ -610,6 +701,8 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        if not self._ours():
+            return
         n = int(self.headers.get("Content-Length", 0))
         try:
             req = json.loads(self.rfile.read(n) or b"{}")
@@ -679,7 +772,7 @@ class Handler(SimpleHTTPRequestHandler):
                 deal = req.get("deal")  # sent by the mixer when it deals (a check of fit etc. is not a deal): recorded
                 if what == "pick":
                     rec = {} if deal else None
-                    part = SM.pick(req["stem"], state, avoid=set(req.get("avoid") or []), n=req.get("n"),
+                    part = SM.pick(req["stem"], state, avoid=list(dict.fromkeys(req.get("avoid") or [])), n=req.get("n"),
                                    track=req.get("track"), slot=req.get("slot"), rec=rec)
                     if part and rec:
                         surface = "mashup.best" if deal == "best" else "mashup.find" if req.get("track") is not None \
@@ -754,13 +847,16 @@ class Handler(SimpleHTTPRequestHandler):
                     self._notes()
                     return self._json(dict(fits=fits))
                 if what == "shifts":  # what an area of a one-shot or pad track can be moved to (no deal)
-                    return self._json(SM.pitch_options(state, req["slot"], float(req["a"]), float(req["b"]),
-                                                       int(req.get("span") or 5)))
+                    return self._json(SM.pitch_options(state, req["slot"], float(req["a"]), float(req["b"])))
                 if what == "alts":
                     return self._json(dict(alts=SM.alts(state, req["slot"])))
-                if what == "save":
-                    SM.save(req["name"], req["mix"], state, req.get("outs"))
-                    return self._json(dict(ok=True, rated=SM.rated()))
+                if what == "save":  # expected: the updated_at the page opened or last saved it at ("": a new name)
+                    try:
+                        at = SM.save(req["name"], req["mix"], state, req.get("outs"), req.get("expected"))
+                    except SM.Changed as e:  # (saved elsewhere since: the page asks, then saves without expected)
+                        now = [m["updated_at"] for m in SM.mixes() if m["name"] == req["name"]]
+                        return self._json(dict(conflict=True, message=str(e), updated_at=now[0] if now else None), 409)
+                    return self._json(dict(ok=True, rated=SM.rated(), updated_at=at))
                 if what == "saved":  # the menu's names; with name: that one, ready to open (full: all, as before)
                     return self._json(dict(mixes=SM.mixes(req.get("name"), bool(req.get("full")))))
                 if what == "delete":
@@ -866,9 +962,6 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.path == "/api/ytscout/auto":
                 from .ytscout import set_auto
                 return self._json(set_auto(enabled=bool(req.get("enabled"))))
-            elif self.path == "/api/link/tempo":
-                from .link import set_tempo
-                set_tempo(req["bpm"])
             elif self.path == "/api/bounce":
                 return self._json({"row": _with_partners(bounce(req))})
             elif self.path == "/api/sketch/save":
@@ -905,13 +998,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if self.path.endswith("/plan"):
                     plan.pop("ids")
                     return self._json(plan)
-                if any(j["running"] and j["kind"] in ("process", "terminal") for j in activity()):
-                    return self._json({"error": "a mining run is already going; stop it first"}, 409)
-                f = save_batch(plan)
-                args = ["--ids-file", str(f)] + (["--words"] if req.get("words", True) else []) \
-                    + (["--build"] if req.get("build", True) else []) + (["--mashup"] if req.get("mashup") else [])
-                label = f"{plan['n']} songs · {plan['mode']} · {plan['artists']} artists"
-                return self._json({"job": start_job("process", args, label)})
+                with _JOBS_LOCK:
+                    if any(j["running"] and j["kind"] in ("firstrun", "process", "terminal") for j in activity()):
+                        return self._json({"error": "a mining run is already going; stop it first"}, 409)
+                    f = save_batch(plan)
+                    args = ["--ids-file", str(f)] + (["--words"] if req.get("words", True) else []) \
+                        + (["--build"] if req.get("build", True) else []) + (["--mashup"] if req.get("mashup") else [])
+                    label = f"{plan['n']} songs · {plan['mode']} · {plan['artists']} artists"
+                    return self._json({"job": start_job("process", args, label)})
             elif self.path == "/api/activity/pause":
                 from .memguard import pause
                 pause()
@@ -935,10 +1029,11 @@ class Handler(SimpleHTTPRequestHandler):
                 t = req.get("task")
                 if t not in TASKS:
                     return self._json({"error": f"unknown task {t!r}"}, 400)
-                if any(j["running"] and j["kind"] == t for j in activity()):
-                    return self._json({"error": "already running"}, 409)
-                _SLOW.clear()
-                return self._json({"job": start_job(t, [], TASKS[t][0])})
+                with _JOBS_LOCK:
+                    if any(j["running"] and j["kind"] == t for j in activity()):
+                        return self._json({"error": "already running"}, 409)
+                    _STATS.clear()
+                    return self._json({"job": start_job(t, [], TASKS[t][0])})
             elif self.path == "/api/activity/stop":
                 return self._json({"stopped": stop_job(req["id"])})
             elif self.path == "/api/ingest":
@@ -982,7 +1077,13 @@ def _restart():
 
 
 def _warm():
-    """Fit the taste model while the page loads, so its first request doesn't wait (about 2 s on a big library)."""
+    """Fit the taste model while the page loads, so its first request doesn't wait (about 2 s on a big library).
+    Also checks the render cache's cap (in a thread of its own, at low priority)."""
+    try:
+        from .stems import trim_cache
+        trim_cache()
+    except Exception as e:
+        print("render cache check failed:", e)
     try:
         from .taste import scores_payload
         scores_payload(None)
@@ -1002,7 +1103,7 @@ def _scout_daily():
         try:
             from .ytscout import auto_due, set_auto
             from .memguard import paused
-            if not paused() and auto_due() and not any(_alive(j["pid"]) for j in _saved_jobs().values()):
+            if not paused() and auto_due() and not any(_alive(j) for j in _saved_jobs().values()):
                 set_auto(last=time.time())
                 start_job("ytscout", ["--auto"], "daily finds")
         except Exception as e:

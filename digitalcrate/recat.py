@@ -1,5 +1,5 @@
 """Manual recategorisation: move/rename the file, update DB + favourites, and remember the override
-so reprocessing / reclassify never undo it. Overrides are keyed by sample id, which is a stable hash of
+so reprocessing never undoes it. Overrides are keyed by sample id, which is a stable hash of
 (track, source, start, kind)."""
 import json
 import os
@@ -44,8 +44,6 @@ def new_path(row, cat, sub):
         base = Path("_Reference") if old.parts[0] == "_Reference" else Path()
         pref = PREFIX[sub] + (f"-Loop{row['bars']}" if row["kind"] == "loop" and row["bars"] else "")
         return base / cat / sub / (pref + "_" + old.name.split("_", 1)[1])
-    if old.parts[0] == "Edits":
-        return Path("Edits") / cat / old.name
     base = Path("_Reference") if old.parts[0] == "_Reference" else Path()
     pref = SUBTYPE_PREFIX.get((cat, sub), SUBTYPE_PREFIX.get(cat, "Smp"))
     if row["kind"] == "loop" and row["bars"]:
@@ -79,6 +77,8 @@ def move_sample(con, row, cat, sub):
         for t in ("events", "edit_ratings", "embeddings", "collection_items", "trash"):
             if has(t):
                 con.execute(f"UPDATE {t} SET path=? WHERE path=?", (new_rel, old_rel))
+        if has("sample_notes"):  # its measured tuning (notes.py), keyed by path too
+            con.execute("UPDATE OR REPLACE sample_notes SET path=? WHERE path=?", (new_rel, old_rel))
         if has("sketches"):  # saved sketches keep paths inside their JSON
             old_j, new_j = json.dumps(old_rel)[1:-1], json.dumps(new_rel)[1:-1]
             for r in con.execute("SELECT rowid, state FROM sketches WHERE instr(state, ?) > 0", (old_j,)).fetchall():
@@ -103,4 +103,6 @@ def recategorise(sample_id, cat, sub):
                 (sample_id, cat, sub, row["category"], row["subtype"]))
     new_rel = move_sample(con, row, cat, sub)
     con.commit()
+    from . import stems
+    stems.samples_changed()  # (the mixer's one-shot and pad pools)
     return dict(id=sample_id, category=cat, subtype=sub, path=new_rel)

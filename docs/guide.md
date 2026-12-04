@@ -82,7 +82,8 @@ Drum one-shots you add become pads in a step sequencer (16 steps a bar, 1 or 2 b
   its decay, or open the full editor. Each pad has a volume fader; every change is heard immediately.
 - **🥁 slice into pads** cuts a drum loop at its hits, each on its step, ready to re-sequence.
 - **⇩ MIDI + rack** writes a Drum Rack of the pads and a MIDI clip of the pattern for Live: each pad at its level
-  here, each step's strength as the velocity that plays it at that level in Live's Drum Sampler.
+  here, each step's strength as the velocity that plays it at that level in Live's Drum Sampler. A rack holds 92
+  pads, takes included; past that the rest are left out and the message says so.
 
 ## Mashup
 
@@ -354,11 +355,12 @@ Hover over the song for the full name and why that part was picked.
   slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
   stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
   a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
-  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual place (for example on an external drive; it is the `mashups` line of the config file). Folders of earlier exports can be moved there in Finder. By default parts and set go to `Mashups/<name>/` in your
+  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual place (for example on an external drive; it is the `mashups` line of the config file). Folders of earlier exports can be moved there in Finder. Exporting again under the same name writes new part files (named by their content) and leaves the old ones in the parts folder. By default parts and set go to `Mashups/<name>/` in your
   Ableton samples folder. Your effects come along one of two ways (the **?** beside
   the choice explains them). **effects as Live devices** (the default) sets Live's own devices to match, fitted to the
   mixer by measuring them in Live: on each track that uses them an EQ Eight, a Delay, a Hybrid Reverb playing the
-  mixer's own impulse response, and for harmonics a rack that plays the part beside a Saturator (the driven sound) or
+  mixer's own impulse response (a track with both sits them side by side in a Delay & Reverb rack, Dry, Delay and
+  Reverb chains, as the mixer runs them), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or
   a Roar (the octave). With **GLUE** on, Drums and Tops go into a group track with a Compressor; with **MASTER** on,
   the Main track gets an EQ Eight and two Compressors, its fader at -0.9 dB. You can change all of it in Live. It is
   close, not identical (the echoes are a little duller around 4 to 5 kHz; the compressors keep their own pace), and
@@ -378,7 +380,9 @@ Hover over the song for the full name and why that part was picked.
   [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
-- **💾 save** keeps a named combination (open it again from the menu next to it).
+- **💾 save** keeps a named combination (open it again from the menu next to it). Saving under the name of another
+  saved combination, or over one saved again elsewhere (another window) since you opened it, asks first. **↺ revert**
+  and **🗑** act on the combination you opened; 🗑 asks *sure?*.
 - **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it back (while playing, what plays carries on and the snapshot comes in on the next bar line, from its top);
   **↻** replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too. The snapshot
   you are on keeps your work: what you change is written into it when you move on (to another snapshot, the play
@@ -462,7 +466,8 @@ an Ableton Drum Rack (`.adg`).
   sample you heard and didn't star counts no; one you never heard counts nothing. A stem you kept in Mashup is evidence
   about the same taste, weighted by how far Mashup choices follow it. It knows how sure it is: **discover** is a draw
   from that uncertainty, so a sound it hasn't seen you rate gets a fair chance. It refits in the background (10-15 s)
-  after you rate or listen; meanwhile the previous fit serves. **Today's vibe** still uses the earlier model, which
+  after you rate or listen; meanwhile the previous fit serves, so **why this?** and the Taste page can lag a fresh
+  rating by a few seconds. **Today's vibe** still uses the earlier model, which
   weighs recent listening.
 - **The switch:** on the Taste page, under *Which model deals*, `samples` is **new** (the shared model) or **old**
   (the earlier blend), and `mashup` is **new** (guesses + taste), **w0** (the guesses alone) or **old** (the weights
@@ -498,6 +503,8 @@ Finds new music to sample on YouTube. Nothing enters the library until you press
   that (`ingest --no-mashup` from the command line).
 - **✕** and **add source** teach the ranking: closer to what you added, further from what you dismissed.
 - **dig deeper** repeats a search further down YouTube's results.
+- The daily run deletes the previews of finds over 14 days old that you skipped or added (or that were filtered out);
+  finds still waiting keep theirs.
 - **Daily finds:** once a day while the app is open, it runs up to three searches by itself (more like your latest
   add, your best search again, one you haven't tried) and shows the results at the top. Turn it off in the tab.
 
@@ -513,14 +520,18 @@ Finds new music to sample on YouTube. Nothing enters the library until you press
   favorites*, with a preview first. Whole-library passes (styles, lyrics, credits) start here too.
 - **First run:** the app asks for your folders, mines a first batch, and opens the library. **⚙** changes folders
   later; **⏻** turns it off.
-- **Sample credits:** songs MusicBrainz lists as sample-based are skipped.
+- **Sample credits:** songs MusicBrainz lists as sample-based are skipped. If MusicBrainz can't be reached, the
+  song is tried again next time rather than marked as checked.
+- **Long songs:** a song over 60 minutes is skipped as *too long*.
+- **Mining again** (`--reprocess`) keeps a song's old samples until its new ones are written; a run that stops halfway
+  leaves them as they were.
 - **Backups:** `digitalcrate backup --install` saves ratings, favorites, sketches, edits and config nightly (14 kept);
   `--restore FILE` puts one back.
 
 ## Export
 
 To `Ableton User Library/Samples/DigitalCrate/…` with an `_info.csv`, optionally conformed to a key and tempo, with
-MIDI for tonal samples and a Drum Rack (drum hits start on the hit). Samples with a sustain loop get it baked in,
+MIDI for tonal samples and a Drum Rack (drum hits start on the hit; the first 92 samples). Samples with a sustain loop get it baked in,
 stored in the WAV (the `smpl` chunk most samplers read), and a Simpler preset (`.adv`) next to them that holds on the
 loop while a key is down. From the CLI:
 `digitalcrate export --favorites --rack --key Fm --bpm 124`.
@@ -594,7 +605,7 @@ build                              moods, compatibility, kits, folder views, Bro
 serve [--port 8765] · open · app   the app
 firstrun [--mine N]                what the setup page runs
 trash [--empty]                    deleted samples
-taste                              fit the taste model, report accuracy
+taste                              how well the taste model predicts you (reco eval --task sample_taste --quick)
 reco eval [--task T] [--quick]     every recommender on held-out data (read-only); reco eval --show, reco log
 ingest URL|FILE|FOLDER [--drums]   add a source and mine it
 export --favorites|--kit K|--ids … [--rack] [--key Fm --bpm 124]
@@ -627,7 +638,9 @@ in Live under *Places → Add Folder…*.
 
 Setup saves folders to `~/.config/digitalcrate/digitalcrate.toml`; a `digitalcrate.toml` in the repo (see
 `digitalcrate.example.toml`) or `DIGITALCRATE_MUSIC` / `DIGITALCRATE_LIBRARY` / `DIGITALCRATE_ABLETON_SAMPLES` override
-it. A `[genres]` table fixes wrong genre tags. Thresholds: `digitalcrate/config.py`. Models:
+it. A `[genres]` table fixes wrong genre tags. Mashup's render cache (`_data/stems/cache`) is kept under 6 GB, least
+recently used files deleted first and made again when needed: `render_cache_gb` in the config file or
+`DIGITALCRATE_RENDER_CACHE_GB` changes it (0: no cap). Thresholds: `digitalcrate/config.py`. Models:
 [`models/README.md`](../models/README.md). `tools/gifs.py` regenerates the GIFs (`DIGITALCRATE_HIDE="Artist"` leaves an
 artist out). `tools/perf.py` times page load, every tab and opening a saved mashup; run it against a mirror of your
 library (`perf.py mirror`, then `perf.py serve`), which reads your audio but can't write to the library.

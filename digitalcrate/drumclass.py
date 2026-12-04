@@ -9,27 +9,6 @@ import numpy as np
 
 PIECES = ["kick", "snare", "rim_clap", "hat_closed", "hat_open", "tom", "wood_metal", "shaker", "ride", "crash",
           "hand_drum", "orchestral"]
-SINGLE = dict(kick="Kick", snare="Snare", rim_clap="Rim & Clap", hat_closed="Hat Closed", hat_open="Hat Open",
-              shaker="Shaker & Tamb", ride="Ride", crash="Crash", tom="Tom", hand_drum="Hand Drum",
-              wood_metal="Wood & Metal", orchestral="Orchestral")
-HAT, CYM, PERC = {"hat_closed", "hat_open"}, {"ride", "crash"}, {"tom", "hand_drum", "wood_metal", "shaker"}
-
-
-def subtype(pieces):
-    """A set of pieces -> the app's subtype name."""
-    p = set(pieces) - {"unsure"}
-    if "not_drum" in p:
-        return "Not a drum"
-    if len(p) == 1:
-        return SINGLE[next(iter(p))]
-    sn = p & {"snare", "rim_clap"}
-    if "kick" in p and sn: return "Kick + Snare"
-    if "kick" in p and p & CYM: return "Kick + Cymbal"
-    if sn and p & CYM: return "Snare + Cymbal"
-    if "kick" in p and p - {"kick"} <= HAT: return "Kick + Hat"
-    if sn and p - sn <= HAT and p & HAT: return "Snare + Hat"
-    if p & PERC and p - PERC <= HAT and p & HAT: return "Perc + Hat"
-    return "Other Combos"
 
 
 def training_set(con):

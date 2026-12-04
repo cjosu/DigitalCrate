@@ -47,7 +47,9 @@ def _get(url, pace=1.05):
             raise
         except (urllib.error.URLError, TimeoutError):
             time.sleep(3 * (k + 1))
-    return None
+    # not "nothing there" (that's the 404 above): the network or MusicBrainz is down. Raised, so the song isn't recorded
+    # as checked with no samples, and is tried again next run.
+    raise RuntimeError("MusicBrainz didn't answer")
 
 
 def _db(con):

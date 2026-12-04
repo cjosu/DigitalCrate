@@ -115,7 +115,7 @@ function jobHTML(j){
     ${j.running?`<div class="row" style="margin:8px 0 0"><button class="warn" data-stop="${j.id}">${armed===j.id?'Click again to stop':'Stop'}</button><span class="sub">${armed===j.id?'The song in progress is dropped and stays unmined.':''}</span></div>`:''}
     <details${j.running?' open':''}><summary class="sub" style="cursor:pointer;margin-top:6px">log</summary><pre>${esc((j.tail||[]).join('\n'))}</pre></details></div>`}
 
-function render(){
+function render(){if(!A)return;  // (the server wasn't reachable yet)
   const jobs=A.jobs||[],live=jobs.filter(j=>j.running),past=jobs.filter(j=>!j.running);
   $('jobs').innerHTML=live.length?live.map(jobHTML).join(''):'<div class="sub">Nothing is processing right now.</div>';
   $('past').innerHTML=past.length?past.slice(0,12).map(jobHTML).join(''):'none yet';drawTasks();
@@ -148,9 +148,11 @@ function planHTML(p){
 function mashNote(n){if(!$('mashup').checked||!n)return '';const lo=n/60,hi=2*n/60,h=x=>x<1?`${Math.max(1,Math.round(x*60))} min`:`${x<10?x.toFixed(1):Math.round(x)} h`,gb=n*0.08;
   return `<div class="warnline" id="mashnote">Preparing them for Mashup adds about ${h(lo)} to ${h(hi)} and about ${gb<1?Math.round(gb*1000)+' MB':gb.toFixed(1)+' GB'} of disk.</div>`}
 
-async function preview(){
+let PLANTOK=0;  // only the newest preview is shown (quick chip toggling)
+async function preview(){const tok=++PLANTOK;
   $('plan').hidden=false;$('plan').innerHTML='<span class="sub">picking…</span>';PLAN=null;render();
-  const r=await (await fetch('api/activity/plan',{method:'POST',body:JSON.stringify({mode,n:+$('n').value,skip:[...skip]})})).json();
+  let r;try{r=await (await fetch('api/activity/plan',{method:'POST',body:JSON.stringify({mode,n:+$('n').value,skip:[...skip]})})).json()}catch(e){r={error:'server not reachable'}}
+  if(tok!==PLANTOK)return;
   if(r.error){$('plan').innerHTML=`<span class="err">${esc(r.error)}</span>`;return}
   PLAN=r;$('plan').innerHTML=planHTML(r);render()}
 

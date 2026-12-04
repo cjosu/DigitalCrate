@@ -8,6 +8,7 @@ point into it, warped at the set's tempo so changing the tempo in Live still kee
 """
 import copy
 import gzip
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -56,11 +57,19 @@ def spans(y, sr, bpm, total_beats, floor_db=-60.0):
     return [[max(0.0, np.floor(a / q) * q), min(total_beats, np.ceil(b / q) * q)] for a, b in out]
 
 
+def _text(v):
+    """A value as text for the XML: control characters (track names from tags can hold them) are not well-formed."""
+    return _CTRL.sub("", str(v))
+
+
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def _set(el, path, value):
     node = el.find(path)
     if node is None:
         raise KeyError(path)
-    node.set("Value", str(value))
+    node.set("Value", _text(value))
 
 
 CLIP = """<AudioClip Id="{id}" Time="{a}"><LomId Value="0" /><LomIdView Value="0" /><CurrentStart Value="{a}" /><CurrentEnd Value="{b}" />
@@ -114,7 +123,7 @@ def write_set(dest, name, lanes, bpm, bars):
         for j, (a, b) in enumerate(spans(y, sr, bpm, total)):
             if b - a < 0.25:
                 continue
-            clip = ET.fromstring(CLIP.format(id=j, a=f"{a:g}", b=f"{b:g}", ls=f"{a:g}", le=f"{b:g}", loop="false", gain="1",
+            clip = ET.fromstring(CLIP.format(id=j, a=_num(a), b=_num(b), ls=_num(a), le=_num(b), loop="false", gain="1",
                                              color=color, frames=len(y), sr=sr,
                                              warp=WARP["beats" if lane.get("drums") else "complex"],
                                              sec1=f"{secs:.6f}", beat1=f"{secs * bpm / 60:.6f}"))
@@ -129,30 +138,19 @@ def write_set(dest, name, lanes, bpm, bars):
     # tempo: the dial and the tempo envelope's starting value
     main = ls.find("MainTrack") if ls.find("MainTrack") is not None else ls.find("MasterTrack")
     tempo = main.find("DeviceChain/Mixer/Tempo")
-    _set(tempo, "Manual", f"{bpm:g}")
+    _set(tempo, "Manual", _num(bpm))
     tid = tempo.find("AutomationTarget").get("Id")
     for env in main.iter("AutomationEnvelope"):
         if env.find("EnvelopeTarget/PointeeId").get("Value") == tid:
             for ev in env.iter("FloatEvent"):
-                ev.set("Value", f"{bpm:g}")
+                ev.set("Value", _num(bpm))
     tr = ls.find("Transport")
-    _set(tr, "LoopStart", 0); _set(tr, "LoopLength", f"{total:g}"); _set(tr, "LoopOn", "true")
+    _set(tr, "LoopStart", 0); _set(tr, "LoopLength", _num(total)); _set(tr, "LoopOn", "true")
     out = Path(dest) / f"{name}.als"
     xml = ET.tostring(root, encoding="unicode")
     with gzip.open(out, "wb") as f:
         f.write(('<?xml version="1.0" encoding="UTF-8"?>\n' + xml).encode("utf-8"))
     return out
-
-
-def write_arrangement(dest, name, tracks, bpm, total_beats, locators=()):
-    """An arrangement of looping clips (write_mashup without Session clips).
-
-    tracks: [{label, category, volume (linear, 1 = 0 dB), mute, drums,
-              clips: [{file (a WAV exactly `beats` long at bpm), start, end (beats in the arrangement), beats, gain,
-                       label}]}]
-    locators: [(beat, name)]. Each clip loops its file from its start to its end, warped 1:1 at the set's tempo.
-    -> dest/<name>.als"""
-    return write_mashup(dest, name, tracks, bpm, total_beats, locators)
 
 
 def _clip(cid, c, color, drums, a, b):
@@ -161,10 +159,10 @@ def _clip(cid, c, color, drums, a, b):
     Complex Pro only for a clip with a Transposition envelope, where Live has to shift the pitch."""
     info = sf.info(str(c["file"]))
     secs = info.frames / info.samplerate
-    return ET.fromstring(CLIP.format(id=cid, a=f"{a:g}", b=f"{b:g}", ls="0", le=f"{c['beats']:g}",
+    return ET.fromstring(CLIP.format(id=cid, a=_num(a), b=_num(b), ls="0", le=_num(c['beats']),
                                      loop="true", gain=f"{float(c.get('gain', 1)):.6f}", color=color,
                                      frames=info.frames, sr=info.samplerate, warp=WARP["pro" if c.get("pitch") else "beats"],
-                                     sec1=f"{secs:.6f}", beat1=f"{c['beats']:g}"))
+                                     sec1=f"{secs:.6f}", beat1=_num(c['beats'])))
 
 
 def _transpose(clip, target, areas):
@@ -178,25 +176,11 @@ def _transpose(clip, target, areas):
     for t in sorted({x for a, b, _ in areas for x in (a, b) if x > 0}):
         merged.append((t, cur, at(t)))
         cur = at(t)
-    env = ET.SubElement(clip.find("Envelopes/Envelopes"), "ClipEnvelope", Id=str(len(clip.find("Envelopes/Envelopes"))))
-    ET.SubElement(ET.SubElement(env, "EnvelopeTarget"), "PointeeId", Value=str(target))
-    auto = ET.SubElement(env, "Automation")
-    ev = ET.SubElement(auto, "Events")
-    k = 0
-    ET.SubElement(ev, "FloatEvent", Id=str(k), Time="-63072000", Value=f"{first:g}")
+    events = [(-63072000, first)]
     for t, old, new_ in merged:
-        if old == new_:
-            continue
-        for val in (old, new_):
-            k += 1
-            ET.SubElement(ev, "FloatEvent", Id=str(k), Time=f"{t:g}", Value=f"{val:g}")
-    tv = ET.SubElement(auto, "AutomationTransformViewState")
-    ET.SubElement(tv, "IsTransformPending", Value="false")
-    ET.SubElement(tv, "TimeAndValueTransforms")
-    ET.SubElement(ET.SubElement(env, "LoopSlot"), "Value")
-    sp = ET.SubElement(env, "ScrollerTimePreserver")
-    ET.SubElement(sp, "LeftTime", Value="0")
-    ET.SubElement(sp, "RightTime", Value="0")
+        if old != new_:
+            events += [(t, old), (t, new_)]
+    _envelope(clip, target, events)
 
 
 # ---------------------------------------------------------------- the mixer's effects as Live's devices
@@ -250,7 +234,7 @@ def _par(dev, name, value):
         el = dev.find(name)  # (a plain setting, not a control that can be automated)
     if el is None or el.get("Value") is None:
         raise KeyError(f"{dev.tag} has no parameter {name}")
-    el.set("Value", ("true" if value else "false") if isinstance(value, bool) else f"{value:g}" if isinstance(value, int) else f"{float(value):.6f}")
+    el.set("Value", ("true" if value else "false") if isinstance(value, bool) else str(value) if isinstance(value, int) else f"{float(value):.6f}")
 
 
 def eq8(bands, on=True):
@@ -338,20 +322,12 @@ def convolver(ir, dest, wet=1.0):
     wet: how loud the reverb is to be beside the dry sound (the mixer's 0.9 x amount); the Dry/Wet knob is set for
     it from the curve measured in Live (reverb_wet), and the exporter makes up the dry after it."""
     ir = Path(ir)
-    info = sf.info(str(ir))
     d = device("Hybrid Reverb")
     h = d.find("ImpulseResponseHandler")
     ref = h.find("SampleSlot/Value/SampleRef")
     if ref is None:
         raise FileNotFoundError("Live's default Hybrid Reverb preset holds no impulse response to replace")
-    _set(ref, "FileRef/RelativePathType", 1)
-    _set(ref, "FileRef/RelativePath", str(ir.relative_to(dest)))
-    _set(ref, "FileRef/Path", str(ir))
-    _set(ref, "FileRef/OriginalFileSize", ir.stat().st_size)
-    _set(ref, "FileRef/OriginalCrc", 0)
-    _set(ref, "LastModDate", int(ir.stat().st_mtime))
-    _set(ref, "DefaultDuration", info.frames)
-    _set(ref, "DefaultSampleRate", info.samplerate)
+    _sample_ref(ref, ir, dest)
     two = h.find("SampleSlotTrueStereo/Value")  # (a second file for the right input: ours is one stereo file)
     for c in list(two):
         two.remove(c)
@@ -366,6 +342,30 @@ def convolver(ir, dest, wet=1.0):
     _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
     _par(d, "Send", 1.0); _par(d, "DryWet", reverb_wet(wet)[0])
     return d
+
+
+def series_makeup(delay=None, reverb=None):
+    """What a Delay then a Hybrid Reverb on a track leave of the dry sound, turned back up: each Dry/Wet turns it down
+    (delay_wet: to 1 / (1 + amount); reverb_wet), and the exporter puts this in the clips' gain, or for a track with
+    harmonics on the harmonics rack's chains (stems.export). delay: {amount}, reverb: {wet} (either may be None)."""
+    return (1 + float(delay["amount"]) if delay else 1.0) * (1 / reverb_wet(reverb["wet"])[1] if reverb else 1.0)
+
+
+def delay_reverb_rack(delay, reverb, dest, gain=1.0):
+    """The mixer's delay and reverb side by side, as it plays them: each fed the part after its fader, the echoes and
+    the reverb added to it (so the echoes are not reverberated). An Audio Effect Rack of three chains: "Dry" (empty),
+    "Delay" (mixer_delay all wet) and "Reverb" (convolver all wet), at the levels the mixer gives them beside the dry
+    sound: the echoes at amount (the Delay all wet plays them at 1: delay_wet's sin^2), the reverb at wet / HR_WET
+    (all wet it plays the response HR_WET down). Both all-wet levels are the measured ones (livecal); the rack's
+    chains are plain gains. gain: on every chain (write_mashup takes the clips' series make-up back out with it).
+    delay: {note, feedback, amount}; reverb: {ir, wet}."""
+    d = mixer_delay(delay.get("note"), delay.get("feedback", 0.35), delay["amount"])
+    _par(d, "DryWet", 1.0)
+    r = convolver(reverb["ir"], dest, reverb["wet"])
+    _par(r, "DryWet", 1.0)
+    g = float(gain)
+    return rack([("Dry", [], g), ("Delay", [d], float(delay["amount"]) * g), ("Reverb", [r], float(reverb["wet"]) / HR_WET * g)],
+                name="Delay & Reverb")
 
 
 # ---------------------------------------------------------------- the rest of the mixer: harmonics, duck, glue, master
@@ -567,7 +567,7 @@ EXTRAS = dict(drive=dict(type=1, drive=23.0, level=1.0), oct=dict(type=6, amount
               glue=dict(threshold=-12.0, knee=12.0, model=0, attack=10.0, release=60.0),
               limiter=dict(threshold=-3.0, ratio=20.0, attack=1.0, release=100.0, knee=0.0),
               duck=dict(threshold=-24.0, ratio=4.0, attack=10.0, release=100.0, knee=6.0, lowpass=100.0,
-                        deep=dict(threshold=-30.0, ratio=2.0)), measured=True)
+                        deep=dict(threshold=-30.0, ratio=2.0)))
 DEFAULT_EXTRAS = ("harmonics", "glue", "master")   # what the export writes unless told otherwise: the duck is left out
 MASTER_LEVEL = 0.9          # the mixer's own level before its master chain (mixfx.MASTER_LEVEL)
 
@@ -665,7 +665,6 @@ def _group(gid, name, proto, n_scenes, color=0):
 # sample reference as a factory Drum Rack's Drum Sampler holds one, Utility from its factory presets, the MIDI clip
 # from a set in the lessons. A pad's note: Live writes ReceivingNote as 128 minus the note (a set's Drum Rack: the pad
 # named Kick on 92 plays note 36, the first its clips use).
-BASE_NOTE = 36          # C1: the first pad
 
 
 def _lesson_sets():
@@ -932,16 +931,16 @@ def midi_clip(cid, c, color, a, b):
     velocity)], beats, label, groove_id (the Id of its groove in the set's pool; -1 or none: no groove)}. Notes go in one key track per pitch (lowest first), each in time order, numbered from 1
     with the clip's next note id after them, as Live writes them."""
     clip = _midi_clip_template()
-    clip.set("Id", str(cid)); clip.set("Time", f"{a:g}")
+    clip.set("Id", str(cid)); clip.set("Time", _num(a))
     L = float(c["beats"])
     for tag, v in (("CurrentStart", a), ("CurrentEnd", b), ("Loop/LoopStart", 0), ("Loop/LoopEnd", L), ("Loop/StartRelative", 0),
                    ("Loop/OutMarker", L), ("Loop/HiddenLoopStart", 0), ("Loop/HiddenLoopEnd", L)):
-        _set(clip, tag, f"{v:g}")
+        _set(clip, tag, _num(v))
     _set(clip, "Loop/LoopOn", "true")
     _set(clip, "Name", c.get("label") or "")
     _set(clip, "Color", color)
     _set(clip, "LaunchMode", 0); _set(clip, "LaunchQuantisation", 0)
-    _set(clip, "ScrollerTimePreserver/LeftTime", 0); _set(clip, "ScrollerTimePreserver/RightTime", f"{L:g}")
+    _set(clip, "ScrollerTimePreserver/LeftTime", 0); _set(clip, "ScrollerTimePreserver/RightTime", _num(L))
     _set(clip, "TimeSelection/AnchorTime", 0); _set(clip, "TimeSelection/OtherTime", 0)
     _set(clip, "Legato", "false"); _set(clip, "Ram", "false"); _set(clip, "Disabled", "false")
     _set(clip, "GrooveSettings/GrooveId", int(c.get("groove_id", -1))); _set(clip, "VelocityAmount", 0)
@@ -1048,7 +1047,7 @@ def groove(gid, g):
                    ("Loop/HiddenLoopEnd", GROOVE_BAR), ("ScrollerTimePreserver/LeftTime", 0),
                    ("ScrollerTimePreserver/RightTime", GROOVE_BAR), ("TimeSelection/AnchorTime", 0), ("TimeSelection/OtherTime", 0)):
         if clip.find(tag) is not None:
-            _set(clip, tag, f"{v:g}")
+            _set(clip, tag, _num(v))
     _set(clip, "Loop/LoopOn", "true")
     _set(clip, "Name", name)
     kts = clip.find("Notes/KeyTracks")
@@ -1126,13 +1125,19 @@ def _slots(csl, n):
 
 
 def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True, groups=(), main=None):
-    """The Mashup export as a Live set: clips in the Arrangement (as write_arrangement), in Session View, or both.
-    tracks as for write_arrangement, plus solo (the track's solo button) and each clip's scene (its section's index).
+    """The Mashup export as a Live set: clips in the Arrangement, in Session View, or both.
+    tracks: [{label, category, volume (linear, 1 = 0 dB), mute, solo (the track's solo button), drums,
+              clips: [{file (a WAV exactly `beats` long at bpm), start, end (beats in the arrangement), beats, gain,
+                       label, scene (its section's index)}]}]
+    locators: [(beat, name)]. Each clip loops its file from its start to its end, warped 1:1 at the set's tempo.
     A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
     The effects (all optional): a track's eq: [low, mid, high] dB with eq_on (an EQ Eight, switched off when eq_on is
     false), delay: {note, feedback, amount} (a Delay), reverb: {ir: a WAV under dest, wet: its level beside the dry
-    sound} (a Hybrid Reverb playing that impulse response: convolver). In that order on the track. The returns and
-    every send stay as Live's template has them.
+    sound} (a Hybrid Reverb playing that impulse response: convolver). In that order on the track; a track with both a
+    delay and a reverb gets them side by side in one rack instead (delay_reverb_rack), as the mixer plays them. The
+    caller makes up what the devices in series would leave of the dry (series_makeup) in the clips' gain, or with harm
+    in its gain; for such a rack that make-up is taken back out (on the rack's chains, or on harm's gain, which keeps
+    the harmonics rack's Dry chain under its +6 dB top). The returns and every send stay as Live's template has them.
     Beyond those (the calibration set, and the export's extras): a track's harm: {kind, amount, gain} (the harmonics
     rack, with the EQ inside it); a track's devices: device elements put after them,
     or functions of `ids` (a {track index: its Id in the set} dict) returning one, for a device that listens to
@@ -1219,15 +1224,20 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             if rk.get("gain") is not None:
                 util = utility(rk["gain"])
                 devs.append(util)
+        dl, rv = tr.get("delay"), tr.get("reverb")
+        both = series_makeup(dl, rv) if dl and rv else None   # (both: side by side in a rack, the caller's make-up taken back out)
         if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
             h = tr["harm"]
-            devs.append(harmonics_rack(h["kind"], h["amount"], eq=tr.get("eq") if tr.get("eq_on", True) else None, gain=h.get("gain", 1.0)))
+            devs.append(harmonics_rack(h["kind"], h["amount"], eq=tr.get("eq") if tr.get("eq_on", True) else None,
+                                       gain=h.get("gain", 1.0) / (both or 1)))
         elif tr.get("eq") is not None:
             devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
-        if tr.get("delay"):
-            devs.append(mixer_delay(tr["delay"].get("note"), tr["delay"].get("feedback", 0.35), tr["delay"]["amount"]))
-        if tr.get("reverb"):
-            devs.append(convolver(tr["reverb"]["ir"], dest, tr["reverb"]["wet"]))
+        if both:
+            devs.append(delay_reverb_rack(dl, rv, dest, 1.0 if tr.get("harm") else 1 / both))
+        elif dl:
+            devs.append(mixer_delay(dl.get("note"), dl.get("feedback", 0.35), dl["amount"]))
+        elif rv:
+            devs.append(convolver(rv["ir"], dest, rv["wet"]))
         devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
@@ -1282,7 +1292,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             s = copy.deepcopy(sproto)
             s.set("Id", str(k))
             _set(s, "Name", nm)
-            _set(s, "Tempo", f"{bpm:g}")  # the scene's own tempo stays off; this is only what it shows if turned on
+            _set(s, "Tempo", _num(bpm))  # the scene's own tempo stays off; this is only what it shows if turned on
             sc.append(s)
     if not arrangement:
         locators = ()
@@ -1290,7 +1300,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     if lo is not None:
         for k, (beat, nm) in enumerate(locators):
             e = ET.SubElement(lo, "Locator", Id=str(k))
-            for tag, v in (("LomId", "0"), ("Time", f"{beat:g}"), ("Name", nm), ("Annotation", ""), ("IsSongStart", "false")):
+            for tag, v in (("LomId", "0"), ("Time", _num(beat)), ("Name", _text(nm)), ("Annotation", ""), ("IsSongStart", "false")):
                 ET.SubElement(e, tag, Value=v)
     mt = ls.find("MainTrack") if ls.find("MainTrack") is not None else ls.find("MasterTrack")
     if main:
@@ -1300,15 +1310,15 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     ls.find("NextPointeeId").set("Value", str(nxt))
     main = mt
     tempo = main.find("DeviceChain/Mixer/Tempo")
-    _set(tempo, "Manual", f"{bpm:g}")
+    _set(tempo, "Manual", _num(bpm))
     tid = tempo.find("AutomationTarget").get("Id")
     for env in main.iter("AutomationEnvelope"):
         if env.find("EnvelopeTarget/PointeeId").get("Value") == tid:
             for ev in env.iter("FloatEvent"):
-                ev.set("Value", f"{bpm:g}")
+                ev.set("Value", _num(bpm))
     if arrangement:
         tp = ls.find("Transport")
-        _set(tp, "LoopStart", 0); _set(tp, "LoopLength", f"{total_beats:g}"); _set(tp, "LoopOn", "true")
+        _set(tp, "LoopStart", 0); _set(tp, "LoopLength", _num(total_beats)); _set(tp, "LoopOn", "true")
     out = Path(dest) / f"{name}.als"
     with gzip.open(out, "wb") as fh:
         fh.write(('<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")).encode("utf-8"))

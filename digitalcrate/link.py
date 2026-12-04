@@ -41,9 +41,3 @@ def status():
     return dict(ok=True, peers=link.num_peers, tempo=round(link.tempo, 3), beat=link.beat, phase=link.phase,
                 quantum=link.quantum, playing=getattr(link, "playing", None))
 
-
-def set_tempo(bpm):
-    start()
-    link = _state["link"]
-    if link is not None:
-        _state["loop"].call_soon_threadsafe(lambda: setattr(link, "tempo", float(bpm)))

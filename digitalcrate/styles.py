@@ -176,12 +176,32 @@ def families(con=None):
     return {t: (by_artist[art[t]].most_common(1)[0][0] if art[t] in by_artist else f) for t, f in own.items()}
 
 
-def embeddings(con=None):
-    """(track_ids, (n, 1280) unit-normalised float32 embeddings, top styles)"""
+_EMB = {}  # the last embeddings read, by database file and table state (an in-memory database is never cached)
+
+
+def embeddings(con=None, with_top=False):
+    """(track_ids, (n, 1280) unit-normalised float32 embeddings (read-only, shared), top styles or None unless
+    with_top)"""
     con = con or connect()
-    rows = con.execute("SELECT track_id, emb, top FROM styles WHERE emb IS NOT NULL").fetchall()
+    key = None
+    if not with_top:
+        try:
+            f = next((r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main"), "")
+            if f:
+                key = (f,) + tuple(con.execute("SELECT (SELECT COUNT(*) FROM styles WHERE emb IS NOT NULL), "
+                                               "MAX(rowid) FROM styles").fetchone())
+        except Exception:
+            key = None
+        got = _EMB.get("last")
+        if key is not None and got and got[0] == key:
+            return got[1]
+    rows = con.execute(f"SELECT track_id, emb{', top' if with_top else ''} FROM styles WHERE emb IS NOT NULL").fetchall()
     if not rows:
-        return [], np.zeros((0, 1280), np.float32), []
+        return [], np.zeros((0, 1280), np.float32), ([] if with_top else None)
     E = np.stack([np.frombuffer(r["emb"], np.float16).astype(np.float32) for r in rows])
     E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
-    return [r["track_id"] for r in rows], E, [json.loads(r["top"]) for r in rows]
+    E.setflags(write=False)
+    out = [r["track_id"] for r in rows], E, ([json.loads(r["top"]) for r in rows] if with_top else None)
+    if key is not None:
+        _EMB["last"] = (key, out)
+    return out

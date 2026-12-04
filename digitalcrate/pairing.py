@@ -11,10 +11,9 @@ against 0.70 for the plain CLAP similarity used before.
 import numpy as np
 
 from . import config as C
+from .taste import CATS
 
 WEIGHTS = C.DATA_DIR / "pairing.pt"
-CATS = ["Vocals", "Vocal Atmospheres", "Pads & Atmospheres", "Chords & Keys", "Melodies & Leads",
-        "Textures & Field", "Bass & Sub", "Percussion", "Strings & Orchestral"]
 
 
 def _inputs(emb, cat_idx, mu=None):

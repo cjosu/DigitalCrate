@@ -13,7 +13,8 @@ Pieces
   Model      fit(train) -> scorer(items, contexts) -> scores (NaN where it can't score). train.con is the masked
              database, train.examples the training examples. That is all a model ever sees, so it cannot read a
              held-out label: every label of a held-out item is gone from its database (for the sample task: stars,
-             ✕, listens and collections, as taste_report.accuracy hides them), and in a forward split everything
+             ✕, listens and collections, as taste_report.accuracy hides them; by song, also everything about the
+             held-out songs: their Mashup parts and collected samples), and in a forward split everything
              from after the cut is too. Contexts carry only label-free facts (Mashup's frozen features, an edit's
              family and its sound difference).
   Metrics    AUC and average precision; within-query AUC, NDCG@k and recall@k where examples have a query (a Mashup
@@ -76,6 +77,7 @@ class Source:
         self._feat = None
         self._rows = {}
         self._its = {}
+        self._song = None
 
     def features(self):
         """The in-memory snapshot of every non-label table (made once; held open while this Source lives)."""
@@ -98,8 +100,25 @@ class Source:
                 cols = [r[1] for r in self.con.execute(f"PRAGMA table_info([{table}])")]
                 rows = self.con.execute(f"SELECT rowid, {', '.join(f'[{c}]' for c in cols)} FROM [{table}]").fetchall()
                 self._rows[table] = (sql, cols, [tuple(r) for r in rows])
-                self._its[table] = [(it.context["_src"][1], L.about(it.item), it.ts) for it in L.ADAPTERS[table](self.con)]
+                self._its[table] = [(it.context["_src"][1], self._about(it.item), it.ts)
+                                    for it in L.ADAPTERS[table](self.con)]
         return self._rows[table]
+
+    def _about(self, item):
+        """log.about(item) plus the songs it is about, ("song", track id): a song-grouped fold hides those too."""
+        out = L.about(item)
+        if self._song is None:
+            try:
+                self._song = dict(self.con.execute("SELECT path, track_id FROM samples").fetchall())
+            except Exception:
+                self._song = {}
+        songs = set()
+        for it in out:
+            if it[0] == "part":
+                songs.add(("song", it[1]))
+            elif it[0] in ("sample", "move") and self._song.get(it[1]) is not None:
+                songs.add(("song", self._song[it[1]]))
+        return out | songs
 
     def masked(self, hide=(), until=None):
         """A connection on which the label tables hold only what a model may learn from."""
@@ -163,8 +182,13 @@ class Fold:
     until: float = None        # forward split: only what was known before this time
     seed: int = None
 
-    def hide(self, examples):
-        return {examples[i].item for i in self.test}
+    def hide(self, examples, songs=False):
+        """The items held out; songs: also everything about the held-out groups' songs, ("song", group) (a by-song
+        split of samples: what you did with the song in Mashup, its collected samples you never played)."""
+        out = {examples[i].item for i in self.test}
+        if songs:
+            out |= {("song", examples[i].group) for i in self.test if examples[i].group is not None}
+        return out
 
 
 def kfold(examples, k=5, seeds=(0, 1), key=lambda e: e.group, split="song"):
@@ -391,7 +415,7 @@ def score_folds(task, examples, folds, models, src, verbose=True):
     out = {m.name: [] for m in models}
     for fd in folds:
         t0 = time.time()
-        con = src.masked(fd.hide(examples), fd.until)
+        con = src.masked(fd.hide(examples, songs=fd.split == "song" and getattr(task, "hide_songs", False)), fd.until)
         train = Train(con, [examples[i] for i in fd.train], fd, task.name)
         test = [i for i in fd.test if task.keep(train, examples[i])]
         items = [examples[i].item for i in test]

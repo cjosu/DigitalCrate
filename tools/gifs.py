@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -37,6 +38,8 @@ PRIVATE = [n for n in [*C._cfg.get("reference_artists", []), *C._cfg.get("refere
 
 INIT = """
 (()=>{const names=__NAMES__;
+ // a beacon as a fetch, so the read-only route below sees it too
+ navigator.sendBeacon=(u,d)=>{fetch(u,{method:'POST',body:d,keepalive:true}).catch(()=>{});return true};
  // live scrubbing: private names never reach a frame
  if(names.length){const re=new RegExp('\\\\b('+names.map(n=>n.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&')).join('|')+')\\\\b','gi');
   // only what's on screen: never the page's data or code (scripts), which the page itself reads
@@ -55,7 +58,31 @@ INIT = """
 """.replace("__NAMES__", json.dumps(PRIVATE))
 
 
-WRITES = re.compile(r"/api/(event|fav|trash/|sketch/(save|delete)|edit/save|pair/save|recat|bounce|quit|setup/)")
+# recording must not change your library or its logs (listens, stars, impressions, ratings, saves, deletes): of the
+# requests that can write, only these reach the server; every other POST, and the GETs that save, get an empty "ok"
+READ_POSTS = re.compile(r"/api/(edit/preview|refsearch|drumkit)$")  # POSTs that only read (or fill a cache)
+WRITE_GETS = re.compile(r"/api/(quit|setup/(save|start|choose))\b")
+
+
+def readonly(route):
+    r = route.request
+    path = urlparse(r.url).path
+    write = WRITE_GETS.search(path) if r.method in ("GET", "HEAD") else not READ_POSTS.search(path)
+    if write:
+        route.fulfill(status=200, content_type="application/json", body="{}")
+    else:
+        route.continue_()
+
+
+# the walkthrough's samples, picked from your library when it loads: the best-liked of a category (not hidden), its
+# key matched where it can be; {cat, min, max} each
+PICK = """specs=>{const sc=i=>TASTE.score[S[i][F.path]]||0,ids=[],arts=[];let cam=null;
+  for(const p of specs){const ok=(i,k)=>{const s=S[i];return s[F.cat]===p.cat&&s[F.dur]>=p.min&&s[F.dur]<=p.max&&!GONE.has(i)
+      &&!arts.includes(s[F.artist])&&(!k||s[F.cam]===k)};
+    const all=S.map((s,i)=>i).sort((a,b)=>sc(b)-sc(a)),i=all.find(i=>ok(i,cam))??all.find(i=>ok(i,null));
+    if(i==null)throw new Error('no '+p.cat+' sample to show');
+    ids.push(S[i][F.id]);arts.push(S[i][F.artist]);cam=cam||S[i][F.cam]}
+  return ids}"""
 
 
 class Clip:
@@ -64,9 +91,7 @@ class Clip:
         self.ctx = b.new_context(viewport={"width": W, "height": H}, record_video_dir=self.dir,
                                  record_video_size={"width": W, "height": H})
         self.ctx.add_init_script(INIT)
-        # recording must not change your library: listens, stars, ✕, deletes, saved sketches and edits are dropped
-        self.ctx.route(WRITES, lambda r: r.fulfill(status=200, content_type="application/json", body="{}")
-                       if r.request.method == "POST" else r.continue_())
+        self.ctx.route(re.compile(r"/api/"), readonly)
         self.t0 = time.time()
         self.page = self.ctx.new_page()
         self.start = None
@@ -84,6 +109,10 @@ class Clip:
         self.page.evaluate("window.__scrubLog=[]")  # count only what can reach the recording from here on
         self.page.mouse.move(W / 2, H / 2)
         self.page.wait_for_timeout(600)
+
+    def pick(self, *specs):
+        self.page.wait_for_function("TASTE.loaded", timeout=60000)
+        return self.page.evaluate(PICK, [dict(cat=c, min=a, max=b) for c, a, b in specs])
 
     def action(self):
         """Mark the moment the GIF starts (everything before is loading)."""
@@ -176,7 +205,8 @@ def sketch(b):
 
 def chords(b):
     c = Clip(b, "chords"); c.go(); pg = c.page
-    pg.evaluate("select(BYID.get('1fe9dc'),'list')"); pg.wait_for_timeout(800)
+    sid, = c.pick(("Chords & Keys", 4, 30))
+    pg.evaluate("id=>select(BYID.get(id),'list')", sid); pg.wait_for_timeout(800)
     pg.click("#chordsopen"); pg.wait_for_selector(".chopt", timeout=60000); pg.wait_for_timeout(600)
     pg.locator("#chordbox").scroll_into_view_if_needed(); pg.wait_for_timeout(500)
     c.action()
@@ -188,7 +218,8 @@ def chords(b):
 
 def pads(b):
     c = Clip(b, "pads"); c.go(); pg = c.page
-    pg.evaluate("select(BYID.get('a59109'),'list')"); pg.wait_for_timeout(800)
+    sid, = c.pick(("Vocals", 2, 12))
+    pg.evaluate("id=>select(BYID.get(id),'list')", sid); pg.wait_for_timeout(800)
     pg.click("#padsopen"); pg.wait_for_selector("#pads .pad", timeout=60000); pg.wait_for_timeout(500)
     pg.locator("#pads").scroll_into_view_if_needed(); pg.wait_for_timeout(400)
     c.action()

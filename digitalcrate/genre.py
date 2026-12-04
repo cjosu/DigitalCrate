@@ -7,6 +7,7 @@ Order of evidence, per track:
   4. the Discogs styles heard in the audio (styles.py), the artist's most common one across their songs;
   5. CLAP on the average embedding of the track's samples (weak: samples are stems and fragments).
 """
+import re
 from collections import Counter
 
 import numpy as np
@@ -34,12 +35,24 @@ ORDER = list(FAMILIES) + ["Other"]
 PRIORITY = ["Ambient", "Electronic"] + [f for f in FAMILIES if f not in ("Ambient", "Electronic")]
 
 
+# Whole tags whose words point the wrong way (garage rock isn't Electronic, lovers rock isn't Rock): checked first.
+EXACT = {"garage rock": "Rock & Indie", "acid rock": "Rock & Indie", "symphonic rock": "Rock & Indie",
+         "blues rock": "Rock & Indie", "country rock": "Rock & Indie", "funk metal": "Rock & Indie",
+         "acid jazz": "Soul & R&B", "future jazz": "Electronic",
+         "dancehall": "World", "lovers rock": "World", "rocksteady": "World", "gamelan": "World",
+         "new jack swing": "Soul & R&B", "swingbeat": "Soul & R&B", "rnb/swing": "Soul & R&B",
+         "rhythm & blues": "Soul & R&B", "minimalism": "Classical", "trap": "Hip-Hop"}
+WORD = {"rap", "mall", "mass", "game"}  # short keywords that count only at the start of a word ("therapy" isn't rap)
+
+
 def from_tag(tag):
     t = (tag or "").lower().strip()
     if not t or t in ("other", "unknown", "general", "misc"):
         return None
+    if t in EXACT:
+        return EXACT[t]
     for fam in PRIORITY:
-        if any(k in t for k in FAMILIES[fam][0]):
+        if any((re.search(r"\b" + re.escape(k), t) if k in WORD else k in t) for k in FAMILIES[fam][0]):
             return fam
     return "Other"
 

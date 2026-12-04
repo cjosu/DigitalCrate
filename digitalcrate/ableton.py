@@ -21,6 +21,7 @@ from . import config as C
 TEMPLATE = Path("/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Core Library/Racks/Drum Racks/"
                 "Sampled/Rattle Kit.adg")
 BASE_NOTE = 36  # C1 = first pad
+MAX_PADS = 128 - BASE_NOTE  # 92: pad k plays note 36 + k, and MIDI notes stop at 127
 
 
 def _template():
@@ -43,18 +44,23 @@ def _set(block, tag, value):
 
 
 def _esc(s):
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(s))  # (control characters: not well-formed XML)
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def _pad(tpl, k, path, label, choke=0, vel_to_vol=None, db=0.0):
     """One pad from the template's first: vel_to_vol (Vel > Vol, 0..1) as given, else the template's own (the factory
-    kits': 35%); the Drum Sampler's Volume so that velocity 127 plays the sample at its own level, db more."""
+    kits': 35%); the Drum Sampler's Volume so that velocity 127 plays the sample at its own level, db more. What
+    falls outside the Drum Sampler's Volume range (-36..36 dB) goes on the pad's chain volume (as als.drum_rack)."""
     from .als import drum_sampler_db
     info = sf.info(str(path))
     if vel_to_vol is None:
         m = re.search(r'<Voice_VelocityToVolume>\s*<LomId Value="0" />\s*<Manual Value="([^"]*)"', tpl)
         vel_to_vol = float(m.group(1)) if m else 1.0
     vel_to_vol = max(0.0, min(1.0, float(vel_to_vol)))
+    want = float(db or 0) - drum_sampler_db(vel_to_vol, 127)
+    cell = max(-36.0, min(36.0, want))
+    chain = max(0.0003162277571, min(1.99526238, 10 ** ((want - cell) / 20)))
     b = re.sub(r'<DrumBranchPreset Id="\d+">', f'<DrumBranchPreset Id="{k}">', tpl, count=1)
     b = re.sub(r'(<DrumBranchPreset Id="\d+">\s*<Name Value=")[^"]*', lambda m: m.group(1) + _esc(label), b, count=1)
     fr = (f'<FileRef>\n<RelativePathType Value="0" />\n<RelativePath Value="" />\n<Path Value="{_esc(str(path))}" />\n'
@@ -69,9 +75,13 @@ def _pad(tpl, k, path, label, choke=0, vel_to_vol=None, db=0.0):
                    ("Voice_Envelope_Hold", round(min(60.0, info.duration + 0.05), 4)), ("Voice_Envelope_Decay", 0.25),
                    ("Voice_PlaybackStart", 0), ("Voice_PlaybackLength", 1), ("Voice_Transpose", 0),
                    ("Voice_Filter_Frequency", 21999.9902), ("Voice_Filter_On", "false"), ("Effect_On", "false"),
-                   ("Voice_VelocityToVolume", round(vel_to_vol, 6)), ("Volume", round(max(-36.0, min(36.0, float(db or 0) - drum_sampler_db(vel_to_vol, 127))), 4)),
-                   ("Pan", 0)]:
+                   ("Voice_VelocityToVolume", round(vel_to_vol, 6)), ("Volume", round(cell, 4)), ("Pan", 0)]:
         b = _set(b, tag, v)
+    if chain != 1.0:  # the chain's own Volume (linear), in the branch's AudioBranchMixerDevice
+        i = b.find("<AudioBranchMixerDevice")
+        if i < 0:
+            raise ValueError("the template's pad has no chain mixer to take its level")
+        b = b[:i] + _set(b[i:], "Volume", f"{chain:.6f}")
     b = re.sub(r'(<BrowserContentPath Value=")[^"]*', r"\1", b)
     b = re.sub(r'(<ReceivingNote Value=")\d+', lambda m: m.group(1) + str(128 - (BASE_NOTE + k)), b)
     b = re.sub(r'(<ChokeGroup Value=")\d+', lambda m: m.group(1) + str(int(choke or 0)), b)  # 0 = none
@@ -117,7 +127,7 @@ def _dry(x):
 
 
 def drum_rack(pads, name, out, vel_to_vol=None):
-    """pads: [(Path to wav, label[, choke group[, level in dB]])] (max 128). vel_to_vol: the Drum Sampler's Vel > Vol
+    """pads: [(Path to wav, label[, choke group[, level in dB]])] (the first MAX_PADS, 92: pad k is note 36 + k). vel_to_vol: the Drum Sampler's Vel > Vol
     on every pad (None: the factory kit's own, 35%). At velocity 127 every pad plays its sample at its own level (its
     level in dB more), and at a strength's velocity as als.drum_velocity(strength, vel_to_vol) gives it. Writes a
     gzipped .adg; returns its path."""
@@ -126,7 +136,7 @@ def drum_rack(pads, name, out, vel_to_vol=None):
     first, last = spans[0][0], spans[-1][1]
     tpl = x[spans[0][0]:spans[0][1]]
     body = "\n".join(_pad(tpl, k, Path(pd[0]), pd[1], pd[2] if len(pd) > 2 else 0, vel_to_vol, pd[3] if len(pd) > 3 else 0.0)
-                     for k, pd in enumerate(pads[:128]))
+                     for k, pd in enumerate(pads[:MAX_PADS]))
     x = _dry(x[:first] + "\0PADS\0" + x[last:]).replace("\0PADS\0", body)
     # rack names: every UserName that carried the factory kit's name
     kit = re.search(r'<UserName Value="([^"]+)"', x)
