@@ -453,7 +453,8 @@ def test_api_answers(site):
 
 
 def test_new_samples_appear_without_a_rebuild(site, page):
-    """A sample mined after the page was built shows up in the open page (live.py), with its goes-with picks."""
+    """A sample mined after the page was built shows up in the open page (live.py), with its goes-with picks. A look
+    asked for while the page's own one is out (its timer: 8 s in, then every minute) still answers what came in."""
     import shutil
     import sqlite3
     db = sqlite3.connect(site["lib"] / "_data" / "samples.sqlite")
@@ -466,10 +467,30 @@ def test_new_samples_appear_without_a_rebuild(site, page):
     cols = ",".join(r)
     db.execute(f"INSERT INTO samples ({cols}) VALUES ({','.join('?' * len(r))})", list(r.values()))
     db.commit()
-    n0 = page.evaluate("S.length")
-    added = page.evaluate("window.liveCheck(true)")
-    assert added == 1 and page.evaluate("S.length") == n0 + 1
-    assert page.evaluate("BYID.has('live01')")
+    try:
+        n0 = page.evaluate("S.length")
+        added = page.evaluate("(async()=>{const timer=liveCheck(),asked=await liveCheck(true);await timer;return asked})()")
+        assert added == 1 and page.evaluate("S.length") == n0 + 1
+        assert page.evaluate("BYID.has('live01')")
+    finally:  # (left in, every later page gets it 8 s in, its notice over the message that test looks for)
+        db.execute("DELETE FROM samples WHERE id='live01'")
+        db.commit()
+        db.close()
+        (site["lib"] / new).unlink(missing_ok=True)
+
+
+def test_the_new_samples_notice_waits_for_the_message_up(page):
+    """The notice of new samples comes in the background: it waits while another message is up (what you just did),
+    rather than replacing it."""
+    row, fid, fpath, born = page.evaluate("[S[0],F.id,F.path,Math.floor(Date.now()/60000)+1]")
+    row[fid], row[fpath] = "uiwait1", "Vocals/ui wait 1.wav"
+    page.route("**/api/live/new*", lambda route: route.fulfill(content_type="application/json", body=json.dumps(
+        dict(samples=[row], partners=[[]], tracks={}, born=[born]))))
+    page.evaluate("toast('kept in snapshot B')")
+    assert page.evaluate("liveCheck(true)") == 1 and page.evaluate("BYID.has('uiwait1')")
+    page.wait_for_timeout(1000)
+    assert page.inner_text("#toast") == "kept in snapshot B"
+    page.wait_for_function("document.getElementById('toast').textContent.includes('1 new sample')", timeout=10000)
 
 
 def test_rows_drag_out_as_files(page):

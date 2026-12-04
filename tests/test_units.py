@@ -3592,7 +3592,7 @@ def test_jobs_run_below_the_app(monkeypatch, tmp_path):
                                       cwd=str(C.PROJECT_DIR), env=dict(os.environ, DC_PRIORITY="")).stdout.split()
     assert run("10,utility") == ["10", "4"]                   # IOPOL_UTILITY
     assert run("15,throttle") == ["15", "3"]                  # IOPOL_THROTTLE
-    assert run("")[0] == "0"                                  # (started by hand: as it was)
+    assert run("")[0] == str(os.getpriority(os.PRIO_PROCESS, 0))  # (started by hand: as it was; CI runners start at -10)
 
 
 def test_taste_serves_the_last_fit_while_it_refits(monkeypatch):

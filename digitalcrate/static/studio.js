@@ -258,19 +258,25 @@ colLoad();
 window.TASTE_AT=Date.now();  // when the page last asked for the taste ranking (it asks as it loads; window: for the tests)
 if(typeof loadTaste==='function'){const _lt0=loadTaste;loadTaste=function(){window.TASTE_AT=Date.now();return _lt0.apply(this,arguments)}}
 let LIVE_SINCE=BORN.reduce((a,b)=>Math.max(a,b||0),0);
-async function liveCheck(force){if(!SERVED||(document.hidden&&!force))return 0;let r;try{r=await api('api/live/new?since='+LIVE_SINCE)}catch(e){return 0}
- const add=r.samples.map((row,k)=>({row,parts:r.partners[k]||[],b:r.born[k]})).filter(x=>!BYID.has(x.row[F.id]));if(!add.length)return 0;
+// one look at a time: the timers skip while one is out; a forced look waits for it, then looks itself, and answers
+// how many came in meanwhile (two looks at once both got the new rows, and the one second to land said none)
+let LIVE_P=null,LIVE_N=0;
+async function liveCheck(force){if(!SERVED||(document.hidden&&!force)||(LIVE_P&&!force))return 0;const n0=LIVE_N;
+ while(LIVE_P)await LIVE_P;LIVE_P=liveLook().finally(()=>{LIVE_P=null});await LIVE_P;return LIVE_N-n0}
+// the notice waits while another message is up (what you just did says so first), at most 15 s
+const liveNote=(msg,k=0)=>{const t=$('toast');if(t&&!t.hidden&&k<30)return setTimeout(()=>liveNote(msg,k+1),500);toast(msg)};
+async function liveLook(){let r;try{r=await api('api/live/new?since='+LIVE_SINCE)}catch(e){return}
+ const add=r.samples.map((row,k)=>({row,parts:r.partners[k]||[],b:r.born[k]})).filter(x=>!BYID.has(x.row[F.id]));if(!add.length)return;LIVE_N+=add.length;
  add.forEach(x=>{const e=x.row[F.env];if(typeof e==='string'){const b=atob(e),v=new Array(b.length);for(let k=0;k<b.length;k++)v[k]=b.charCodeAt(k);x.row[F.env]=v}});  // waveforms come packed, like in the page file
  Object.assign(D.tracks,r.tracks);
  add.forEach(x=>{const j=S.push(x.row)-1;x.j=j;BYID.set(x.row[F.id],j);byPath.set(x.row[F.path],j);if(!BYTRACK.has(x.row[F.tid]))BYTRACK.set(x.row[F.tid],[]);BYTRACK.get(x.row[F.tid]).push(j);BORN[j]=x.b});
  add.forEach(x=>{P[x.j]=x.parts.map(([id,sc,h,v])=>[BYID.get(id),sc,h,v]).filter(q=>q[0]!=null)});  // second pass: partners may be other new ones
  LIVE_SINCE=Math.max(LIVE_SINCE,...add.map(x=>x.b));
- toast(`${add.length} new sample${add.length>1?'s':''} from your mining run · in the list now`);
+ liveNote(`${add.length} new sample${add.length>1?'s':''} from your mining run · in the list now`);
  // scores for them: unless the ranking that's loading will have them, the one loaded has them already, or it came
  // in the last two minutes (the server refits for new samples every few minutes: reco/live.py SAMPLES_GAP)
  if(typeof loadTaste==='function'&&TASTE.loaded&&Date.now()-window.TASTE_AT>120000&&add.some(x=>!(x.row[F.path] in TASTE.score)))loadTaste();
- if(['S','C','R','F'].includes(st.tab)){const m=document.querySelector('main'),y=m?m.scrollTop:0;render();if(m)m.scrollTop=y}
- return add.length}
+ if(['S','C','R','F'].includes(st.tab)){const m=document.querySelector('main'),y=m?m.scrollTop:0;render();if(m)m.scrollTop=y}}
 window.liveCheck=liveCheck;setInterval(liveCheck,60000);setTimeout(liveCheck,8000);
 // the "for you" and discover rankings the page was served are logged once it has them (reco/live.py: one impression
 // per ranking). A page built before this posts nothing itself: "last" is the server's most recent ranking.
