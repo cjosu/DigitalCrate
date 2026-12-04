@@ -92,6 +92,20 @@ REVERBS = {"room": dict(decay=0.7, pre=0.008, bright=0.75, er=5), "plate": dict(
 REVERB_WET = 0.9
 
 
+def _live_reverb(kind, decay):
+    """The response file the Live export's Hybrid Reverb plays (the mixer's, its filters in it: mixfx.reverb_filtered)
+    and its level as Hybrid weighs it (als.ir_level). -> (float32 (2, n), level)"""
+    from .. import als, mixfx
+    key = (kind if kind in REVERBS else "plate", float(decay or 0))
+    if key not in _LIVE_IR:
+        ir = mixfx.reverb_filtered(reverb_ir(kind, decay), C.SR)
+        _LIVE_IR.clear(); _LIVE_IR[key] = (ir, als.ir_level(ir))
+    return _LIVE_IR[key]
+
+
+_LIVE_IR = {}
+
+
 def reverb_ir(kind="plate", decay=None, sr=None):
     """The mixer's reverb as its impulse response: the page's BLEND.makeIR, number for number (the same seeded noise,
     three bands each with its own decay, a few early echoes, scaled to the same loudness whatever its length).
@@ -452,8 +466,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             tr["names"].add(label.split(" · ")[0])
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
             # (both curves measured in Live); one after the other, the two make-ups multiply)
-            from ..als import reverb_wet
-            makeup = (1 + tr["delay"]["amount"] if tr.get("delay") else 1) * (1 / reverb_wet(REVERB_WET * tr["send"])[1] if tr.get("send") else 1)
+            from ..als import series_makeup
+            makeup = series_makeup(tr.get("delay"), dict(wet=REVERB_WET * tr["send"], level=_live_reverb(rev_kind, rev_decay)[1]) if tr.get("send") else None)
             if tr.get("harm"):  # a shaper must get the part at its own level: the make-up goes after it, on the rack's chains
                 if "made_up" not in tr["harm"]:
                     tr["harm"]["gain"] *= makeup
@@ -502,12 +516,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     if effects and any(t.get("send") for t in out_tracks):
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
-        ir = reverb_ir(kind, (reverb or {}).get("decay"))
-        f = parts / f"Reverb {kind} {ir.shape[1] / C.SR:.2f}s.wav"
+        ir, level = _live_reverb(kind, (reverb or {}).get("decay"))
+        f = parts / f"Reverb {kind} {(ir.shape[1] - 2048) / C.SR:.2f}s filtered.wav"   # (the mixer's filters in it: Hybrid's EQ is off)
         sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
         for t in out_tracks:  # (one response for every track: each reverb's level is its device's Dry/Wet, als.reverb_wet)
             if t.get("send"):
-                t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"])
+                t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"], level=level)
     groups, main, written = [], None, {}
     for t_ in out_tracks:
         (t_.get("harm") or {}).pop("made_up", None)

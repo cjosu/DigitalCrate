@@ -274,15 +274,45 @@ def delay_wet(amount):
 # convolution-only routing. Its Dry/Wet knob at w plays the dry at cos(pi/2 s) and the reverb at sin(pi/2 s) x HR_WET,
 # with s = sin^2(w pi/2) (measured dry 0.9993, 0.9737, 0.228, 0.0384 at 10, 25, 75, 90%, and the reverb 0.038, 0.228,
 # 0.9735, 0.999 of its all-wet level: the formula's own numbers to three places).
+# Its EQ section is not the mixer's filters: a cut at slope 1 is a plain Butterworth (Q 0.707; Calibration 1's EQ on
+# against EQ off, within 0.03 dB of one from 63 Hz to 12.5 kHz), where the page's biquads (Q 1 dB) rise 1.9 dB at
+# 250 Hz and 1.8 dB at 8 kHz before they fall. That cost the reverb 1.8 to 2 dB (Calibration 5: -3.8 dB at 160-200 Hz,
+# -3.7 at 8-10 kHz, -0.26 at 1 kHz). So the EQ is off and the export's response file has the mixer's filters in it
+# (mixfx.reverb_filtered); with the EQ off Hybrid plays the file flat: -3.04 dB at every band and time, 2 samples late.
+# And it plays every file at the same loudness, whatever the file's own (Calibration 6): the filtered plate, 1.736 dB
+# quieter than the unfiltered one (RMS over both sides together), came out at -1.29 dB instead of -3.04, the same on
+# both sides (per side its loss is 1.69 and 1.78 dB; by peak 1.61): so it scales a file by its energy, both sides as
+# one. HR_WET is for a file at level 1 (ir_level), as the mixer's unfiltered response is (reverb_ir scales it so);
+# any other file plays at HR_WET / its level, which reverb_wet's level and the rack's reverb chain take back out.
 HR_WET = 0.708
 
 
-def reverb_wet(ratio):
+def ir_level(ir):
+    """An impulse response's level as Hybrid Reverb weighs it (see HR_WET): sqrt(sum of x^2 over both sides / 2), 1
+    for the mixer's unfiltered response. ir: (channels, n), or a WAV's path. -> float (1 for a silent or missing file)"""
+    if not isinstance(ir, np.ndarray):
+        try:
+            import soundfile as sf
+            ir = sf.read(str(ir), dtype="float64", always_2d=True)[0].T
+        except (OSError, RuntimeError):
+            return 1.0
+    x = np.asarray(ir, np.float64)
+    x = x if x.ndim == 2 else x[None]
+    e = float((x * x).sum()) / (2 if x.shape[0] == 2 else 1)            # (a mono file: taken as one side, both sides played)
+    return float(np.sqrt(e)) if e > 1e-12 else 1.0
+
+
+def _rv_level(rv):
+    return float(rv["level"]) if rv.get("level") else ir_level(rv["ir"]) if rv.get("ir") else 1.0
+
+
+def reverb_wet(ratio, level=1.0):
     """Hybrid Reverb's Dry/Wet for a reverb `ratio` times as loud as the dry sound (the mixer's 0.9 x amount), from
-    the curve above, and what the knob leaves of the dry (the exporter makes that up after it).
+    the curve above, and what the knob leaves of the dry (the exporter makes that up after it). level: the file's
+    (ir_level), which Hybrid divides out.
     -> (Dry/Wet 0..1, the dry's gain)"""
     import math
-    x = math.atan(max(0.0, float(ratio)) / HR_WET)                       # pi/2 s: tan of it is the wanted wet over dry
+    x = math.atan(max(0.0, float(ratio)) * float(level) / HR_WET)       # pi/2 s: tan of it is the wanted wet over dry
     s_ = min(1.0, x / (math.pi / 2))
     return 2 / math.pi * math.asin(math.sqrt(s_)), math.cos(x)
 
@@ -314,13 +344,15 @@ def mixer_delay(note, feedback, amount):
     return d
 
 
-def convolver(ir, dest, wet=1.0):
+def convolver(ir, dest, wet=1.0, eq=False, level=None):
     """Hybrid Reverb on a track, playing only an impulse response file of ours (a WAV under dest): no algorithm, no
-    pre-delay, no shaping of the response. Its own EQ, which filters the reverb and not the dry sound, stands in for
-    the mixer's filters round the convolver: a 180 Hz low cut and a 9 kHz high cut (band type 0 is the cut, as the
-    factory presets use it; slope 1 is taken to be 12 dB per octave).
+    pre-delay, no shaping of the response. The file holds the mixer's filters round its convolver already
+    (mixfx.reverb_filtered), so the device's own EQ is off. Its bands are still written as a 180 Hz low cut and a
+    9 kHz high cut (band type 0, slope 1: 12 dB per octave), the first calibrations' setting: eq=True switches them on
+    (Calibrations 1 and 2, which play the response unfiltered; about 2 dB short of the mixer, see HR_WET).
     wet: how loud the reverb is to be beside the dry sound (the mixer's 0.9 x amount); the Dry/Wet knob is set for
-    it from the curve measured in Live (reverb_wet), and the exporter makes up the dry after it."""
+    it from the curve measured in Live (reverb_wet, at the file's level: ir_level, read from it unless given), and the
+    exporter makes up the dry after it."""
     ir = Path(ir)
     d = device("Hybrid Reverb")
     h = d.find("ImpulseResponseHandler")
@@ -335,36 +367,38 @@ def convolver(ir, dest, wet=1.0):
     _set(d, "Convolution_IrPostProcessingOn", "false")
     _par(d, "Routing", 3)
     _par(d, "PreDelay_Sync", False); _par(d, "PreDelay_Time", 0.0); _par(d, "PreDelay_FeedbackTime", 0.0)
-    _par(d, "Eq_On", True); _par(d, "Eq_PreAlgo", False)
+    _par(d, "Eq_On", bool(eq)); _par(d, "Eq_PreAlgo", False)
     _par(d, "Eq_LowBandType", 0); _par(d, "Eq_LowBandFrequency", 180.0); _par(d, "Eq_LowBandGain", 1.0); _par(d, "Eq_LowBandSlope", 1)
     _par(d, "Eq_HighBandType", 0); _par(d, "Eq_HighBandFrequency", 9000.0); _par(d, "Eq_HighBandGain", 1.0); _par(d, "Eq_HighBandSlope", 1)
     _par(d, "Eq_Peak1Gain", 1.0); _par(d, "Eq_Peak2Gain", 1.0)
     _par(d, "Vintage", 0); _par(d, "StereoWidth", 1.0); _par(d, "BassMono", False)
-    _par(d, "Send", 1.0); _par(d, "DryWet", reverb_wet(wet)[0])
+    _par(d, "Send", 1.0); _par(d, "DryWet", reverb_wet(wet, ir_level(ir) if level is None else level)[0])
     return d
 
 
 def series_makeup(delay=None, reverb=None):
     """What a Delay then a Hybrid Reverb on a track leave of the dry sound, turned back up: each Dry/Wet turns it down
     (delay_wet: to 1 / (1 + amount); reverb_wet), and the exporter puts this in the clips' gain, or for a track with
-    harmonics on the harmonics rack's chains (stems.export). delay: {amount}, reverb: {wet} (either may be None)."""
-    return (1 + float(delay["amount"]) if delay else 1.0) * (1 / reverb_wet(reverb["wet"])[1] if reverb else 1.0)
+    harmonics on the harmonics rack's chains (stems.export). delay: {amount}, reverb: {wet, ir or level} (either may
+    be None)."""
+    return (1 + float(delay["amount"]) if delay else 1.0) * (1 / reverb_wet(reverb["wet"], _rv_level(reverb))[1] if reverb else 1.0)
 
 
 def delay_reverb_rack(delay, reverb, dest, gain=1.0):
     """The mixer's delay and reverb side by side, as it plays them: each fed the part after its fader, the echoes and
     the reverb added to it (so the echoes are not reverberated). An Audio Effect Rack of three chains: "Dry" (empty),
     "Delay" (mixer_delay all wet) and "Reverb" (convolver all wet), at the levels the mixer gives them beside the dry
-    sound: the echoes at amount (the Delay all wet plays them at 1: delay_wet's sin^2), the reverb at wet / HR_WET
-    (all wet it plays the response HR_WET down). Both all-wet levels are the measured ones (livecal); the rack's
+    sound: the echoes at amount (the Delay all wet plays them at 1: delay_wet's sin^2), the reverb at wet x level /
+    HR_WET (all wet it plays the response HR_WET / its level: ir_level). Both all-wet levels are the measured ones (livecal); the rack's
     chains are plain gains. gain: on every chain (write_mashup takes the clips' series make-up back out with it).
     delay: {note, feedback, amount}; reverb: {ir, wet}."""
     d = mixer_delay(delay.get("note"), delay.get("feedback", 0.35), delay["amount"])
     _par(d, "DryWet", 1.0)
-    r = convolver(reverb["ir"], dest, reverb["wet"])
+    lv = _rv_level(reverb)
+    r = convolver(reverb["ir"], dest, reverb["wet"], level=lv)
     _par(r, "DryWet", 1.0)
     g = float(gain)
-    return rack([("Dry", [], g), ("Delay", [d], float(delay["amount"]) * g), ("Reverb", [r], float(reverb["wet"]) / HR_WET * g)],
+    return rack([("Dry", [], g), ("Delay", [d], float(delay["amount"]) * g), ("Reverb", [r], float(reverb["wet"]) * lv / HR_WET * g)],
                 name="Delay & Reverb")
 
 
@@ -1132,8 +1166,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     locators: [(beat, name)]. Each clip loops its file from its start to its end, warped 1:1 at the set's tempo.
     A clip's pitch: [(from beat, to beat, semitones)] becomes its Transposition envelope (_transpose).
     The effects (all optional): a track's eq: [low, mid, high] dB with eq_on (an EQ Eight, switched off when eq_on is
-    false), delay: {note, feedback, amount} (a Delay), reverb: {ir: a WAV under dest, wet: its level beside the dry
-    sound} (a Hybrid Reverb playing that impulse response: convolver). In that order on the track; a track with both a
+    false), delay: {note, feedback, amount} (a Delay), reverb: {ir: a WAV under dest, the mixer's filters in it
+    (mixfx.reverb_filtered), wet: its level beside the dry sound, level: the file's (ir_level; read from it if left out)} (a Hybrid Reverb playing that response: convolver). In that order on the track; a track with both a
     delay and a reverb gets them side by side in one rack instead (delay_reverb_rack), as the mixer plays them. The
     caller makes up what the devices in series would leave of the dry (series_makeup) in the clips' gain, or with harm
     in its gain; for such a rack that make-up is taken back out (on the rack's chains, or on harm's gain, which keeps
@@ -1237,7 +1271,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         elif dl:
             devs.append(mixer_delay(dl.get("note"), dl.get("feedback", 0.35), dl["amount"]))
         elif rv:
-            devs.append(convolver(rv["ir"], dest, rv["wet"]))
+            devs.append(convolver(rv["ir"], dest, rv["wet"], level=_rv_level(rv)))
         devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")

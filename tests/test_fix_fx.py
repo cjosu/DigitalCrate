@@ -2,6 +2,7 @@
 the Live set, as the mixer plays them, not a Delay feeding a Hybrid Reverb."""
 import gzip
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -56,13 +57,27 @@ def _unit_echo(d, n):
     return mixfx.responses(n, SR, BPM, dict(delay=dict(note=note, feedback=_man(d, "Feedback"), amount=1.0)))[1][0]
 
 
-def _unit_reverb(n, ir):
-    return mixfx.responses(n, SR, BPM, dict(send=1 / mixfx.REVERB_WET), ir)[1][0]
+def _unit_reverb(n, ir, eq):
+    """Hybrid all wet over HR_WET: the file scaled to level 1 (it plays every file at the same energy: Calibration 6),
+    as it is, or with its EQ on through Butterworth cuts at 180 Hz and 9 kHz (Calibration 1, EQ on against EQ off)."""
+    from scipy.signal import butter, freqz
+    w = np.zeros(n)
+    np.add.at(w, np.arange(ir.shape[1]) % n, ir[0])
+    R = np.fft.rfft(w) / als.ir_level(ir)
+    if eq:
+        f = np.fft.rfftfreq(n, 1 / SR)
+        R = R * freqz(*butter(2, 180, "high", fs=SR), worN=f, fs=SR)[1] * freqz(*butter(2, 9000, "low", fs=SR), worN=f, fs=SR)[1]
+    return R
 
 
-def _response(devs, n, ir):
+def _file(d):
+    return sf.read(d.find("ImpulseResponseHandler/SampleSlot/Value/SampleRef/FileRef/Path").get("Value"), dtype="float64", always_2d=True)[0].T
+
+
+def _response(devs, n, ir=None):
     """What a list of device elements does to a sound (left side), by the laws livecal measured in Live: Delay's Dry/Wet
-    cos^2 / sin^2, Hybrid Reverb's cos(pi/2 s) / sin(pi/2 s) x HR_WET, a rack's chains added at their volumes."""
+    cos^2 / sin^2, Hybrid Reverb's cos(pi/2 s) / sin(pi/2 s) x HR_WET on its file (ir, or the file it names) brought
+    to level 1, a rack's chains added at their volumes."""
     H = np.ones(n // 2 + 1, complex)
     for d in devs:
         if d.tag == "Delay":
@@ -70,7 +85,8 @@ def _response(devs, n, ir):
             H = H * (np.cos(w) ** 2 + np.sin(w) ** 2 * _unit_echo(d, n))
         elif d.tag == "Hybrid":
             s_ = np.sin(_man(d, "DryWet") * np.pi / 2) ** 2
-            H = H * (np.cos(np.pi / 2 * s_) + np.sin(np.pi / 2 * s_) * als.HR_WET * _unit_reverb(n, ir))
+            eq = d.find("Eq_On/Manual").get("Value") == "true"
+            H = H * (np.cos(np.pi / 2 * s_) + np.sin(np.pi / 2 * s_) * als.HR_WET * _unit_reverb(n, _file(d) if ir is None else ir, eq))
         elif d.tag == "AudioEffectGroupDevice":
             H = H * sum(v * _response(ds, n, ir) for _, v, _, ds in _chains(d))
         else:
@@ -123,15 +139,16 @@ def test_the_rack_plays_what_the_mixer_plays(tmp_path):  # ALS-4: levels and top
     rng = np.random.default_rng(3)
     ir = rng.standard_normal((2, SR // 2)) * np.exp(-np.arange(SR // 2) / (0.15 * SR))
     for amount, send in ((0.5, 0.5), (0.8, 1.0), (0.1, 0.2)):
-        d, rv = dict(DLY, amount=amount), dict(wet=0.9 * send)
+        d, rv = dict(DLY, amount=amount), dict(wet=0.9 * send, level=als.ir_level(mixfx.reverb_filtered(ir, SR)))
         M = als.series_makeup(d, rv)
         t = _write(tmp_path, [dict(label="both", delay=dict(d), reverb=dict(rv), gain=M)])["both"]
-        got = M * _response(_devs(t), n, ir)
+        got = M * _response(_devs(t), n, mixfx.reverb_filtered(ir, SR))        # (the export's file: the mixer's filters in it)
         dry, wet = mixfx.responses(n, SR, BPM, dict(delay=d, send=send), ir)
         want = dry[0] + wet[0]
         assert np.max(np.abs(got - want)) < 1e-4 * np.max(np.abs(want))
         # the old layout, a Delay feeding the Hybrid Reverb, reverberates the echoes: louder than the mixer
-        old = M * _response([als.mixer_delay(d["note"], d["feedback"], amount), als.convolver(tmp_path / "Parts" / "ir.wav", tmp_path, rv["wet"])], n, ir)
+        old = M * _response([als.mixer_delay(d["note"], d["feedback"], amount), als.convolver(tmp_path / "Parts" / "ir.wav", tmp_path, rv["wet"])],
+                            n, mixfx.reverb_filtered(ir, SR))
         assert np.sum(np.abs(old - want) ** 2) > 1e-3 * np.sum(np.abs(want) ** 2)
 
 
@@ -167,27 +184,38 @@ def test_one_effect_alone_is_written_as_before(tmp_path):
 
 
 @needs_live
-def test_calibration_5_and_its_analysis(tmp_path):
-    """livecal.write_fx's set, bounced by the stand-in (the measured laws), reads back as the mixer: every test within
-    0.05 dB, "both" exactly delay + reverb - reference, and the old series layout louder in the tails."""
+def test_calibration_7_and_its_analysis(tmp_path):
+    """livecal.write_fx's set, bounced by the stand-in (the measured laws), reads back as the mixer: every test as the
+    export writes it (two files, two levels) within 0.05 dB, "both" exactly delay + reverb - reference, and the reverb as Calibration 5 wrote
+    it (Hybrid's EQ on the unfiltered file) about 2 dB short in the tails, as Live bounced it."""
     f = livecal.write_fx(tmp_path)
-    assert f == tmp_path / "Calibration 5.als" and (tmp_path / "manifest 5.json").exists()
+    assert f == tmp_path / "Calibration 7.als" and (tmp_path / "manifest 7.json").exists()
     ls = _set(f)
     tr = list(_tracks(ls).values())
-    assert [t.find("Name/EffectiveName").get("Value") for t in tr] == ["01 reference", "02 delay", "03 reverb", "04 both", "05 series"]
-    assert [[d.tag for d in _devs(t)] for t in tr] == [[], ["Delay"], ["Hybrid"], ["AudioEffectGroupDevice"], ["Delay", "Hybrid"]]
+    assert [t.find("Name/EffectiveName").get("Value") for t in tr] == ["01 reference", "02 delay", "03 reverb", "04 reverb send 1", "05 both", "06 reverb hall", "07 reverb eq"]
+    assert [[d.tag for d in _devs(t)] for t in tr] == [[], ["Delay"], ["Hybrid"], ["Hybrid"], ["AudioEffectGroupDevice"], ["Hybrid"], ["Hybrid"]]
+    hy = [h for t in tr for h in t.iter("Hybrid")]
+    assert [(h.find("Eq_On/Manual").get("Value"), Path(_ref(h)).name) for h in hy] == \
+        [("false", "Reverb plate filtered.wav")] * 3 + [("false", "Reverb hall filtered.wav"), ("true", "Reverb plate.wav")]
     sig = sf.read(str(tmp_path / "Parts" / "Calibration signal.wav"), dtype="float64", always_2d=True)[0][:, 0]
-    ir = sf.read(str(tmp_path / "Parts" / "Reverb plate.wav"), dtype="float64", always_2d=True)[0].T
     n, slot, lead = len(sig), int(round(livecal.SLOT_BEATS * 60 / BPM * SR)), 37
     out = np.zeros(lead + slot * len(tr) + SR)
     X = np.fft.rfft(sig)
     for k, t in enumerate(tr):
         g = float(next(t.iter("AudioClip")).find("SampleVolume").get("Value"))
-        out[lead + k * slot:lead + k * slot + n] += np.fft.irfft(X * g * _response(_devs(t), n, ir), n)
+        out[lead + k * slot:lead + k * slot + n] += np.fft.irfft(X * g * _response(_devs(t), n), n)
     sf.write(str(tmp_path / "bounce.wav"), np.stack([out, out]).T.astype(np.float32), SR, subtype="FLOAT")
-    R = livecal.analyze_fx(tmp_path / "bounce.wav", tmp_path / "manifest 5.json")
+    R = livecal.analyze_fx(tmp_path / "bounce.wav", tmp_path / "manifest 7.json")
     assert R["offset_samples"] == lead
-    for name in ("reference", "delay", "reverb", "both"):
+    assert R["tests"]["reference"]["click tail"] is None and R["tests"]["reference"]["sweep"] == 0   # (silent in both: no number)
+    for name in ("delay", "reverb", "reverb send 1", "both", "reverb hall"):
         assert all(abs(v) < 0.05 for v in R["tests"][name].values()), (name, R["tests"][name])
+        assert all(abs(v) < 0.05 for v in R["bands_db"][name].values()), (name, R["bands_db"][name])
     assert R["superposition_db"] < -60
-    assert R["series_vs_parallel_db"]["sweep tail"] > 1.0 and R["tests"]["series"]["click tail"] > 0.3   # (1.6 and 0.48 dB)
+    old = R["tests"]["reverb eq"]                                              # (Calibration 5 bounced -1.81, -0.30, -1.97)
+    assert -2.3 < old["click tail"] < -1.4 and -2.4 < old["sweep tail"] < -1.5 and -0.6 < old["sweep"] < -0.1
+    assert R["bands_db"]["reverb eq"]["125"] < -2.5 and R["bands_db"]["reverb eq"]["8000"] < -2.5 and abs(R["bands_db"]["reverb eq"]["1000"]) < 0.5
+
+
+def _ref(h):
+    return h.find("ImpulseResponseHandler/SampleSlot/Value/SampleRef/FileRef/Path").get("Value")

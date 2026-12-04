@@ -854,7 +854,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch,
     and sends stay as Live's template has them. A track without an effect gets no device; effects=False is dry."""
     import xml.etree.ElementTree as ET
     import soundfile as sf
-    from digitalcrate import als
+    from digitalcrate import als, mixfx
     stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     try:
         als.devices_ok()
@@ -888,16 +888,17 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch,
     assert abs(float(man(dl, "Feedback")) - 0.5) < 1e-6 and float(man(dl, "DryWet")) == 1 and float(man(hy, "DryWet")) == 1   # all wet: the chains set the levels
     assert dl.find("DryWetMode").get("Value") == "0"
     clip = lambda t: next(t.iter("AudioClip"))
-    rw = lambda amount: als.reverb_wet(0.9 * amount)                           # (Dry/Wet, what it leaves of the dry)
+    lv = als.ir_level(mixfx.reverb_filtered(stems.reverb_ir("hall", 2.0), 44100))   # (Hybrid plays the file at level 1)
+    rw = lambda amount: als.reverb_wet(0.9 * amount, lv)                       # (Dry/Wet, what it leaves of the dry)
     assert abs(float(clip(tr["Other"]).find("SampleVolume").get("Value")) - 1.25 / rw(0.4)[1]) < 1e-3   # the dry at its level again: delay 1 + amount, the reverb's knob
     assert abs(float(clip(tr["Bass"]).find("SampleVolume").get("Value")) - 1) < 1e-4
     assert abs(float(clip(tr["Drums"]).find("SampleVolume").get("Value")) - 1 / rw(0.1)[1]) < 1e-3
     m = 1.25 / rw(0.4)[1]                                                      # (the clip's make-up, taken back out on the chains)
-    assert np.allclose([float(man(b, "MixerDevice/Volume")) for b in chains], [1 / m, 0.25 / m, 0.36 / als.HR_WET / m], atol=1e-5)
+    assert np.allclose([float(man(b, "MixerDevice/Volume")) for b in chains], [1 / m, 0.25 / m, 0.36 * lv / als.HR_WET / m], atol=1e-5)
     assert abs(float(man(devs(tr["Drums"])[0], "DryWet")) - rw(0.1)[0]) < 1e-5
     # the knob's curve as measured in Live: at w the dry is cos(pi/2 s), the reverb sin(pi/2 s) x 0.708, s = sin^2(w pi/2)
     for amount in (0.1, 0.4, 1.0):
-        w, dry = rw(amount)
+        w, dry = als.reverb_wet(0.9 * amount)
         s_ = np.sin(w * np.pi / 2) ** 2
         assert abs(dry - np.cos(np.pi / 2 * s_)) < 1e-9 and abs(np.sin(np.pi / 2 * s_) * 0.708 / dry - 0.9 * amount) < 1e-9
     assert abs(als.reverb_wet(0.708)[0] - 2 / np.pi * np.arcsin(np.sqrt(0.5))) < 1e-9 and als.reverb_wet(0)[0] == 0
@@ -908,7 +909,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch,
         sends = t.find("DeviceChain/Mixer/Sends")
         assert len(sends) == len(rets) == len(ls.find("SendsPre"))
         assert all(round(float(h.find("Send/Manual").get("Value")), 6) == 0.000316 for h in sends)
-    assert (man(hy, "Routing"), man(hy, "Eq_On"), man(hy, "Eq_PreAlgo"), float(man(hy, "PreDelay_Time"))) == ("3", "true", "false", 0)
+    assert (man(hy, "Routing"), man(hy, "Eq_On"), man(hy, "Eq_PreAlgo"), float(man(hy, "PreDelay_Time"))) == ("3", "false", "false", 0)   # (EQ off: the file has the filters)
     assert (man(hy, "Eq_LowBandType"), float(man(hy, "Eq_LowBandFrequency")), man(hy, "Eq_HighBandType"), float(man(hy, "Eq_HighBandFrequency"))) == ("0", 180, "0", 9000)
     assert hy.find("Convolution_IrPostProcessingOn").get("Value") == "false"
     ref = hy.find("ImpulseResponseHandler/SampleSlot/Value/SampleRef")
@@ -918,7 +919,7 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch,
     assert ref.find("FileRef/RelativePathType").get("Value") == "1" and not len(hy.find("ImpulseResponseHandler/SampleSlotTrueStereo/Value"))
     y, sr = sf.read(str(ir), dtype="float32")
     assert (sr, y.shape[1], int(ref.find("DefaultDuration").get("Value"))) == (44100, 2, len(y))
-    assert np.array_equal(y.T, stems.reverb_ir("hall", 2.0))                 # the response as it is: one file for every track
+    assert ir.name.endswith("filtered.wav") and np.array_equal(y.T, mixfx.reverb_filtered(stems.reverb_ir("hall", 2.0), 44100))   # one file for every track
     assert len(list((dest / "Parts").glob("Reverb*.wav"))) == 1
     ids = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
     assert len(ids) == len(set(ids)) and max(map(int, ids)) < int(ls.find("NextPointeeId").get("Value"))
@@ -1755,7 +1756,9 @@ def test_a_drum_rack_exports_as_a_drum_rack_with_midi(tmp_path, monkeypatch, ste
     assert all(par(c, "Voice_VelocityToVolume") == 1 and c.find("Effect_On/Manual").get("Value") == "false" for c in cells)
     assert all(abs(par(c, "Volume") + als.DRUM_SAMPLER_DB) < 1e-6 for c in cells)          # (Live's Drum Sampler plays 22.33 dB up)
     # the make-up, on the Utility: the delay's and the reverb's, as the audio tracks' clips have it
-    makeup = (1 + 0.3) / als.reverb_wet(stems.REVERB_WET * 0.2)[1]
+    from digitalcrate import mixfx
+    lv = als.ir_level(mixfx.reverb_filtered(stems.reverb_ir("plate"), 44100))   # (the default reverb's file, as Hybrid weighs it)
+    makeup = (1 + 0.3) / als.reverb_wet(stems.REVERB_WET * 0.2, lv)[1]
     assert abs(float(t.find(".//StereoGain/Gain/Manual").get("Value")) - makeup) < 1e-5
     assert abs(float(t.find("DeviceChain/Mixer/Volume/Manual").get("Value")) - 10 ** (-2 / 20)) < 1e-4
     # the clips: Session (A, B; none in C) and Arrangement

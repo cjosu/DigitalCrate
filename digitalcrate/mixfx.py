@@ -97,6 +97,18 @@ def responses(n, sr, bpm, fx, ir=None):
     return np.stack([E, E]), wet * E
 
 
+def reverb_filtered(ir, sr, pad=2048):
+    """An impulse response (2, m) with the reverb bus's own filters in it, the page's 180 Hz high-pass and 9 kHz
+    low-pass (Web Audio's biquads at Q 1 dB: +1.9 dB at 250 Hz, +1.8 dB at 8 kHz before they fall), pad samples longer
+    for their ring. For a convolver that plays it flat: the Live export's Hybrid Reverb, its EQ off (als.convolver).
+    -> float32 (2, m + pad)"""
+    from scipy.signal import lfilter
+    x = np.pad(np.asarray(ir, np.float64), ((0, 0), (0, pad)))
+    for b, a in (biquad("highpass", sr, 180), biquad("lowpass", sr, 9000)):
+        x = lfilter(b / a[0], a / a[0], x, axis=1)
+    return x.astype(np.float32)
+
+
 def channel(y, sr, bpm, fx, ir=None):
     """A loop (channels, n) as it sounds through the mixer's channel once it has gone round long enough to settle:
     the EQ, and the echoes and reverb on top, their tails wrapped into the loop. The same length as y."""

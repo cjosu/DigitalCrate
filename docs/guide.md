@@ -359,7 +359,7 @@ Hover over the song for the full name and why that part was picked.
   Ableton samples folder. Your effects come along one of two ways (the **?** beside
   the choice explains them). **effects as Live devices** (the default) sets Live's own devices to match, fitted to the
   mixer by measuring them in Live: on each track that uses them an EQ Eight, a Delay, a Hybrid Reverb playing the
-  mixer's own impulse response (a track with both sits them side by side in a Delay & Reverb rack, Dry, Delay and
+  mixer's own impulse response with the mixer's filters in it, its own EQ off (a track with both sits them side by side in a Delay & Reverb rack, Dry, Delay and
   Reverb chains, as the mixer runs them), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or
   a Roar (the octave). With **GLUE** on, Drums and Tops go into a group track with a Compressor; with **MASTER** on,
   the Main track gets an EQ Eight and two Compressors, its fader at -0.9 dB. You can change all of it in Live. It is
