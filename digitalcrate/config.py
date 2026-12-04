@@ -32,7 +32,7 @@ ABLETON_SAMPLES = _path("ableton_samples", "DIGITALCRATE_ABLETON_SAMPLES",
 MASHUPS_DIR = _path("mashups", "DIGITALCRATE_MASHUPS", ABLETON_SAMPLES / "Mashups")   # Mashup exports (Live sets and their parts)
 DATA_DIR = LIB_ROOT / "_data"
 # the Mashup's render cache (_data/stems/cache) is kept under this many GB, least recently used files deleted first; 0: no cap
-RENDER_CACHE_GB = float(os.environ.get("DIGITALCRATE_RENDER_CACHE_GB") or _cfg.get("render_cache_gb") or 6)
+RENDER_CACHE_GB = float(os.environ.get("DIGITALCRATE_RENDER_CACHE_GB") or _cfg.get("render_cache_gb", 6))
 DB_PATH = DATA_DIR / "samples.sqlite"
 
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".ogg", ".aac"}

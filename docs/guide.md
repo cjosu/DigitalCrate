@@ -2,11 +2,36 @@
 
 Everything the [README](../README.md) skips. The small **?** buttons in the app explain features in place too.
 
-- [Browse](#browse) · [Sketchpad](#sketchpad) · [Drum lane](#drum-lane) · [Mashup](#mashup) · [Chords](#chords) · [Pads](#pads) ·
-  [Drum Racks from songs](#drum-racks-from-songs) · [Search](#search) · [Editing](#editing) · [Taste](#taste) ·
-  [Scout](#scout) · [Organizing](#organizing) · [Mining](#mining-and-sources) · [Export](#export) · [Keyboard and MIDI](#keyboard-and-midi) ·
-  [How it works](#how-it-works) · [Command line](#command-line) · [Library on disk](#the-library-on-disk) ·
+## Contents
+
+- [First session](#first-session)
+- [Browse](#browse) · [Sketchpad](#sketchpad) · [Drum lane](#drum-lane) · [Chords](#chords) · [Pads](#pads) ·
+  [Drum Racks from songs](#drum-racks-from-songs)
+- [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
+  [mixing and effects](#mixing-and-effects) · [the dice and fits](#the-dice-and-fits) ·
+  [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
+  [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
+  [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
+- [Search](#search) · [Editing](#editing) · [Taste](#taste) · [Scout](#scout) · [Organizing](#organizing) ·
+  [Mining](#mining-and-sources) · [Export](#export) · [Keyboard and MIDI](#keyboard-and-midi)
+- [How it works](#how-it-works) · [Command line](#command-line) · [Library on disk](#the-library-on-disk) ·
   [Configuration](#configuration)
+
+## First session
+
+1. **Setup.** The first time you open the app, it asks for your music folder (only read, never changed) and where the
+   library goes. Choose a first batch of 10, 25 or 60 songs (about 10 minutes to an hour). It listens to a few
+   hundred songs, mines the most promising, and opens the library. The first run also downloads its listening models
+   (about 2 GB).
+2. **Rate as you listen.** In **Samples**, pick a category tab. ↓ / ↑ (J / K) preview as you move. **F** stars a
+   sample, **X** hides it. Each one teaches the [taste model](#taste); sort by *for you* once you have a few.
+3. **Find partners.** Select a sample. **Goes well with** lists what fits it, **⧉** plays the pair, **💡 why this?**
+   explains the pick.
+4. **Sketch.** **A** adds the sample to the [Sketchpad](#sketchpad); **Kits & sketches** has ready-made kits.
+   **⇩ Live set** writes it for Ableton, or drag a single row into Live by its grip.
+5. **Mashup.** Prepare some songs (tick **also prepare them for Mashup** on **⚙ Processing**, or run
+   `digitalcrate stems`), then open **🎛 Mashup** and see [getting started](#getting-started).
+6. **More music.** **⚙ Processing** mines more of your library; **🔭 Scout** finds new sources on YouTube.
 
 ## Browse
 
@@ -32,14 +57,16 @@ Everything the [README](../README.md) skips. The small **?** buttons in the app 
   start from. **♪ MIDI** transcribes its actual notes.
 - **Sections:** with song sections found, a filter picks samples from the intro, verse, chorus, a break or the
   outro (*intro · break · outro* are where songs are most exposed), and the panel says where a sample comes from.
-- **Drag into Live** by the grip, the column of dots at the left edge of each sample row: press it and pull. A web
-  page can't hand Live a file itself, so as the pointer comes onto a row a small helper lays a native copy of that
-  grip exactly over it (it lights up in the accent color); pressing it starts a real file drag, the same as dragging
-  from Finder, and Live shows where the sample will land. A click on the grip selects the row. ⌥-drag a row for the
-  page's own drag (Finder and the desktop take it, Live doesn't). **↗ Finder** shows the file. **⇱ to Live** opens
-  a small window that holds the selected sample as a real file, to drag from if the grip ever doesn't take; it
-  follows the sample you select until you close it. The helper is built on first use and needs Xcode's command-line
-  tools; the server log has a line for each drag (`drag window: dropped on Live, taken`).
+- **Drag into Live** by the grip, the column of dots at the left edge of each sample row: press it and pull. A click
+  on the grip selects the row.
+  - A web page can't hand Live a file itself. So as the pointer comes onto a row, a small helper lays a native copy
+    of the grip exactly over it (it lights up in the accent color). Pressing it starts a real file drag, the same as
+    dragging from Finder, and Live shows where the sample will land.
+  - ⌥-drag a row for the page's own drag (Finder and the desktop take it, Live doesn't). **↗ Finder** shows the file.
+  - **⇱ to Live** opens a small window that holds the selected sample as a real file, to drag from if the grip ever
+    doesn't take. It follows the sample you select until you close it.
+  - The helper is built on first use and needs Xcode's command-line tools. The server log has a line for each drag
+    (`drag window: dropped on Live, taken`).
 
 ## Sketchpad
 
@@ -89,201 +116,87 @@ Drum one-shots you add become pads in a step sequencer (16 steps a bar, 1 or 2 b
 
 **🎛 Mashup** recombines drums, tops, bass, vocals and "other" (keys, guitars, pads) from different songs on one
 tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
-Each track has a header, a waveform and a row of effects. The header shows the stem, the song and the loop's bars.
-Hover over the song for the full name and why that part was picked.
+
+### Getting started
 
 - **Prepare songs first.** `digitalcrate stems` separates the sources of your favorites plus some random mined songs
   (a few minutes a song, about 65 MB each) and keeps their stems. Reference-only artists are never used. Hip-hop gives
-  vocals only. `digitalcrate stems --new-artists --random 100` takes songs by artists Mashup has nothing from yet,
-  one song an artist. `digitalcrate stems "/path/to/album" "/path/to/another"` takes every mined song
-  under those folders, as after an ingest. Open **songs prepared for Mashup** to put a song's stem straight into a track.
+  vocals only.
+  - `digitalcrate stems --new-artists --random 100` takes songs by artists Mashup has nothing from yet, one song an
+    artist.
+  - `digitalcrate stems "/path/to/album" "/path/to/another"` takes every mined song under those folders, as after an
+    ingest.
+  - Open **songs prepared for Mashup** to put a song's stem straight into a track.
+- **Mining for Mashup too:** on the Processing page, **also prepare them for Mashup** keeps each mined song's stems
+  as well. It uses the separation mining already makes: about 80 MB and a minute more a song. A song with no drums,
+  which mining leaves whole, is separated for Mashup too, about 2 minutes more. Songs with no steady 4/4 are left
+  out. From the command line: `digitalcrate process … --mashup`.
 - **Keys within a song:** a long piece can pass through several keys. Each prepared song has a chord for every bar
   and a key for each stretch, and a part is shifted by the key of its own bars (the track shows it). Songs prepared
   earlier get this from `digitalcrate stems --chords-only` (about a second a song).
-- **Mining for Mashup too:** on the Processing page, **also prepare them for Mashup** keeps each mined song's stems
-  as well (from the separation mining already makes: about 80 MB and a minute more a song; a song with no drums,
-  which mining leaves whole, is separated for Mashup too, about 2 minutes more; songs with no steady 4/4 are left
-  out). From the command line:
-  `digitalcrate process … --mashup`.
-- **＋ new** starts a new mashup: an empty slate, with the name cleared, to build up track by track (🎲 on a
-  track, or 🎲 all, deals when you want it). It asks first if you have unsaved changes.
 - **Tops** holds the hi-hat, ride and crash. Pick them with the Tops button in the song list. Drums plays the
   rest of the kit once a song has Tops. **digitalcrate stems** makes Tops for earlier songs first, adding about
   15 to 20 MB per song. Use `digitalcrate stems --tops-only` to prepare just those songs. Until then, Drums plays
   the whole kit. Old Drums parts get their Tops on a track directly below as soon as the song has them.
-- **The die** pulls another part that fits what's playing. Each track's next part is picked and rendered ahead of time,
-  and the mixer tries to avoid songs it is already using. It moves through the library: each track remembers the
-  songs it dealt lately (also after a reload) and leaves them out, and draws from the best-fitting quarter of the rest. **All** deals every unlocked track. **↶ ↷** go back and
-  forward through its parts. **S** solos the track, **M** mutes it, and the volume slider resets to 0 dB on a double-click.
-- **⋯** opens the track's options. **Choose the song** opens a search and uses the song's best-fitting bars (✕, **Esc** or a
-  click elsewhere closes it). **Best fits…** lists the parts that fit the harmony playing best, in order, with how well each fits
-  (the die draws from the good ones; this shows you the top 8 to 40): click one to hear it, and the next (it works for one-shot and pad tracks too). On a one-shot track, **More from this song…** lists the
-  other samples cut from the same song, best fit first, whatever their length (loops left out). **Other takes** goes through other
-  stretches of the same song. **Splice pieces…** builds the part from pieces of its song played one after the other: set each
-  piece's bar and length (whole bars; ½ and 1½ are in the menu, and 12.5 as a bar means the middle of bar 12), add
-  one with **＋ piece** or by **⌥-clicking** the waveform (**⌥⇧** for a half bar), drag a block to reorder (or use ←), remove with ✕. A piece can play backwards (**rev**), take
-  twice or half as long (**2× long**, **½× long**, its pitch kept), or play several times over (**×2**, **×3**…: a loop
-  within the loop); **＋ rest** adds a bar of silence. A
-  strip shows what plays, left to right, each piece in its own color; the song's waveform shows where each comes
-  from in the same color, and the play line goes through them in turn. **Crossfade** blends every join (and where
-  the loop comes round): each piece runs on a moment into its song, fading out under the next. Moving the loop, or **one stretch again**, drops the splice.
-  **Play it as a one-shot** turns the part into a one-shot track: the same audio, placed
-  on steps of a cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp;
-  ↶ brings the loop back. **Keep on “all”** locks the part. **Duplicate** copies the track and its settings right
-  below. **Empty this track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-  **＋ add slot** adds another track, up to 48. A **vocal one-shot** track is a one-shot track that is dealt voices
-  only (Vocals and Vocal Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
-- **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
-  pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key; it starts as one hit that
-  lasts the whole cycle, going round the sample's seamless loop where the library found one, with a soft fade in and
-  out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
-  re-attack the pad, and trim, fades and effects apply. A held hit lasts until the next one, so the sample sounds
-  longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
-  of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
-  length.
-- **Drum rack tracks.** **＋ add slot → drum rack** adds a step sequencer of drum hits with the drum lane's
-  features. It is dealt a kit from one song's hits (a kick, a snare or clap, a hat where the song has one, and up
-  to three more), with no steps: you place the beats (**starter** in Edit writes a pattern if you want one). When
-  the song lacks a kick, a snare or a hat, the kit finder adds the one
-  that sounds most like the rest. Pads start on their hit and play as they are (never shifted to the key), on the
-  mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay, reverb), and through Glue with Drums
-  and Tops.
-  - **The lane** shows a row a pad, each named at its left in its kind's color (kick, snare, clap, hat, shaker,
-    cymbal, tom, perc; the same colors in the Edit grid). **↕** makes it taller: a row a pad big enough to click
-    its steps right there (the same clicks as in Edit), and a pad's name plays it. ↕ again goes back to the usual
-    height. Each track remembers its height.
-  - **Edit** opens the grid below the track. Steps: click for a hit, Shift-click for softer, softest and full again,
-    scroll for its strength a tenth at a time, Alt-click for a flam (a soft grace hit 20 ms before), ⌘-click to pin
-    a hit to one take. **swing** delays every other 16th; **humanize** loosens timing (up to ±12 ms) and strength
-    (up to ±15%), the same every time round and in the export. **×2** doubles the cycle (1, 2, 4 bars) with the
-    pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
-  - **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
-    is kept with the rack and is the pad's name when exported), two dice: **song** (another hit of that kind from the
-    same song, or the one that sounds most like the kit when the song has no more) and **other** (another hit of
-    that kind from any other song in the library), level, mute and remove. Click the
-    pad's sample name (▸) for its settings: its kind, the start and end (drag the lines on its picture, **to the
-    hit**, **from 0**, **full length**), tune (tape-style), decay, choke group, **takes (round robin)** (in turn or
-    shuffled, ▶ each, ★ makes one the pad's own, unpin, takes off), **copy steps** and **paste steps** (onto any pad
-    of any rack), and **build a kit around this**.
-  - **The kit finder** (**build a kit around this** on a pad, **complete the kit** for the whole kit) lists hits for
-    each kind that sound recorded alike: ▶ hear, ≈ steer toward one, ✕ the next one, ＋ add it, ‹ and **↻ more** to
-    page, **also kinds you have** for alternatives, **take the first of each** to put them in (in place of the pad
-    of that kind, its steps kept, or as new pads).
-  - **+ pad** searches your drum hits (by kind, artist or song); a rack holds 16 pads. A drum loop in the results
-    (search "loop") **slices into pads**: the loop cut at its hits, a pad a hit on its step. **from a sketch**
-    copies in the drum lane of a saved sketch: pads, pattern, swing, humanize, flams, trims, tune, decay, choke
-    groups and takes.
-  - **Beats** (at the bottom of Edit) keeps a rack you like for another mashup. **save beat** stores the kit (each
-    pad's sample and sound settings) and the pattern (steps, strengths, flams, pins, length, swing, humanize) under a
-    name, with the tempo it was made at; saving under a name already used asks before replacing it. The list shows
-    this rack's kit first (outlined; the same samples in any order count as the same kit), then the kits that share
-    the most of its pads, then the rest. **name kit** names a kit once for all its beats, and new beats on it are
-    named after it. On each beat: **▶** tries it on this track (**keep**, or **back to my rack**), **use pattern**
-    keeps this rack's pads and gives each the steps of the beat's pad with the same sample, else one of the same
-    kind, and says which of the beat's pads had nowhere to go and which of yours went silent, **use beat** puts in
-    its pads and pattern, and **rename** and **×** (delete) ask first. Each change is a step of ↶ ↷ and undo.
-    **drum rack from a saved beat** beside **＋ add slot** starts a new rack track with a beat.
-  - The cycle is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time. The
-    track's die and **all** deal another kit and keep every beat you placed: each pad with steps comes back as a pad
-    of the same kind with the same steps, strengths, flams, name, choke group and level, playing the new kit's drum
-    of that kind (or the kit finder's when the new kit has none). The kit's other pads come empty (**Keep on
-    "all"** keeps the rack). Snapshots, undo, ↶ ↷, duplicate and saving keep everything. It has no harmony, so the
-    fit and the best-fits lists pass over it. In **▶ play strip** it comes in, changes and goes out with its layer's
-    transition like any other layer, playing its pattern as one loop rendered on the server. In the Live set it is,
-    by default, a MIDI track with Live's Drum Rack: a pad for each of yours, named after it, playing a copy of its
-    sample with its start and end, tune, decay, level, mute and choke group, and a pad for each take on the notes
-    after it; each snapshot's pattern is a MIDI clip with every hit at its exact time (swing, humanize, flams) and
-    its strength as the velocity, so you can edit both in Live. **racks as Drum Racks, groove editable** (beside the
-    other export choices, with a **?**) puts the notes on the grid instead and the swing in a groove in the set's
-    Groove Pool ("DigitalCrate swing 25%"), so the groove's Timing changes the swing in Live (100% as here, 0%
-    straight) and its Random the humanize (Live's own randomness, set to the same spread as yours at the set's
-    tempo). A rack swung more than 50% can't be a groove in Live: its swing stays in its notes, and the export says
-    so. The pads' levels, velocities and decays are set to how Live's Drum Sampler was measured to play them, so the
-    rack sounds as it does here (within about a dB).
-    **racks as audio** writes the pattern as an audio loop rendered as the mixer plays it, the safe choice if Live
-    refuses the set; with takes every kind of clip runs until they line up again (up to 6 cycles).
-- **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
-  bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
-  other one-shot and pad tracks count as harmony too. A sample that sits a little sharp or flat of the other tracks
-  is dealt already tuned: its **ct** box shows the cents (set it to 0 to hear it as recorded). The sample the die
-  deals plays at the key's shift (from the key it is filed in) unless another shift up to 7 semitones away fits
-  clearly better where its hits play, judged note by note as the **Pitch** menu judges it (a filed key can be wrong,
-  and a line can sit better a fourth away): then its **st** box shows that shift.
-  Stem parts are chosen the same way, by their bars' chords, and come tuned to the other tracks too. The Taste
-  page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for stems).
+- **＋ new** starts a new mashup: an empty slate, with the name cleared, to build up track by track (the die on a
+  track, or **all**, deals when you want it). It asks first if you have unsaved changes. **clear all** empties every
+  track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
+- **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo and
+  shifted by the smallest interval to the key.
+- **💾 save** keeps a named combination (open it again from the menu next to it). Saving under the name of another
+  saved combination, or over one saved again elsewhere (another window) since you opened it, asks first. **↺ revert**
+  and **🗑** act on the combination you opened; 🗑 asks *sure?*.
+- **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
+  a change. **⌘S** saves.
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
   **■ stop all** stops it too.
-- **Favorite and dislike on a track:** every track has a heart and a thumbs-down beside its song. The heart keeps
-  the track's part in **Layers** and likes it: on a stem track it teaches the recommendations to deal more parts like
-  this one, and on a one-shot, vocal one-shot or pad track it also stars the sample in your library, as in the Samples
-  tab. The thumbs-down is the dislike: fewer parts like this one on a stem track, not-for-me for a library sample. A
-  dislike takes a favorite back, and a second click on either takes it back. A small box opens after a favorite to tag
-  it there and then; it closes by itself if you leave it. **Clear all** empties the mixer.
-- **Layers** (the button in the top bar, with how many you have) opens a panel at the right with the parts you
-  favorited, grouped by what they are: Drums, Tops, Bass, Vocals, Other, One-shots, Vocal shots, Pads and Racks. Each
-  layer keeps its part as it was when you favorited it: the song's bars, splice and pitch areas, or the sample with
-  its steps, trim and shape, or the rack's pads and pattern, with its effects. Favoriting the same part again updates
-  it rather than adding another.
-  - **Find one:** type in the search box (names, songs, tags), or click tags at the top to show only the layers that
-    have all of them (click again to drop one).
-  - **On each layer:** **▶** plays it once at the mixer's tempo, in its own key. **put in** puts it in a track of its
-    kind: an empty one, else the first one that isn't locked (↶ on that track goes back to what was there), else a new
-    track. **＋ track** always adds a new track. Either way it follows the mashup's tempo and key, as any part you put
-    in does. **＋ tags** or **edit tags** adds tags (Enter after each; the ones you have used are offered as you type;
-    tags are kept in lowercase) and removes them (×). **rename** names it (Enter). The heart unfavorites it: it leaves
-    the panel and the track's heart goes off. Its name and tags are kept in case you favorite it again.
-  - Layers are kept in the library's database (the `mash_layers` table), so they are there in every mashup.
+
+### Tracks and parts
+
+Each track has a header, a waveform and a row of effects. The header shows the stem, the song and the loop's bars.
+Hover over the song for the full name and why that part was picked.
+
+- **The die** pulls another part that fits what's playing (see [the dice and fits](#the-dice-and-fits)). **All**
+  deals every unlocked track. **↶ ↷** go back and forward through a track's parts. **S** solos the track, **M** mutes
+  it, and the volume slider resets to 0 dB on a double-click.
+- **⋯** opens the track's options:
+  - **Choose the song** opens a search and uses the song's best-fitting bars (✕, **Esc** or a click elsewhere closes
+    it).
+  - **Best fits…** and, on a one-shot track, **More from this song…** (see [the dice and fits](#the-dice-and-fits)).
+  - **Other takes** goes through other stretches of the same song.
+  - **Splice pieces…** and **Play it as a one-shot** (see [shaping and splicing](#shaping-and-splicing)).
+  - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Empty this
+    track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
+- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad** or a
+  **drum rack**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
+  Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
   gray to start the loop there. With the waveform focused, **← →** move it and **⇧← ⇧→** shorten or lengthen it.
   The edges snap to whole mixer bars, up to 16. Half-time snaps to every second song bar and double-time takes two
   mixer bars per song bar. The old loop keeps playing until the new one is ready.
   - **Half and quarter bars:** set **Snap** to **½ bar** or **¼ bar** in the track's **⋯** menu. Dragging the loop,
-    **← →** and a click on the gray then move it in half or quarter bars, so the loop can start inside a bar (the header
-    then reads, say, "bars 12.5–15.5" or "bars 12.25–15.25"). The loop's length stays whole bars: the edges still change
-    it a bar at a time. Back on **1 bar**, a loop that starts inside a bar moves a bar at a time and keeps its offset. The snap is kept with the track.
-    Pitch areas already go by beats (two beats are half a bar), and splice pieces by half bars.
-- **Fade in and fade out.** Each Drums, Tops, Bass, Vocals and Other track can fade in at the start of its loop and
-  out at its end, every time round, like a clip's fades in a DAW. Drag the small white handle at the loop's top-left
-  corner to the right for a fade in, or the one at the top-right corner to the left for a fade out; the faded part
-  is dimmed and the line shows the level. Fades snap to quarter beats (hold **Shift** for sixteenths of a beat).
-  **Shape** (after the track's effects) has the same fades as sliders in beats, each following the handle as you
-  drag it. Fades are in beats so they stay in time
-  with the loop when you change the tempo. The level follows a straight line, the fades together are never longer
-  than the loop, and the effects (delay, reverb) ring on after a fade out as they do after any sound. A new part from
-  the die keeps the track's fades. Snapshots, saves, undo, duplicates and Layers keep them. On a splice they are set
-  in Shape only.
-- **Shape** on a Drums, Tops, Bass, Vocals or Other track opens a panel under it: the loop as you hear it, start to
-  end, with **fade in** and **fade out** sliders (0 up to the loop's length, in quarter beats), **◀ reverse**,
-  **▶ hear it** (the loop once, as it plays) and **done**. **◀ reverse** plays the whole loop backwards. The order is:
-  the loop as it plays (its bars, or a splice's pieces with their own **rev**, stretches, repeats and crossfades, and
-  the pitch areas), then the whole of it mirrored, then the fades, then the effects. So a splice A B C plays C B A,
-  each piece backwards (a piece already backwards plays forwards), and the fade in is always at the start of what
-  you hear. Pitch areas stay with the audio they shift: they are set on the loop as it plays forwards, and their
-  bands stay where they were. In the song's waveform the loop keeps its place, with a **◀ reversed** tag; the play
-  line runs back through it, and the fade in is the handle at the loop's right end. The splice panel still edits
-  the pieces in their forward order and says the loop is reversed. The track keeps reverse for a new part from the
-  die, as it keeps its fades, and the die and **Best fits** then judge each part as it will sound, backwards.
-  Snapshots, saves, undo, duplicates and Layers keep it (a reversed part is a layer of its own). Each Shape change
-  (reverse on or off, a fade set) is a step of the track's **↶ ↷**, and going back to an earlier part brings back the
-  direction and fades it had. **Play it as a one-shot** turns it into the one-shot's own **◀ reverse**. The Ableton export writes the
-  reversed audio into the clip's file (Live has no reverse switch to set), and the fades stay the editable envelope.
+    **← →** and a click on the gray then move it in half or quarter bars, so the loop can start inside a bar (the
+    header then reads, say, "bars 12.5–15.5" or "bars 12.25–15.25"). The loop's length stays whole bars: the edges
+    still change it a bar at a time. Back on **1 bar**, a loop that starts inside a bar moves a bar at a time and
+    keeps its offset. The snap is kept with the track. Pitch areas already go by beats (two beats are half a bar),
+    and splice pieces by half bars.
 - **Zoom and pan.** Pinch or hold **⌘** or **Ctrl** while scrolling to zoom around the pointer, down to two bars.
   Swipe sideways or drag the gray to pan. Hover over a waveform for **Loop** and **Whole song**. **Loops** and
   **Whole song** at the top change the view across the mixer; tracks open on their loops, and your choice is
   remembered. The white line follows playback.
-- **Pitch** takes semitones and cents, including on drums. Drag either number up or to the right for more, hold **Shift** for
-  a drag five times finer, click it to type a value, or focus it and press **↑ ↓**. Double-click to reset. The line
-  under a number shows where it sits in its range. The pitch changes when you let go. A track's semitones move that
-  track against the key; they don't change the mashup's key or the other tracks.
-- **Effects** are the same kind of numbers and follow as you drag. **EQ** has lo, mid and hi bands at 200 Hz, 1 kHz and 5 kHz. **Delay** has time in
-  notes, feedback and amount. **Reverb** sends to the mixer's room, plate or hall, with the type and decay at the top.
-  The dots on EQ, Delay and Reverb turn them on or off and keep their settings. **FX** switches those effects and
-  harmonics together.
-- **MASTER** turns on a light mastering chain for the mixer. It trims the low and high ends and adds compression
-  and limiting. The readout shows the compressor's gain reduction during playback. The switch is on for new
-  mixes and is kept with the mix.
-- On stem tracks, **Harmonics** keeps the level steady as you add overtones, and a pure sub-bass starts at 100%.
+- **Pitch** takes semitones and cents, including on drums. Drag either number up or to the right for more, hold
+  **Shift** for a drag five times finer, click it to type a value, or focus it and press **↑ ↓**. Double-click to
+  reset. The line under a number shows where it sits in its range. The pitch changes when you let go. A track's
+  semitones move that track against the key; they don't change the mashup's key or the other tracks.
+
+### Mixing and effects
+
+- **Effects** are the same kind of numbers as Pitch and follow as you drag. **EQ** has lo, mid and hi bands at
+  200 Hz, 1 kHz and 5 kHz. **Delay** has time in notes, feedback and amount. **Reverb** sends to the mixer's room,
+  plate or hall, with the type and decay at the top. The dots on EQ, Delay and Reverb turn them on or off and keep
+  their settings. **FX** switches those effects and harmonics together.
+- **Harmonics** (stem tracks) keeps the level steady as you add overtones, and a pure sub-bass starts at 100%.
   **Octave** gives new parts a clean octave above the lows, so a 45 Hz note gains a 90 Hz overtone that you can hear
   on monitors or headphones. Switch Octave off for the driven sound when you want higher overtones that carry on
   phone or laptop speakers. Parts saved before this switch keep their original sound.
@@ -293,112 +206,315 @@ Hover over the song for the full name and why that part was picked.
 - **Clean** (Other and Vocals tracks) takes out drum hits that leaked into the part when the song was separated,
   the quiet ticks behind a pad or a voice. Click again for a stronger pass (**Clean+**), once more for off. It can
   soften the part's own attacks, so compare with it off; the setting is the track's and a new part keeps it.
+- **Duck** starts on. Drums lower the Bass track's lows. Vocals lower the whole Tops track and the bands of Other
+  where the voice is loud. These amounts start at 3 dB. Other's Duck has **vocals** and **drums** amounts under one
+  switch; the drums amount starts at 2 dB when the mix or snapshot has no saved amount. Drag either amount from 0 to
+  12 dB to set how much room Other makes. **FX** leaves Duck as you set it. Muted tracks duck nothing. Older mixes
+  and snapshots use the defaults for missing settings and keep any saved Duck switches.
 - **GLUE**, beside **MASTER**, holds the loudest hits a little across Drums and Tops together. The number shows how
   much it is taking off while you play. Glue starts on and stays as set when you switch **FX**. When a drum part is
   prepared, its gain follows a −8 dBFS peak ceiling on its source kit.
-- **Duck** starts on. Drums lower the Bass track's lows. Vocals lower the whole Tops track and the bands of Other
-  where the voice is loud. These amounts start at 3 dB. Other's Duck has **vocals** and **drums** amounts under one
-  switch. The drums amount starts at 2 dB when the mix or snapshot has no saved amount.
-  Drag either amount from 0 to 12 dB to set how much room Other makes. **FX** leaves Duck as you set it. Muted
-  tracks duck nothing. Older mixes and snapshots use the defaults for missing settings and keep any saved Duck switches.
+- **MASTER** turns on a light mastering chain for the mixer. It trims the low and high ends and adds compression
+  and limiting. The readout shows the compressor's gain reduction during playback. The switch is on for new
+  mixes and is kept with the mix.
+
+### The dice and fits
+
+- **The die** picks each track's next part and renders it ahead of time, and the mixer tries to avoid songs it is
+  already using. It moves through the library: each track remembers the songs it dealt lately (also after a
+  reload) and leaves them out, and draws from the best-fitting quarter of the rest.
+- **Best fits…** (in **⋯**) lists the parts that fit the harmony playing best, in order, with how well each fits.
+  The die draws from the good ones; this shows you the top 8 to 40. Click one to hear it, and the next. It works for
+  one-shot and pad tracks too.
+- **More from this song…** (one-shot tracks) lists the other samples cut from the same song, best fit first,
+  whatever their length (loops left out).
+- **How a one-shot or pad is chosen to fit.** The die and the best-fits list go by the sample's notes against each
+  bar's chords: chord tones count for it, other notes of the key a little, notes outside the key against it. The
+  other one-shot and pad tracks count as harmony too.
+  - A sample that sits a little sharp or flat of the other tracks is dealt already tuned: its **ct** box shows the
+    cents (set it to 0 to hear it as recorded).
+  - The sample plays at the key's shift (from the key it is filed in) unless another shift up to 7 semitones away
+    fits clearly better where its hits play, judged note by note as the **Pitch** menu judges it (a filed key can be
+    wrong, and a line can sit better a fourth away). Then its **st** box shows that shift.
+- **Stem parts** are chosen by their bars' chords and the notes those bars play, and come tuned to the other tracks
+  too. The Taste page has a switch back to the earlier fit for each (**fit** for one-shots and pads, **stemfit** for
+  stems, which can also go by the chords alone).
+- **Harmony fit** compares the pitched parts' notes bar by bar after shifting (100% = the same notes).
+- How the dice weighs its choices and learns is under [how Mashup works](#how-mashup-works).
+
+### One-shots and pads
+
 - **One-shot tracks** play a library sample at chosen moments. Set a cycle of 1, 2, 4 or 8 bars and click a step to
-  place or remove a hit. The die picks a sample that fits. A new sample, from the die, a best fit or your own choice, keeps your steps. **Choose a sample** searches the
-  library, **▶** plays it once, and **✦ Mashup** in the sample panel sends the current sample to a one-shot track.
-  The sample follows the mashup's key, and the pitch numbers also change its speed. Bar numbers under the steps are
-  tinted by how well it fits each bar's harmony. **Every time**, **every 2nd** and **every 4th** set how often the
-  cycle plays. The waveform at each hit shows its length. Drag across **Trim** to choose the piece that plays, drag
-  an edge to adjust it, or double-click for the whole sample. **Shape** opens a full-width waveform with a time
-  axis and exact trim times. Hold **Shift** while dragging for finer control. The start and end buttons nudge by
-  5 ms, or 1 ms with **Shift**. Use **fade in** and **fade out** to shape hits, and **warp** to fit the piece
-  to ¼, ½, 1 or 2 bars at the mixer tempo while keeping its pitch, or to any length in beats (a 16th note is
-  0.25; type anything finer). **◀ reverse** plays the piece backwards. **⇧-click** a hit to have it play
-  the first half of the piece, then a quarter, then all of it again. The **Harmonics** switch adds overtones to
-  low one-shots.
-- **Pitch areas** move a one-shot, vocal one-shot or pad track, or part of it, to another pitch. **Pitch**
-  (beside Shape) opens the choices for the whole cycle. For a part only, drag across the
-  waveform under the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths (hold **⌥** as you start the drag for a quarter of a 16th, to catch one syllable or note); a Shift-click on a
-  single step still sets how much of the piece it plays. A menu below the track lists where the area can go: every
-  shift from -12 to 12 semitones, each named by the chord (or note) the sample plays moved there, with its place in
-  the key (Ab, III in F minor; Db, bII in C) and its shift, best fit with the other tracks first. The fit follows the
-  sample note by note: what it plays at each moment (where its hits, trim, warp and tape speed put it, and its delay's
-  echoes) against what the other tracks you hear play then, so a sung line is judged as a line and a held note
-  counts for the chord it is held over. A note on a chord tone, or a fifth, third or sixth from one, fits; a 9th or
-  11th fits fairly; a semitone or a tritone from what sounds does not; notes outside the key count a little against.
-  The pitch it plays at now stays first unless another fits clearly better, shifts down go a little ahead of shifts up,
-  and far shifts (an octave changes the sound, not the harmony) fall behind. The best 8 show, with **as it is**
-  wherever it ranks; **all 25** lists every shift. The **free** boxes take any shift from -12 to 12 semitones,
-  with cents on top (2 st and 25 ct is +2.25 st; 0 st and -40 ct is -0.4 st), and **clear** puts the area back.
-  Picking a chord sets whole semitones and puts the cents back to 0. Chord names and the fit go by the nearest
-  semitone (an area at +0.4 st still plays the chord it played), while the sound is shifted by the exact amount. The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end a quarter step at a time, the area going with them; a fine area is named by the points it begins and ends at (1.3.1½: bar 1, beat 3, halfway into its first 16th). An area shifts
-  the part of the sound that lies under it and leaves its timing alone (each shift is rendered; until the render has
-  come, a moment, it plays faster or slower instead): a hit starts at the pitch of the area it starts in and, held
-  or just ringing, changes pitch where an area begins or ends, going on from where the sample had got to, with a
-  short crossfade. A pad held on its seamless loop is shifted tape-style.
-  With **warp**, each shift gets its own render, which plays as soon as it has come. The fit tint under the bars and
-  the other tracks' fit follow the areas. A new sample from the die drops them (another sample has another chord);
-  a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
-  **Bass, vocals and other tracks** have pitch areas too. **Pitch** (at the end of the track's effects row) opens the
-  choices for the whole loop. For a part only, **Shift-drag** along the waveform inside the loop, snapped to beats
-  (Shift-click: one beat); a plain drag still moves the loop. The choices are every shift from -12 to 12, named by
-  where the chord the area's bars hold most lands (an area across a chord change names them all; they move
-  together), scored with the same fit as **Best fits**. The part is rendered again with the area at its pitch, the same length, with a 30 ms
-  crossfade at each edge; the old loop plays until the new one is ready. The area shows as a band along the bottom of
-  the loop (on a splice, wherever the pieces play those beats); click it to change it. Moving or resizing the loop or
-  the splice keeps the areas on the same beats of the loop (cut to its new length); a new part from the die or
-  another take drops them. **Play it as a one-shot** does not carry them over yet. Not yet: drum tracks. The
-  Ableton export renders the areas into the parts, as you hear them here (**areas rendered**). **areas editable**
-  instead writes each as a step in the clip's Transposition envelope (Clip View, Envelopes, Clip, Transposition),
-  which you can move or change in Live (an area with cents is written as its exact value, such as 2.25); Live's
-  Complex Pro warping then does the shift, so it sounds different.
-- **⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. In
-  Session View each snapshot is a scene (A, B, C…; without snapshots, one scene), each part a clip in its track's
-  slot looping over its own bars; a slot that isn't in a snapshot, or is muted only there, is an empty slot with its
-  stop button, so launching the scene sounds like recalling the snapshot. A slot muted throughout keeps its clips on
-  a muted track. A snapshot's own level becomes the clip's gain. The set can instead lay the snapshots end to end in
-  the Arrangement (4, 8 or 16 bars each, with a marker each), or both. It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton samples folder: Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual place (for example on an external drive; it is the `mashups` line of the config file). Folders of earlier exports can be moved there in Finder. Exporting again under the same name writes new part files (named by their content) and leaves the old ones in the parts folder. By default parts and set go to `Mashups/<name>/` in your
-  Ableton samples folder. Your effects come along one of two ways (the **?** beside
-  the choice explains them). **effects as Live devices** (the default) sets Live's own devices to match, fitted to the
-  mixer by measuring them in Live: on each track that uses them an EQ Eight, a Delay, a Hybrid Reverb playing the
-  mixer's own impulse response with the mixer's filters in it, its own EQ off (a track with both sits them side by side in a Delay & Reverb rack, Dry, Delay and
-  Reverb chains, as the mixer runs them), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or
-  a Roar (the octave). With **GLUE** on, Drums and Tops go into a group track with a Compressor; with **MASTER** on,
-  the Main track gets an EQ Eight and two Compressors, its fader at -0.9 dB. You can change all of it in Live. It is
-  close, not identical (the echoes are a little duller around 4 to 5 kHz; the compressors keep their own pace), and
-  the devices are set as each track first plays. **effects rendered** writes EQ, delay and reverb into each part's
-  audio exactly as you hear them here, the echoes and reverb wrapped round the loop, each snapshot with its own
-  settings; nothing to change in Live, and no harmonics, glue or master. **dry**, or FX switched off, leaves them
-  out. The ducks and the blends between snapshots are not exported. A track's fades become a Utility first on its
-  track and, on each of its clips, an envelope on the Utility's Gain (Clip View, Envelopes, Utility, Gain) that fades
-  in and out every time the clip loops, so you can change them in Live; with **effects rendered** they are in the
-  audio instead. A track played backwards (**◀ reverse** in Shape) is exported as reversed audio, its fades after it. A loop that starts on a half bar is exported from that half bar. A drum rack track becomes a Drum Rack with
-  MIDI clips, its swing and humanize in the notes (**racks as Drum Racks**, shown only when the mashup has one) or
-  in a groove you can change (**racks as Drum Racks, groove editable**), or its pattern as an audio loop (**racks
-  as audio**). With MIDI the level an audio track keeps in its clips' gain (the make-up for the delay's and
-  reverb's Dry/Wet, a snapshot's own level) is a Utility right after the Drum Rack. With **effects rendered**, or a
-  Live without a factory Drum Rack, racks are audio, and the message says so (without a groove to build on, the
-  groove form keeps the timing in the notes).
-  [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
-- **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
-  a change. **⌘S** saves.
-- **💾 save** keeps a named combination (open it again from the menu next to it). Saving under the name of another
-  saved combination, or over one saved again elsewhere (another window) since you opened it, asks first. **↺ revert**
-  and **🗑** act on the combination you opened; 🗑 asks *sure?*.
-- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it back (while playing, what plays carries on and the snapshot comes in on the next bar line, from its top);
-  **↻** replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too. The snapshot
-  you are on keeps your work: what you change is written into it when you move on (to another snapshot, the play
-  strip, a save or an export), or at once with **↻**. **📸** makes the changes a new snapshot instead and leaves the
-  one you were on as it was. Clicking the snapshot you are on again drops the changes (with an undo).
+  place or remove a hit. The die picks a sample that fits. A new sample, from the die, a best fit or your own choice,
+  keeps your steps.
+  - **Choose a sample** searches the library, **▶** plays it once, and **✦ Mashup** in the sample panel sends the
+    current sample to a one-shot track.
+  - The sample follows the mashup's key, and the pitch numbers also change its speed. Bar numbers under the steps
+    are tinted by how well it fits each bar's harmony.
+  - **Every time**, **every 2nd** and **every 4th** set how often the cycle plays.
+  - The waveform at each hit shows its length. Drag across **Trim** to choose the piece that plays, drag an edge to
+    adjust it, or double-click for the whole sample.
+  - **Shape** opens a full-width waveform with a time axis and exact trim times. Hold **Shift** while dragging for
+    finer control. The start and end buttons nudge by 5 ms, or 1 ms with **Shift**. Use **fade in** and **fade out**
+    to shape hits, and **warp** to fit the piece to ¼, ½, 1 or 2 bars at the mixer tempo while keeping its pitch, or
+    to any length in beats (a 16th note is 0.25; type anything finer). **◀ reverse** plays the piece backwards.
+  - **⇧-click** a hit to have it play the first half of the piece, then a quarter, then all of it again.
+  - The **Harmonics** switch adds overtones to low one-shots.
+- **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
+  pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key. It starts as one hit that
+  lasts the whole cycle, going round the sample's seamless loop where the library found one, with a soft fade in and
+  out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
+  re-attack the pad, and trim, fades and effects apply. A held hit lasts until the next one, so the sample sounds
+  longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
+  of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
+  length.
+
+### Drum rack tracks
+
+**＋ add slot → drum rack** adds a step sequencer of drum hits with the drum lane's features. It is dealt a kit from
+one song's hits (a kick, a snare or clap, a hat where the song has one, and up to three more), with no steps: you
+place the beats (**starter** in Edit writes a pattern if you want one). When the song lacks a kick, a snare or a hat,
+the kit finder adds the one that sounds most like the rest. Pads start on their hit and play as they are (never
+shifted to the key), on the mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay, reverb),
+and through Glue with Drums and Tops.
+
+- **The lane** shows a row a pad, each named at its left in its kind's color (kick, snare, clap, hat, shaker,
+  cymbal, tom, perc; the same colors in the Edit grid). **↕** makes it taller: a row a pad big enough to click
+  its steps right there (the same clicks as in Edit), and a pad's name plays it. ↕ again goes back to the usual
+  height. Each track remembers its height.
+- **Edit** opens the grid below the track. Steps: click for a hit, Shift-click for softer, softest and full again,
+  scroll for its strength a tenth at a time, Alt-click for a flam (a soft grace hit 20 ms before), ⌘-click to pin
+  a hit to one take. **swing** delays every other 16th; **humanize** loosens timing (up to ±12 ms) and strength
+  (up to ±15%), the same every time round and in the export. **×2** doubles the cycle (1, 2, 4 bars) with the
+  pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
+- **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
+  is kept with the rack and is the pad's name when exported), two dice: **song** (another hit of that kind from the
+  same song, or the one that sounds most like the kit when the song has no more) and **other** (another hit of
+  that kind from any other song in the library), level, mute and remove. Click the pad's sample name (▸) for its
+  settings: its kind, the start and end (drag the lines on its picture, **to the hit**, **from 0**, **full
+  length**), tune (tape-style), decay, choke group, **takes (round robin)** (in turn or shuffled, ▶ each, ★ makes
+  one the pad's own, unpin, takes off), **copy steps** and **paste steps** (onto any pad of any rack), and **build a
+  kit around this**.
+- **The kit finder** (**build a kit around this** on a pad, **complete the kit** for the whole kit) lists hits for
+  each kind that sound recorded alike: ▶ hear, ≈ steer toward one, ✕ the next one, ＋ add it, ‹ and **↻ more** to
+  page, **also kinds you have** for alternatives, **take the first of each** to put them in (in place of the pad
+  of that kind, its steps kept, or as new pads).
+- **+ pad** searches your drum hits (by kind, artist or song); a rack holds 16 pads. A drum loop in the results
+  (search "loop") **slices into pads**: the loop cut at its hits, a pad a hit on its step. **from a sketch**
+  copies in the drum lane of a saved sketch: pads, pattern, swing, humanize, flams, trims, tune, decay, choke
+  groups and takes.
+- **Beats** (at the bottom of Edit) keeps a rack you like for another mashup.
+  - **save beat** stores the kit (each pad's sample and sound settings) and the pattern (steps, strengths, flams,
+    pins, length, swing, humanize) under a name, with the tempo it was made at. Saving under a name already used
+    asks before replacing it.
+  - The list shows this rack's kit first (outlined; the same samples in any order count as the same kit), then the
+    kits that share the most of its pads, then the rest. **name kit** names a kit once for all its beats, and new
+    beats on it are named after it.
+  - On each beat: **▶** tries it on this track (**keep**, or **back to my rack**). **use pattern** keeps this rack's
+    pads and gives each the steps of the beat's pad with the same sample, else one of the same kind, and says which
+    of the beat's pads had nowhere to go and which of yours went silent. **use beat** puts in its pads and pattern.
+    **rename** and **×** (delete) ask first. Each change is a step of ↶ ↷ and undo.
+  - **drum rack from a saved beat** beside **＋ add slot** starts a new rack track with a beat.
+- **The cycle** is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time.
+- **Dealing:** the track's die and **all** deal another kit and keep every beat you placed. Each pad with steps comes
+  back as a pad of the same kind with the same steps, strengths, flams, name, choke group and level, playing the
+  new kit's drum of that kind (or the kit finder's when the new kit has none). The kit's other pads come empty
+  (**Keep on "all"** keeps the rack). It has no harmony, so the fit and the best-fits lists pass over it.
+- Snapshots, undo, ↶ ↷, duplicate and saving keep everything. In **▶ play strip** it comes in, changes and goes out
+  with its layer's transition like any other layer, playing its pattern as one loop rendered on the server. For the
+  Live set, see [export to Ableton](#export-to-ableton).
+
+### Shaping and splicing
+
+- **Splice pieces…** (in **⋯**) builds the part from pieces of its song played one after the other.
+  - Set each piece's bar and length (whole bars; ½ and 1½ are in the menu, and 12.5 as a bar means the middle of
+    bar 12). Add one with **＋ piece** or by **⌥-clicking** the waveform (**⌥⇧** for a half bar), drag a block to
+    reorder (or use ←), remove with ✕.
+  - A piece can play backwards (**rev**), take twice or half as long (**2× long**, **½× long**, its pitch kept), or
+    play several times over (**×2**, **×3**…: a loop within the loop). **＋ rest** adds a bar of silence.
+  - A strip shows what plays, left to right, each piece in its own color; the song's waveform shows where each comes
+    from in the same color, and the play line goes through them in turn.
+  - **Crossfade** blends every join (and where the loop comes round): each piece runs on a moment into its song,
+    fading out under the next.
+  - Moving the loop, or **one stretch again**, drops the splice.
+- **Play it as a one-shot** (in **⋯**) turns the part into a one-shot track: the same audio, placed on steps of a
+  cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp. ↶ brings the
+  loop back.
+- **Fade in and fade out.** Each Drums, Tops, Bass, Vocals and Other track can fade in at the start of its loop and
+  out at its end, every time round, like a clip's fades in a DAW.
+  - Drag the small white handle at the loop's top-left corner to the right for a fade in, or the one at the
+    top-right corner to the left for a fade out. The faded part is dimmed and the line shows the level. Fades snap
+    to quarter beats (hold **Shift** for sixteenths of a beat). On a splice they are set in Shape only.
+  - Fades are in beats so they stay in time with the loop when you change the tempo. The level follows a straight
+    line, the fades together are never longer than the loop, and the effects (delay, reverb) ring on after a fade
+    out as they do after any sound.
+  - A new part from the die keeps the track's fades. Snapshots, saves, undo, duplicates and Layers keep them.
+- **Shape** (after the track's effects) on a Drums, Tops, Bass, Vocals or Other track opens a panel under it: the
+  loop as you hear it, start to end, with **fade in** and **fade out** sliders (0 up to the loop's length, in
+  quarter beats, each following the handle as you drag it), **◀ reverse**, **▶ hear it** (the loop once, as it
+  plays) and **done**.
+- **◀ reverse** plays the whole loop backwards.
+  - The order is: the loop as it plays (its bars, or a splice's pieces with their own **rev**, stretches, repeats
+    and crossfades, and the pitch areas), then the whole of it mirrored, then the fades, then the effects. So a
+    splice A B C plays C B A, each piece backwards (a piece already backwards plays forwards), and the fade in is
+    always at the start of what you hear.
+  - Pitch areas stay with the audio they shift: they are set on the loop as it plays forwards, and their bands stay
+    where they were.
+  - In the song's waveform the loop keeps its place, with a **◀ reversed** tag; the play line runs back through it,
+    and the fade in is the handle at the loop's right end. The splice panel still edits the pieces in their forward
+    order and says the loop is reversed.
+  - The track keeps reverse for a new part from the die, as it keeps its fades, and the die and **Best fits** then
+    judge each part as it will sound, backwards. Snapshots, saves, undo, duplicates and Layers keep it (a reversed
+    part is a layer of its own).
+  - Each Shape change (reverse on or off, a fade set) is a step of the track's **↶ ↷**, and going back to an earlier
+    part brings back the direction and fades it had. **Play it as a one-shot** turns it into the one-shot's own
+    **◀ reverse**.
+- **Pitch areas on one-shot, vocal one-shot and pad tracks** move the track, or part of it, to another pitch.
+  - **Pitch** (beside Shape) opens the choices for the whole cycle. For a part only, drag across the waveform under
+    the steps or along the bar numbers (or **Shift-drag** across the steps) to choose an area, snapped to 16ths. Hold
+    **⌥** as you start the drag for a quarter of a 16th, to catch one syllable or note. A Shift-click on a single
+    step still sets how much of the piece it plays.
+  - A menu below the track lists where the area can go: every shift from -12 to 12 semitones, each named by the
+    chord (or note) the sample plays moved there, with its place in the key (Ab, III in F minor; Db, bII in C) and
+    its shift, best fit with the other tracks first.
+  - The fit follows the sample note by note: what it plays at each moment (where its hits, trim, warp and tape
+    speed put it, and its delay's echoes) against what the other tracks you hear play then. So a sung line is judged
+    as a line and a held note counts for the chord it is held over. A note on a chord tone, or a fifth, third or
+    sixth from one, fits; a 9th or 11th fits fairly; a semitone or a tritone from what sounds does not; notes
+    outside the key count a little against.
+  - The pitch it plays at now stays first unless another fits clearly better, shifts down go a little ahead of
+    shifts up, and far shifts (an octave changes the sound, not the harmony) fall behind. The best 8 show, with
+    **as it is** wherever it ranks; **all 25** lists every shift.
+  - The **free** boxes take any shift from -12 to 12 semitones, with cents on top (2 st and 25 ct is +2.25 st; 0 st
+    and -40 ct is -0.4 st), and **clear** puts the area back. Picking a chord sets whole semitones and puts the
+    cents back to 0. Chord names and the fit go by the nearest semitone (an area at +0.4 st still plays the chord it
+    played), while the sound is shifted by the exact amount.
+  - The area shows as a band on the track; click it to change it. In its menu, **start** and **end** move either end
+    a quarter step at a time, the area going with them. A fine area is named by the points it begins and ends at
+    (1.3.1½: bar 1, beat 3, halfway into its first 16th).
+  - An area shifts the part of the sound that lies under it and leaves its timing alone. Each shift is rendered;
+    until the render has come, a moment, it plays faster or slower instead. A hit starts at the pitch of the area it
+    starts in and, held or just ringing, changes pitch where an area begins or ends, going on from where the sample
+    had got to, with a short crossfade. A pad held on its seamless loop is shifted tape-style. With **warp**, each
+    shift gets its own render, which plays as soon as it has come.
+  - The fit tint under the bars and the other tracks' fit follow the areas. A new sample from the die drops them
+    (another sample has another chord); a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
+- **Pitch areas on Bass, Vocals and Other tracks.**
+  - **Pitch** (at the end of the track's effects row) opens the choices for the whole loop. For a part only,
+    **Shift-drag** along the waveform inside the loop, snapped to beats (Shift-click: one beat); a plain drag still
+    moves the loop.
+  - The choices are every shift from -12 to 12, named by where the chord the area's bars hold most lands (an area
+    across a chord change names them all; they move together), scored with the same fit as **Best fits**.
+  - The part is rendered again with the area at its pitch, the same length, with a 30 ms crossfade at each edge; the
+    old loop plays until the new one is ready. The area shows as a band along the bottom of the loop (on a splice,
+    wherever the pieces play those beats); click it to change it.
+  - Moving or resizing the loop or the splice keeps the areas on the same beats of the loop (cut to its new length);
+    a new part from the die or another take drops them. **Play it as a one-shot** does not carry them over yet. Not
+    yet: drum tracks.
+
+### Snapshots and the play strip
+
+- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it
+  back; while playing, what plays carries on and the snapshot comes in on the next bar line, from its top. **↻**
+  replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too.
+- The snapshot you are on keeps your work: what you change is written into it when you move on (to another snapshot,
+  the play strip, a save or an export), or at once with **↻**. **📸** makes the changes a new snapshot instead and
+  leaves the one you were on as it was. Clicking the snapshot you are on again drops the changes (with an undo).
 - **▶ play strip** shows two snapshots side by side, every slot of both, with the transition between them: for each
   layer that differs a style (filter handoff or crossfade), the bars it changes over, and its own slider. The
   **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot,
   makes the transition over its bars and moves on by itself. The design is in [docs/plans/blend.md](plans/blend.md).
-- **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo and
-  shifted by the smallest interval to the key.
-- **Harmony fit** compares the pitched parts' notes bar by bar after shifting (100% = the same notes). New parts are
-  picked to fit.
+
+### Layers
+
+- **Favorite and dislike on a track:** every track has a heart and a thumbs-down beside its song.
+  - The heart keeps the track's part in **Layers** and likes it. On a stem track it teaches the recommendations to
+    deal more parts like this one; on a one-shot, vocal one-shot or pad track it also stars the sample in your
+    library, as in the Samples tab.
+  - The thumbs-down is the dislike: fewer parts like this one on a stem track, not-for-me for a library sample.
+  - A dislike takes a favorite back, and a second click on either takes it back. A small box opens after a favorite
+    to tag it there and then; it closes by itself if you leave it.
+- **Layers** (the button in the top bar, with how many you have) opens a panel at the right with the parts you
+  favorited, grouped by what they are: Drums, Tops, Bass, Vocals, Other, One-shots, Vocal shots, Pads and Racks. Each
+  layer keeps its part as it was when you favorited it: the song's bars, splice and pitch areas, or the sample with
+  its steps, trim and shape, or the rack's pads and pattern, with its effects. Favoriting the same part again updates
+  it rather than adding another.
+  - **Find one:** type in the search box (names, songs, tags), or click tags at the top to show only the layers that
+    have all of them (click again to drop one).
+  - **On each layer:** **▶** plays it once at the mixer's tempo, in its own key. **put in** puts it in a track of its
+    kind: an empty one, else the first one that isn't locked (↶ on that track goes back to what was there), else a
+    new track. **＋ track** always adds a new track. Either way it follows the mashup's tempo and key, as any part you
+    put in does.
+  - **＋ tags** or **edit tags** adds tags (Enter after each; the ones you have used are offered as you type; tags are
+    kept in lowercase) and removes them (×). **rename** names it (Enter). The heart unfavorites it: it leaves the
+    panel and the track's heart goes off. Its name and tags are kept in case you favorite it again.
+  - Layers are kept in the library's database (the `mash_layers` table), so they are there in every mashup.
+
+### Export to Ableton
+
+**⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo.
+[What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
+
+- **Scenes and arrangement.** In Session View each snapshot is a scene (A, B, C…; without snapshots, one scene),
+  each part a clip in its track's slot looping over its own bars. A slot that isn't in a snapshot, or is muted only
+  there, is an empty slot with its stop button, so launching the scene sounds like recalling the snapshot. A slot
+  muted throughout keeps its clips on a muted track. A snapshot's own level becomes the clip's gain. The set can
+  instead lay the snapshots end to end in the Arrangement (4, 8 or 16 bars each, with a marker each), or both.
+- **Where it goes.** It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton
+  samples folder. Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside
+  it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual
+  place (for example on an external drive; it is the `mashups` line of the config file). Folders of earlier exports
+  can be moved there in Finder. Exporting again under the same name writes new part files (named by their content)
+  and leaves the old ones in the parts folder.
+- **Effects** come along one of two ways (the **?** beside the choice explains them).
+  - **effects as Live devices** (the default) sets Live's own devices to match, fitted to the mixer by measuring
+    them in Live. On each track that uses them: an EQ Eight, a Delay, and a Hybrid Reverb playing the mixer's own
+    impulse response with the mixer's filters in it, its own EQ off. A track with both delay and reverb sits them
+    side by side in a Delay & Reverb rack (Dry, Delay and Reverb chains, as the mixer runs them). Harmonics become a
+    rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). With **GLUE** on, Drums
+    and Tops go into a group track with a Compressor; with **MASTER** on, the Main track gets an EQ Eight and two
+    Compressors, its fader at -0.9 dB. You can change all of it in Live. It is close, not identical (the echoes are
+    a little duller around 4 to 5 kHz; the compressors keep their own pace), and the devices are set as each track
+    first plays.
+  - **effects rendered** writes EQ, delay and reverb into each part's audio exactly as you hear them here, the
+    echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
+    harmonics, glue or master.
+  - **dry**, or FX switched off, leaves them out. The ducks and the blends between snapshots are not exported.
+- **Fades** become a Utility first on the track and, on each of its clips, an envelope on the Utility's Gain (Clip
+  View, Envelopes, Utility, Gain) that fades in and out every time the clip loops, so you can change them in Live.
+  With **effects rendered** they are in the audio instead.
+- **Reverse:** Live has no reverse switch to set, so a track played backwards (**◀ reverse** in Shape) is exported as
+  reversed audio in the clip's file, its fades after it as the editable envelope.
+- A loop that starts on a half bar is exported from that half bar.
+- **Pitch areas** on stem tracks are rendered into the parts, as you hear them here (**areas rendered**). **areas
+  editable** instead writes each as a step in the clip's Transposition envelope (Clip View, Envelopes, Clip,
+  Transposition), which you can move or change in Live (an area with cents is written as its exact value, such as
+  2.25). Live's Complex Pro warping then does the shift, so it sounds different.
+- **Drum rack tracks** become, by default, a MIDI track with Live's Drum Rack (**racks as Drum Racks**, shown only
+  when the mashup has one).
+  - A pad for each of yours, named after it, playing a copy of its sample with its start and end, tune, decay,
+    level, mute and choke group, and a pad for each take on the notes after it.
+  - Each snapshot's pattern is a MIDI clip with every hit at its exact time (swing, humanize, flams) and its
+    strength as the velocity, so you can edit both in Live.
+  - The pads' levels, velocities and decays are set to how Live's Drum Sampler was measured to play them, so the
+    rack sounds as it does here (within about a dB).
+  - The level an audio track keeps in its clips' gain (the make-up for the delay's and reverb's Dry/Wet, a
+    snapshot's own level) is a Utility right after the Drum Rack.
+  - **racks as Drum Racks, groove editable** (beside the other export choices, with a **?**) puts the notes on the
+    grid instead and the swing in a groove in the set's Groove Pool ("DigitalCrate swing 25%"). The groove's Timing
+    then changes the swing in Live (100% as here, 0% straight) and its Random the humanize (Live's own randomness,
+    set to the same spread as yours at the set's tempo). A rack swung more than 50% can't be a groove in Live: its
+    swing stays in its notes, and the export says so. Without a groove to build on, the groove form keeps the timing
+    in the notes.
+  - **racks as audio** writes the pattern as an audio loop rendered as the mixer plays it, the safe choice if Live
+    refuses the set; with takes every kind of clip runs until they line up again (up to 6 cycles).
+  - With **effects rendered**, or a Live without a factory Drum Rack, racks are audio, and the message says so.
+
+### How Mashup works
+
 - **How the dice picks:** each candidate part scores by the starting guesses (how active it is, how little it has to
-  be stretched and shifted, how well its notes fit what's playing, how still its harmony is, and how close its sound is
-  to the stems you kept rather than threw out, with its own song left out), plus your taste model's score for the
+  be stretched and shifted, how well its notes fit what's playing, how still its harmony is, and how close its sound
+  is to the stems you kept rather than threw out, with its own song left out), plus your taste model's score for the
   stem's sound and its song: what you starred in the library and kept in Mashup. The taste term decides the order;
   how widely the dice spreads its deals over the best songs is as before (it would otherwise keep dealing the same
   few songs you like most).
@@ -408,6 +524,7 @@ Hover over the song for the full name and why that part was picked.
   clears it. (Before, a part re-rolled away was dealt again and re-rolled again 118 times out of 127.)
 - **It learns:** 👍 and 👎 rate the whole combination; a part you throw out within seconds counts a little against
   it, one you keep or lock a little for it. These feed the taste model (refitted in the background).
+- The model switch for the dice is on the Taste page (see [Taste](#taste)).
 
 ## Chords
 
@@ -460,18 +577,25 @@ an Ableton Drum Rack (`.adg`).
 
 - Learns from ★, ✕, collections and what you've heard, and from the stems you keep or throw out in Mashup.
 - **How recommendations work:** one shared taste model ranks "for you", the crate, discover, sets, Fits my track,
-  drum kits, Mashup's one-shots and pads, the edit suggestions' judge, and adds its say to the Mashup dice. It is a
-  Bayesian model of the sound you like (CLAP embeddings, with a smooth nonlinear term), the sample's type and
-  measurements, and each song's and artist's own lift, shrunk by how much songs differ. A favorite counts yes; a
-  sample you heard and didn't star counts no; one you never heard counts nothing. A stem you kept in Mashup is evidence
-  about the same taste, weighted by how far Mashup choices follow it. It knows how sure it is: **discover** is a draw
-  from that uncertainty, so a sound it hasn't seen you rate gets a fair chance. It refits in the background (10-15 s)
-  after you rate or listen; meanwhile the previous fit serves, so **why this?** and the Taste page can lag a fresh
-  rating by a few seconds. **Today's vibe** still uses the earlier model, which
-  weighs recent listening.
-- **The switch:** on the Taste page, under *Which model deals*, `samples` is **new** (the shared model) or **old**
-  (the earlier blend), and `mashup` is **new** (guesses + taste), **w0** (the guesses alone) or **old** (the weights
-  learned before, which measured no better than chance). Saved in `_data/reco/settings.json`.
+  drum kits, Mashup's one-shots and pads, the edit suggestions' judge, and adds its say to the Mashup dice.
+  - It is a Bayesian model of the sound you like (CLAP embeddings, with a smooth nonlinear term), the sample's type
+    and measurements, and each song's and artist's own lift, shrunk by how much songs differ.
+  - A favorite counts yes; a sample you heard and didn't star counts no; one you never heard counts nothing. A stem
+    you kept in Mashup is evidence about the same taste, weighted by how far Mashup choices follow it.
+  - It knows how sure it is: **discover** is a draw from that uncertainty, so a sound it hasn't seen you rate gets a
+    fair chance.
+  - It refits in the background (10-15 s) after you rate or listen; meanwhile the previous fit serves, so **why
+    this?** and the Taste page can lag a fresh rating by a few seconds.
+  - **Today's vibe** still uses the earlier model, which weighs recent listening.
+- **The switch:** on the Taste page, under *Which model deals*:
+  - `samples` is **new** (the shared model) or **old** (the earlier blend).
+  - `mashup` is **new** (guesses + taste), **w0** (the guesses alone) or **old** (the weights learned before, which
+    measured no better than chance).
+  - `fit` (one-shots and pads) is **new** (the sample's notes against each bar's chords and the key) or **old** (the
+    sample's chroma against the bars').
+  - `stemfit` (stem parts) is **new** (half each bar's chord, half the notes its bars play), **chords** (each bar's
+    chord alone) or **old** (the bars' chroma, pitched stem tracks only).
+  - Saved in `_data/reco/settings.json`.
 - **What is logged:** every Mashup deal is an impression (what else was on offer, each one's chance, the model that
   dealt it); what became of each part (replaced, kept, saved, rated…) is an outcome. The "for you" and discover
   rankings the page is served are logged too, once per ranking (the top 50 with their scores and the model). This is
@@ -531,9 +655,9 @@ Finds new music to sample on YouTube. Nothing enters the library until you press
 ## Export
 
 To `Ableton User Library/Samples/DigitalCrate/…` with an `_info.csv`, optionally conformed to a key and tempo, with
-MIDI for tonal samples and a Drum Rack (drum hits start on the hit; the first 92 samples). Samples with a sustain loop get it baked in,
-stored in the WAV (the `smpl` chunk most samplers read), and a Simpler preset (`.adv`) next to them that holds on the
-loop while a key is down. From the CLI:
+MIDI for tonal samples and a Drum Rack (drum hits start on the hit; the first 92 samples). Samples with a sustain loop
+get it baked in, stored in the WAV (the `smpl` chunk most samplers read), and a Simpler preset (`.adv`) next to them
+that holds on the loop while a key is down. From the CLI:
 `digitalcrate export --favorites --rack --key Fm --bpm 124`.
 
 ## Keyboard and MIDI
@@ -579,9 +703,10 @@ flowchart LR
   position (normalized cross-correlation), checked for level and timbre, and the seam's spectral jump is measured;
   a short crossfade is baked in when needed. About 55% of sustained samples loop cleanly.
 - **Separation grain:** a sample cut from a stem is compared with the original mix at the same spot; a separation
-  mask that flickers from frame to frame between 1 and 8 kHz is the watery "musical noise" separators leave. Grainy cuts
-  are tagged and rank lower, and `grain --recut` cuts them again with Demucs's fine-tuned model (`htdemucs_ft`, which
-  mining now uses: far less grainy in blind listening) in place, keeping favorites and sketches pointing at them.
+  mask that flickers from frame to frame between 1 and 8 kHz is the watery "musical noise" separators leave. Grainy
+  cuts are tagged and rank lower, and `grain --recut` cuts them again with Demucs's fine-tuned model (`htdemucs_ft`,
+  which mining now uses: far less grainy in blind listening) in place, keeping favorites and sketches pointing at
+  them.
 - **Takes:** samples of one song that don't overlap and are of similar length group when they are the same drum
   type and close in sound (drums), share at least half their sung words (vocals), or (keys, strings, pads and
   melodies, as one family) sound nearly alike and play the same notes, or play the same notes with a similar sound
@@ -599,24 +724,30 @@ flowchart LR
 ```text
 scan [--root DIR]                  catalog the music folder
 scout                              rank tracks for sample-worthy material
-process [filters]                  --artist A --match S --genre G --all --top N --drum-only --reprocess --build
+process [filters]                  --artist A --match S --genre G --all --top N [--for vocals|pads|rnb]
+                                   --drum-only --reprocess --mashup --words --build
 drums --top N                      mine percussion
 build                              moods, compatibility, kits, folder views, Browser.html
 serve [--port 8765] · open · app   the app
 firstrun [--mine N]                what the setup page runs
+status                             how many tracks are in each state
 trash [--empty]                    deleted samples
 taste                              how well the taste model predicts you (reco eval --task sample_taste --quick)
 reco eval [--task T] [--quick]     every recommender on held-out data (read-only); reco eval --show, reco log
-ingest URL|FILE|FOLDER [--drums]   add a source and mine it
+ingest URL|FILE|FOLDER [--drums]   add a source and mine it (--no-mashup: don't keep its stems for Mashup)
 export --favorites|--kit K|--ids … [--rack] [--key Fm --bpm 124]
 backup [--install] [--restore ZIP]
-ytscout "query" [--mode voice|pads|guided]
+ytscout "query" [--mode voice|pads|guided]   also --more VIDEO_ID, --auto (the daily finds)
 styles · lyrics · credits          whole-library passes
+notes [--limit N]                  measure one-shots' and pads' notes and tuning, for Mashup's harmony fit
+policy                             apply the source policy to every track
 loops [--redo]                     find sustain loops in pads, drones and held chords
 pads [--redo] [--no-move]          label chords of sustained samples; move non-pads to Strings & Orchestral
 pads --mine [--limit N]            look at mined songs again for pads only (adds, removes nothing)
 grain [--recut]                    score stem samples for separation grain; --recut: cut grainy ones again
-stems [--random N] [--limit N]     prepare songs for Mashup (favorites' sources + N random)
+stems [--random N] [--limit N]     prepare songs for Mashup (favorites' sources + N random, 40 by default)
+stems --new-artists · FOLDER …     songs by artists Mashup lacks; every mined song under these folders
+stems --tops-only · --chords-only  Tops, or chords and keys, for songs already prepared
 sections [--limit N]               song sections (needs All-In-One)
 reloop [--fix]                     re-cut older loops onto downbeats
 ```
@@ -640,10 +771,11 @@ Setup saves folders to `~/.config/digitalcrate/digitalcrate.toml`; a `digitalcra
 `digitalcrate.example.toml`) or `DIGITALCRATE_MUSIC` / `DIGITALCRATE_LIBRARY` / `DIGITALCRATE_ABLETON_SAMPLES` override
 it. A `[genres]` table fixes wrong genre tags. Mashup's render cache (`_data/stems/cache`) is kept under 6 GB, least
 recently used files deleted first and made again when needed: `render_cache_gb` in the config file or
-`DIGITALCRATE_RENDER_CACHE_GB` changes it (0: no cap). Thresholds: `digitalcrate/config.py`. Models:
+`DIGITALCRATE_RENDER_CACHE_GB` changes it (`DIGITALCRATE_RENDER_CACHE_GB=0`: no cap). Thresholds: `digitalcrate/config.py`. Models:
 [`models/README.md`](../models/README.md). `tools/gifs.py` regenerates the GIFs (`DIGITALCRATE_HIDE="Artist"` leaves an
 artist out). `tools/perf.py` times page load, every tab and opening a saved mashup; run it against a mirror of your
 library (`perf.py mirror`, then `perf.py serve`), which reads your audio but can't write to the library.
 
 Jobs the app starts run below it: library passes at the lowest CPU and disk priority, ingest and scouting a step
-higher, mining runs just under the app, so playing and browsing stay quick while they work.
+higher, mining runs just under the app, so playing and browsing stay quick while they work. One heavy job (mining,
+ingest, scouting) and one library pass run at a time; others wait their turn.
