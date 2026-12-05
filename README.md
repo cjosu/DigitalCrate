@@ -8,7 +8,7 @@
 clean moments (exposed vocals, pads, chords, textures, drum hits), tags them by key, tempo, instrument and mood, and
 gives you a studio to find, combine and shape them before they go into Ableton Live.
 
-https://github.com/user-attachments/assets/42a0b90b-c872-4abe-b986-054e2f5639db
+https://github.com/user-attachments/assets/6406cee2-f2c2-48e7-9744-504504cb812e
 
 - **Mine** vocals, pads, chords, melodies, textures and drums from your own music.
 - **Find** sounds by category, key or mood, by describing them, or by what fits a track you're making.
