@@ -4631,7 +4631,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(p._request===request&&owns()){delete p._request;p._loading=false}
   }
  }
- function sync(){
+ function sync(retry){
+  if(!retry)MX._syncTry=0;  // (each new sync gets its own retries; only the timer's own retry spends them)
   splitKits();
   const token=++syncId,want=state(),current=()=>token===syncId;
   const task=(async()=>{let failed=false;
@@ -4653,7 +4654,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     // a sync that failed (the server busy, a dropped connection) or left a part without its audio is tried again, a
     // few times, further apart each time: else the part stayed silent until the next edit. Any newer sync takes over.
     const short=failed||MX.order.some(id=>{const p=MX.slots[id];return has(p)&&!p.pads&&(!p.buf||p.err)});
-    if(!short)MX._syncTry=0;else if((MX._syncTry||0)<3){const k=MX._syncTry=(MX._syncTry||0)+1;setTimeout(()=>{if(current())sync()},800*2**k)}}
+    if(!short)MX._syncTry=0;else if((MX._syncTry||0)<3){const k=MX._syncTry=(MX._syncTry||0)+1;setTimeout(()=>{if(current())sync(true)},800*2**k)}}
   })();
   syncing=task.then(()=>{if(!current())return syncing});
   return syncing;

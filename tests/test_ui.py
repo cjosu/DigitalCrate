@@ -5311,8 +5311,10 @@ def test_requests_that_get_no_answer_are_tried_again(site, page):
         route.continue_()
     page.route("**/api/stems/pick", drop)
     page.route("**/api/stems/info", drop)
-    page.evaluate("window._was=CRATE.MX.slots.vocals;CRATE.mxRoll('vocals',true)")
-    page.wait_for_function("(p=>p!==_was&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=30000)
+    page.evaluate("CRATE.MX._syncTry=3")                 # (retries spent by earlier syncs: a new one gets its own)
+    # (a named song, not the dice: in this small library the dice can find no other vocal that fits, and deal nothing)
+    page.evaluate("window._was=CRATE.MX.slots.vocals;CRATE.mxRoll('vocals',true,[901,902,903].find(t=>t!==_was.track))")
+    page.wait_for_function("(p=>p!==_was&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=90000)
     assert dropped == {"pick": 0, "info": 0}
 
 def test_undo_and_redo_pressed_together_take_turns(site, page):
