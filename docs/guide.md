@@ -2,6 +2,8 @@
 
 Everything the [README](../README.md) skips. The small **?** buttons in the app explain features in place too.
 
+New to it? The [3-minute video](../README.md) at the top of the README shows the main features with sound.
+
 ## Contents
 
 - [First session](#first-session)
