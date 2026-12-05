@@ -568,7 +568,10 @@ def test_hovering_a_row_lays_the_native_grip_over_it(page):
 
     page.mouse.move(rows[1]["x"], rows[1]["y"])                                        # the next row
     assert _wait(page, lambda: len(sent) == 2)
-    assert sent[1]["path"] == rows[1]["path"] and sent[1]["grip"][1] == rows[1]["g"][1] - rows[1]["y"]
+    # the row under the pointer now (the list can re-sort after it loads, so the copy above may name another sample)
+    under = page.evaluate(f"""(()=>{{const r=document.elementFromPoint({rows[1]['x']},{rows[1]['y']}).closest('.row[data-i]'),g=r.querySelector('.grip').getBoundingClientRect();
+        return {{path:S[+r.dataset.i][F.path],gy:g.top}}}})()""")
+    assert sent[1]["path"] == under["path"] and sent[1]["grip"][1] == under["gy"] - rows[1]["y"]
 
     page.evaluate("document.querySelector('main').scrollTop+=40;document.querySelector('main').dispatchEvent(new Event('scroll'))")
     assert _wait(page, lambda: len(sent) == 3) and sent[2] == {"hide": True}
