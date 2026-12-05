@@ -811,7 +811,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                 reverb=req.get("reverb") if isinstance(req.get("reverb"), dict) else None,
                                                 to=req.get("to") or None, extras=req.get("extras"),
                                                 glue=req.get("glue", True) is not False, master=req.get("master", True) is not False,
-                                                racks=req.get("racks") if req.get("racks") in ("audio", "groove") else "midi"))
+                                                racks=req.get("racks") if req.get("racks") in ("audio", "groove") else "midi",
+                                                hold=req.get("hold"), trans=req.get("trans") if isinstance(req.get("trans"), list) else None))
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))

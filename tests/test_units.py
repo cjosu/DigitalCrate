@@ -795,6 +795,131 @@ def test_mashup_exports_session_scenes(tmp_path, monkeypatch, stems_scratch):
         stems.export("Unit mash", 100, "C", [A], reveal=False, layout="clips")
 
 
+def test_strip_run_is_planned_as_the_play_strip_plays():
+    """The strip's run (mix/strip.py), as studio.js's BL and PB play it: rows by slot (same, change, enter, exit,
+    empty), a layer's settings from its own transition or the nearest earlier one (else filter handoff over it all),
+    every snapshot held `hold` bars then the transition over its own bars, ending on the last after its hold; a part's
+    span from its window in to its window out, a cut at the midpoint with a short ramp, and a layer that stays carries
+    on (its level glides)."""
+    from digitalcrate.mix import strip as S
+    shot = lambda **kw: dict(dict(stem="oneshot", sample="Vocals/x.wav", steps=[0, 8], n=1, every=1, db=0), **kw)
+    part = lambda **kw: dict(dict(stem="bass", track=1, bar0=4, n=4, k=1, off=0, db=-2), **kw)
+    A = dict(order=["os", "bass", "pad"], roles={}, slots=dict(os=shot(), bass=part(), pad=shot(stem="pad", steps=[0])))
+    B = dict(order=["os", "bass", "pad"], roles={}, slots=dict(os=shot(db=-6), bass=part(db=-8), pad=shot(stem="pad", steps=[0], mute=True)))
+    C = dict(order=["os", "bass", "pad"], roles={}, slots=dict(os=shot(db=-6), bass=part(bar0=8), pad=shot(stem="pad", steps=[])))
+    rows = S.strip_rows(A, B)
+    assert [(r["id"], r["kind"]) for r in rows] == [("os", "change"), ("bass", "same"), ("pad", "exit")]  # a one-shot's level is a change
+    assert [r["kind"] for r in S.strip_rows(B, C)] == ["same", "change", "empty"]                     # no steps: absent
+    trans = [dict(bars=4, layers=dict(os=dict(style="xfade", win="second"))), dict(bars=3, layers={})]
+    assert S.strip_trans(trans, 0, rows)["layers"] == dict(os=dict(style="xfade", win="second"), pad=dict(style="filter", win="all"))
+    assert S.strip_trans(trans, 1, S.strip_rows(B, C)) == dict(bars=8, layers=dict(bass=dict(style="filter", win="all")))  # 3: not a length
+    assert S.hold_of(16) == 16 and S.hold_of(None) == 8 and S.hold_of(5) == 8
+    trans[1] = dict(bars=2, layers=dict(bass=dict(style="xfade", win="cut")))
+    P = S.strip_plan([A, B, C], trans, 4, 100)
+    assert P["starts"] == [0, 32, 56] and P["end"] == 72 and P["hold"] == 4
+    assert [(t["start"], t["end"], t["label"]) for t in P["trans"]] == [(16, 32, "A › B"), (48, 56, "B › C")]
+    sp = P["spans"]
+    assert set(sp) == {(0, "os"), (0, "bass"), (0, "pad"), (1, "os"), (1, "bass"), (2, "os"), (2, "bass")}
+    assert (sp[0, "os"]["start"], sp[0, "os"]["end"], sp[0, "os"]["out"]) == (0, 32, (24, 32, "xfade", False))
+    assert (sp[1, "os"]["start"], sp[1, "os"]["ins"]) == (24, (24, 32, "xfade", False))
+    assert sp[0, "bass"]["end"] == 32 and sp[0, "bass"]["glide"] == (16, 32, -6) and sp[1, "bass"]["cont"] == 0
+    cut = 0.03 * 100 / 60
+    assert sp[1, "bass"]["out"] == (52, 52 + cut, "xfade", True) and sp[2, "bass"]["start"] == 52
+    assert sp[0, "pad"]["out"] == (16, 32, "filter", False) and sp[2, "os"]["cont"] == 1 and sp[2, "os"]["end"] == 72
+    lanes = S.strip_lanes(sp)
+    assert lanes[0, "os"] == 0 and lanes[1, "os"] == 1 and lanes[2, "os"] == 1      # (it carries on where it is)
+    assert lanes[0, "bass"] == lanes[1, "bass"] == 0 and lanes[2, "bass"] == 1
+    two = {(0, "x"): dict(start=0, end=10, cont=None), (1, "x"): dict(start=20, end=30, cont=None)}
+    assert S.strip_lanes(two) == {(0, "x"): 0, (1, "x"): 0}                         # one after the other: one track
+    assert S.strip_lanes(two, sig=lambda k: k[0]) == {(0, "x"): 0, (1, "x"): 1}     # devices set another way: another
+    # the envelopes: a crossfade's cosine out, the glide's level, the filter handoff's cutoff and edges, a cut's ramp
+    val = lambda ev, t: float(np.interp(t, [e[0] for e in ev], [e[1] for e in ev]))
+    g = S.strip_envelopes([sp[0, "os"]])["gain"]
+    assert g[0] == (S.ENV_START, 1.0) and abs(val(g, 28) - np.cos(np.pi / 4)) < 1e-9 and g[-1] == (32, 0.0)
+    g = S.strip_envelopes([sp[0, "bass"], sp[1, "bass"]])["gain"]
+    assert abs(val(g, 24) - 10 ** (-3 / 20)) < 1e-9 and (32, 10 ** (-6 / 20)) in g and (32, 1.0) in g   # glides, then B's own level
+    assert abs(val(g, 52 + cut / 2) - 0.5) < 1e-9 and g[-1][1] == 0
+    e = S.strip_envelopes([sp[0, "pad"]])
+    assert e["lp"] is None and e["hp"][0] == (S.ENV_START, S.HP_PARK) and abs(val(e["hp"], 24) - 20 * 1000 ** 0.5) < 1e-6
+    assert e["hp"][-1] == (32, S.HP_PARK) and val(e["gain"], 16.8) == 1.0 and abs(val(e["gain"], 31.6) - 0.5) < 1e-9
+    e = S.strip_envelopes([sp[2, "bass"]])
+    assert e["gain"][0] == (S.ENV_START, 0.0) and e["gain"][1] == (52, 0.0) and e["gain"][-1] == (72, 1.0) and e["hp"] is None
+
+
+def test_livecal_compares_a_strip_bounce_with_the_strip(tmp_path):
+    """livecal.analyze_strip: a bounce of the strip export against the strip's render, lined up (the bounce 5 ms
+    late), brought to one level (the bounce 6 dB down), then bar by bar between the locators: a bar that differs
+    stands out, the rest match."""
+    import soundfile as sf
+    from digitalcrate import livecal
+    rng = np.random.default_rng(3)
+    bpm, sr = 120.0, 8000
+    bar = int(2.0 * sr)
+    ref = rng.standard_normal((6 * bar, 2)) * 0.1
+    bounce = np.concatenate([np.zeros((40, 2)), ref * 0.5])[:6 * bar]   # 40 samples: 5 ms late
+    bounce[4 * bar + 100:5 * bar] = rng.standard_normal((bar - 100, 2)) * 0.05   # bar 5: something else
+    sf.write(tmp_path / "b.wav", bounce, sr); sf.write(tmp_path / "r.wav", ref, sr)
+    r = livecal.analyze_strip(tmp_path / "b.wav", tmp_path / "r.wav", bpm, [(0, "A"), (8, "A › B"), (16, "B")], 24, sr=sr)
+    assert r["lag_ms"] == 5.0
+    assert [(x["name"], x["bars"]) for x in r["stretches"]] == [("A", [1, 2]), ("A › B", [3, 4]), ("B", [5, 6])]
+    assert r["stretches"][0]["corr_min"] > 0.99 and abs(r["stretches"][0]["level_db"]) < 0.3
+    assert r["worst"][0][0] == 5 and r["worst"][0][2] < 0.2
+
+
+def test_mashup_exports_the_strip_as_it_plays(tmp_path, monkeypatch, stems_scratch):
+    """layout "strip": the play strip's run in the Arrangement. Clips where each part sounds, their loops in phase
+    with bar 1; a second track where a slot's parts overlap; a Blend Utility first on every track, its Gain automated
+    (crossfades, a cut, a level that glides) and a Blend filter EQ Eight where a part is handed over by filter;
+    locators at each snapshot and transition; the loop brace over the run, no scenes."""
+    import xml.etree.ElementTree as ET
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    trans = [dict(bars=4, layers=dict(bass=dict(style="xfade", win="cut"))), dict(bars=2, layers={})]
+    dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
+    r = stems.export("Unit mash", 100, "C", [A, B, C], reveal=False, layout="strip", hold=4, trans=trans)
+    assert (r["layout"], r["scenes"], r["tracks"], r["clips"]) == ("strip", 0, 5, 7)
+    assert r["strip"] == dict(hold=4, bars=18, transitions=2, tracks=1)
+    ls = _live_set(dest / r["als"])
+    assert [(l.find("Time").get("Value"), l.find("Name").get("Value")) for l in ls.iter("Locator")] == \
+        [("0", "A"), ("16", "A › B"), ("32", "B"), ("48", "B › C"), ("56", "C")]
+    assert (ls.find("Transport/LoopStart").get("Value"), ls.find("Transport/LoopLength").get("Value")) == ("0", "72")
+    assert len(ls.find("Scenes")) == 8                                          # (the template's, untouched)
+    tr = [t for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+    names = [t.find("Name/EffectiveName").get("Value") for t in tr]
+    assert [n.split(" ")[0] for n in names] == ["Drums", "Other", "Tops", "Bass", "Bass"] and names[4].endswith("(2)")
+    v = lambda c, p: c.find(p).get("Value")
+    clips = [[(c.get("Time"), v(c, "CurrentEnd"), v(c, "Loop/LoopEnd"), v(c, "Loop/StartRelative")) for c in t.iter("AudioClip")] for t in tr]
+    cut = f"{24 + 0.05:g}"
+    assert clips[0] == [("0", "32", "16", "0"), ("32", "56", "16", "0")]       # drums: A, then B carrying on (out by filter)
+    assert clips[1] == [("0", "32", "16", "0")] and clips[2] == [("0", "32", "16", "0")]   # other (muted in B) and tops: out
+    assert clips[3] == [("0", cut, "16", "0"), ("52", "72", "8", "4")]         # bass A, cut at 24; C from the cut at 52, in phase
+    assert clips[4] == [("24", "52.05", "16", "8")]                           # bass B on the second track, 8 beats into its loop
+    assert abs(float(v(next(tr[0].iter("AudioClip")), "SampleVolume")) - 1) < 1e-6   # (the snapshot's level: the clip gain, as ever)
+    for t in tr:
+        devs = list(t.find("DeviceChain/DeviceChain/Devices"))
+        user = [d.find("UserName").get("Value") if d.find("UserName") is not None else "" for d in devs]
+        assert "Blend" in user and user.index("Blend") <= 1                   # first, or after the Blend filter
+        assert t.find("DeviceChain/Mixer/Speaker/Manual").get("Value") == "true"
+    env = lambda t: {e.find("EnvelopeTarget/PointeeId").get("Value"): [(float(x.get("Time")), float(x.get("Value"))) for x in e.iter("FloatEvent")]
+                     for e in t.find("AutomationEnvelopes/Envelopes")}
+    def lane(t, path, user="Blend"):
+        d = next(d for d in t.find("DeviceChain/DeviceChain/Devices") if d.find("UserName") is not None and d.find("UserName").get("Value") == user)
+        return env(t)[d.find(f"{path}/AutomationTarget").get("Id")]
+    val = lambda ev, x: float(np.interp(x, [e[0] for e in ev], [e[1] for e in ev]))
+    g = lane(tr[0], "Gain")                                                    # drums: B is 6 dB down, gliding over A › B
+    assert abs(val(g, 24) - 10 ** (-3 / 20)) < 1e-6 and abs(val(g, 33) - 1) < 1e-9 and g[-1] == (56, 0)
+    hp = lane(tr[0], "Bands.0/ParameterA/Freq", "Blend filter")                 # out by filter handoff over B › C
+    assert hp == lane(tr[0], "Bands.1/ParameterA/Freq", "Blend filter") and abs(val(hp, 52) - 632.456) < 1e-2 and hp[-1] == (56, 10)
+    filt = next(d for d in tr[0].find("DeviceChain/DeviceChain/Devices") if d.tag == "Eq8" and d.find("UserName").get("Value") == "Blend filter")
+    assert [filt.find(f"Bands.{j}/ParameterA/Mode/Manual").get("Value") for j in range(2)] == ["1", "1"]
+    assert filt.find("Bands.2/ParameterA/IsOn/Manual").get("Value") == "false"
+    g = lane(tr[4], "Gain")                                                    # bass B: in at the cut, out at the next
+    assert g[0][1] == 0 and abs(val(g, 24.025) - 0.5) < 1e-6 and val(g, 40) == 1 and abs(val(g, 52.025) - 0.5) < 1e-6
+    targets = [e.get("Id") for e in ls.iter() if als_pointee(e.tag) and e.get("Id")]
+    assert len(targets) == len(set(targets)) and max(map(int, targets)) < int(ls.find("NextPointeeId").get("Value"))
+    with pytest.raises(ValueError):
+        stems.export("Unit mash", 100, "C", [A], reveal=False, layout="stripes")
+
+
 def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatch, stems_scratch):
     """Pitch areas in the Live export. By default they are rendered into the part (another file than the part without
     them) and every clip is in Beats mode, which plays a file at its own tempo untouched. areas="live": the part is the
@@ -3543,7 +3668,7 @@ def test_ingest_takes_several_folders(monkeypatch, tmp_path):
 
 
 def test_saved_mashups_list_names_and_open_one_with_its_state(monkeypatch, tmp_path):
-    """The Mashup menu gets names and dates only; a mix's state (readied by as_saved, which measures its parts) comes
+    """The Mashup menu gets names, dates and counts only; a mix's state (readied by as_saved, which measures its parts) comes
     when it's opened, by name. full: every one with its state, as the route answered before."""
     import sqlite3
     from digitalcrate import stems
@@ -3555,9 +3680,11 @@ def test_saved_mashups_list_names_and_open_one_with_its_state(monkeypatch, tmp_p
     monkeypatch.setattr(stems, "as_saved", lambda st: readied.append(st["bpm"]) or dict(st, ready=True))
     stems.save_mix("older", dict(bpm=90, slots={}))
     stems._db().execute("UPDATE stem_mixes SET updated_at='2020-01-01 00:00:00'").connection.commit()
-    stems.save_mix("newer", dict(bpm=120, slots={}))
+    stems.save_mix("newer", dict(bpm=120, slots={"a": {}, "b": {}}, snaps=[{}, {}, {}]))
     menu = stems.mixes()
-    assert [m["name"] for m in menu] == ["newer", "older"] and all(set(m) == {"name", "updated_at"} for m in menu)
+    assert [m["name"] for m in menu] == ["newer", "older"]
+    assert all(set(m) == {"name", "updated_at", "tracks", "snaps"} for m in menu)   # (counts, read without the states)
+    assert [(m["tracks"], m["snaps"]) for m in menu] == [(2, 3), (0, 0)]
     assert readied == []
     one = stems.mixes("older")
     assert len(one) == 1 and one[0]["state"] == dict(bpm=90, slots={}, ready=True) and readied == [90]

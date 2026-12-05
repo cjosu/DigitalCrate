@@ -79,12 +79,17 @@ def as_saved(state):
 
 
 def mixes(name=None, full=False):
-    """The saved combinations, newest first: names and dates (the menu), or with each one's state ready to open (full,
-    or the one called name). Readying a state measures its parts (as_saved): too slow to do for all of them to list."""
+    """The saved combinations, newest first: names, dates and how many tracks and snapshots each has (the menu), or with
+    each one's state ready to open (full, or the one called name). Readying a state measures its parts (as_saved): too
+    slow to do for all of them to list. (The counts are read by SQLite, without loading the states here.)"""
     con = _mixes(_db())
     if name is None and not full:
-        return [dict(name=r["name"], updated_at=r["updated_at"])
-                for r in con.execute("SELECT name, updated_at FROM stem_mixes ORDER BY updated_at DESC")]
+        return [dict(name=r["name"], updated_at=r["updated_at"], tracks=r["tracks"], snaps=r["snaps"])
+                for r in con.execute(
+                    "SELECT name, updated_at,"
+                    " CASE WHEN json_valid(state) THEN (SELECT count(*) FROM json_each(state, '$.slots')) END AS tracks,"
+                    " CASE WHEN json_valid(state) THEN coalesce(json_array_length(state, '$.snaps'), 0) END AS snaps"
+                    " FROM stem_mixes ORDER BY updated_at DESC")]
     q, args = ("SELECT * FROM stem_mixes WHERE name=?", (name,)) if name is not None else \
         ("SELECT * FROM stem_mixes ORDER BY updated_at DESC", ())
     return [dict(name=r["name"], state=as_saved(json.loads(r["state"])), updated_at=r["updated_at"])

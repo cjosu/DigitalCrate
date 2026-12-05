@@ -145,9 +145,15 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
   track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
 - **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo and
   shifted by the smallest interval to the key.
-- **💾 save** keeps a named combination (open it again from the menu next to it). Saving under the name of another
-  saved combination, or over one saved again elsewhere (another window) since you opened it, asks first. **↺ revert**
-  and **🗑** act on the combination you opened; 🗑 asks *sure?*.
+- **💾 save** keeps a named combination. Saving under the name of another saved combination, or over one saved again
+  elsewhere (another window) since you opened it, asks first. **↺ revert** and **🗑** act on the combination you
+  opened; 🗑 asks *sure?*.
+- **Opening a saved mix:** the button next to 💾 save shows the open one's name; click it for a list of every saved
+  mix, the most recently saved first, each with its tracks, snapshots and when it was saved. Versions of a mix
+  ("name (dub)", "name 2", "name 3") are one row that opens to them, and saves made without a name ("Mix" and a date)
+  are one dimmed row. Type to search (across every version); **↑ ↓** and **Enter** open one, **→ ←** show or hide a
+  row's versions, **Esc** closes. The open mix is marked with ●. Opening another drops unsaved changes (the list
+  says so when there are any).
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
   a change. **⌘S** saves.
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
@@ -467,6 +473,16 @@ and through Glue with Drums and Tops.
   there, is an empty slot with its stop button, so launching the scene sounds like recalling the snapshot. A slot
   muted throughout keeps its clips on a muted track. A snapshot's own level becomes the clip's gain. The set can
   instead lay the snapshots end to end in the Arrangement (4, 8 or 16 bars each, with a marker each), or both.
+- **As the strip plays.** With two snapshots or more, the layout menu has **as the strip plays**: the play strip on
+  auto, once through, as one continuous Arrangement. Each snapshot is held for the strip's hold, each transition
+  takes its own bars, and every layer changes with its own style and bars, as the strip plays it. The run ends on
+  the last snapshot after its hold (auto stops there; it does not go back to the first). A part's clip runs only
+  where it sounds, its loop in step with bar 1, so clips overlap where a blend does; a slot gets a second track for
+  that (named with "(2)"), or when its parts need their effects set another way. Every track starts with a **Blend**
+  Utility whose Gain automation is the blend: crossfades, a cut's short ramp, and a level that glides on a layer that
+  stays. A filter handoff also gets a **Blend filter** EQ Eight with automated cutoffs. Both come before the track's
+  effects, so reverb and delay ring on after a part has gone. There is a locator at each snapshot and at each
+  transition, and the loop brace spans the whole run. A muted part plays nowhere, as in the strip.
 - **Where it goes.** It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton
   samples folder. Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside
   it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual

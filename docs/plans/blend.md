@@ -87,8 +87,31 @@ trans: [ { bars, layers: { slot: { style, win } } } ]     trans[i] is between sn
 autoHold: 4 | 8 | 16                               auto's hold; absent (older saves) = 8
 ```
 
-The Live export has no auto: its Arrangement lays the snapshots end to end at its own length (4, 8 or 16 bars), and
-transitions and the hold are not in it.
+**8. The Live export, as the strip plays** (`layout="strip"`; the code is `mix/strip.py`, mirroring `BL.diffSnaps`,
+`BL.transFor`, `BL.layerPos` and `BL.blendAt`). The run auto plays once through, laid out in the Arrangement:
+- Each snapshot is held `autoHold` bars, then its transition takes its own bars. The run ends on the last snapshot
+  after one hold. Auto stops there, so the export does not wrap back to the first snapshot.
+- Every loop is in phase with bar 1, as the strip's clock is (each clip's start offset is its place in the run, modulo
+  its loop).
+- A part's clip runs from where its layer starts to move in to where it has moved out. A cut ends the old part 30 ms
+  after the midpoint and starts the new one at the midpoint. A layer that stays is one clip per snapshot on the same
+  track, back to back.
+- Live plays one clip at a time on a track, so a slot gets a second track where its outgoing and incoming parts
+  overlap, or where its devices must be set another way (its EQ, delay, reverb or harmonics differ).
+- **Blend** (a Utility, first on every track, after a Drum Rack) carries the blend's gain as automation: equal power
+  for a crossfade, the 5% edges for a filter handoff, a straight 30 ms ramp for a cut, and a layer's level gliding in
+  dB where its audio stays (the clip's gain then carries the next snapshot's level).
+- **Blend filter** (an EQ Eight, only on a track with a filter handoff) has two 12 dB low cuts and two 12 dB high cuts
+  at Q 0.71, the strip's two Butterworth stages each way. Their cutoffs sweep 20 Hz to 20 kHz and are parked at
+  10 Hz and 22 kHz otherwise.
+- Both come before the track's effects, as the strip's blend comes before its chain, so reverb and delay tails ring
+  on. Breakpoints are written every 16th note along each curve.
+- There is a locator at each snapshot and at each transition ("A › B"), and the loop brace spans the run.
+- Not carried: the EQ, delay and reverb of a layer that stays but glides between two settings (its track keeps the
+  first, and the result's note names it), the duck's switch at the midpoint, and hands on the sliders.
+
+The other layouts have no auto: the Arrangement layout lays the snapshots end to end at its own length (4, 8 or 16
+bars), without the transitions or the hold.
 
 ## Words on the screen
 
@@ -110,10 +133,10 @@ transitions and the hold are not in it.
 - Two bass lines playing different notes still clash in a crossfade. The filter handoff or a cut is for that.
 - The duck follows the drums' low end, whatever is in it: a low tom ducks the bass too.
 - Parts are rendered again at whatever the mixer's tempo is. Far from the tempo they were chosen at, they stretch badly.
-- Playback only: a strip cannot be bounced or exported yet.
+- A strip cannot be bounced here. Its Live set ("as the strip plays") can be bounced in Live.
 
 ## Left for later
 
-A bounce and a Live set of a strip (the audio graph and the maths already take the audio context as a parameter),
+A bounce of a strip here (the audio graph and the maths already take the audio context as a parameter),
 tempo or key changes inside a strip, reordering snapshots, rules per role, stepping-stone parts pulled from the
 library, filter resonance and sweep direction, curve shapes.

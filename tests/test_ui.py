@@ -1332,7 +1332,7 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     assert page.evaluate("CRATE.MX.saved.some(m=>m.name==='ui mix')&&CRATE.MX.saved.every(m=>!('state' in m))")
     asked = []
     page.on("request", lambda r: asked.append(r.post_data) if r.url.endswith("api/stems/saved") else None)
-    page.select_option("#mxload", "ui mix")
+    _open_saved(page, "ui mix")
     page.wait_for_function(f"CRATE.MX.slots['{stem}']&&CRATE.MX.slots['{stem}'].track===902&&CRATE.MX.slots['{stem}'].buf", timeout=120000)
     assert any(json.loads(d or "{}").get("name") == "ui mix" for d in asked)
     page.evaluate(f"CRATE.TR.setLoop('{stem}',CRATE.MX.slots['{stem}'].bar0,2)")
@@ -1436,7 +1436,7 @@ def _mixer(site, page, bpm=100):
 
 
 # the mixer's slots as a failure message shows them
-_MX_STATE = """({on:CRATE.MX.on,toast:document.getElementById('toast').textContent,log:window.__toasts||null,
+_MX_STATE = """({on:CRATE.MX.on,toast:document.getElementById('toast').textContent,
   slots:Object.fromEntries(CRATE.MX.order.map(s=>{const p=CRATE.MX.slots[s];return [s,p&&{role:CRATE.MX.roles[s],track:p.track,sample:p.sample,
   bar0:p.bar0,n:p.n,buf:!!p.buf,loading:p._loading,key:p._key,req:p._request&&p._request.key,err:p.err}]}))})"""
 
@@ -1547,6 +1547,14 @@ def _roll(page, slot, track):
     """Put this prepared song's best-fitting bars into a slot, and wait until they are loaded."""
     page.evaluate(f"CRATE.mxRoll('{slot}', true, {track})")
     page.wait_for_function(f"CRATE.MX.slots['{slot}']&&CRATE.MX.slots['{slot}'].track==={track}&&CRATE.MX.slots['{slot}'].buf&&!CRATE.MX.slots['{slot}']._loading", timeout=120000)
+
+
+def _open_saved(page, name):
+    """Open a saved mix from the opener: its button, the name typed into its search, then its row."""
+    page.click("#mxload")
+    page.fill("#mxoq", name)
+    page.click(f'#mxopen [data-mxo="{name}"]')
+    page.wait_for_selector("#mxopen", state="detached")
 
 
 def _loaded(page):
@@ -1917,7 +1925,7 @@ def test_auto_hold_is_saved_with_the_mix(site, page):
     assert state["autoHold"] == 16
     page.evaluate("CRATE.MX.autoHold=8")
     page.wait_for_function("document.querySelector('#mxload')")
-    page.select_option("#mxload", name)                                         # open it again
+    _open_saved(page, name)                                                    # open it again
     page.wait_for_function("n=>CRATE.MX.autoHold===16&&CRATE.MX.name===n", arg=name, timeout=20000)
     page.evaluate("CRATE.mxPlay(false)")
     page.click("#snplay")
@@ -1928,6 +1936,34 @@ def test_auto_hold_is_saved_with_the_mix(site, page):
     _reload_with(page, old)                                                     # a save from before the hold: 8
     page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.MX.snaps&&CRATE.MX.snaps.length===3)", timeout=30000)
     assert page.evaluate("[CRATE.MX.autoHold,CRATE.PB.hold]") == [8, 8]
+    page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
+
+
+def test_export_as_the_strip_plays(site, page):
+    """⇩ Ableton laid out "as the strip plays" (in the menu with two snapshots or more): the bars menu goes, the request
+    carries the mix's hold and transitions, and the set that comes back is the strip's run."""
+    from digitalcrate import als
+    saved = _shot_strip(site, page, hold=16)
+    assert page.evaluate("[...document.querySelectorAll('#mxexlay option')].map(o=>o.value)") == ["session", "arrangement", "both", "strip"]
+    page.select_option("#mxexlay", "strip")
+    page.wait_for_function("document.querySelector('#mxexbars')&&document.querySelector('#mxexbars').hidden")
+    sent = []
+    def _go(route):
+        body = json.loads(route.request.post_data)
+        sent.append(body)
+        route.continue_(post_data=json.dumps(dict(body, reveal=False)))   # (no Finder window)
+    page.route("**/api/stems/export", _go)
+    page.click("#mxexport")
+    page.wait_for_function("/Live set|export failed/.test(document.querySelector('#toast').textContent)", timeout=180000)
+    page.unroute("**/api/stems/export")
+    ex = sent[0]
+    assert ex["layout"] == "strip" and ex["hold"] == 16 and ex["trans"] == saved["trans"] and len(ex["sections"]) == 3
+    try:
+        als.template()
+    except FileNotFoundError:
+        return                                                                  # (no Live here to build the set from)
+    toast = page.inner_text("#toast")
+    assert "the strip's run in the arrangement: 3 snapshots held 16 bars each, 2 transitions, 52 bars in all" in toast, toast
     page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
 
 
@@ -2638,7 +2674,7 @@ def test_a_stem_track_fades_in_and_out(site, page):
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
     page.wait_for_function("!CRATE.MX.slots.vocals")
-    page.select_option("#mxload", "fade mix")
+    _open_saved(page, "fade mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s", timeout=120000)
     assert page.evaluate("[CRATE.MX.slots.vocals.fadein,CRATE.MX.slots.vocals.fadeout,CRATE.MX.snaps[0].slots.vocals.fadein]") == [2, 1, 2]
     assert page.evaluate("CRATE.MX.slots.vocals._s.src.buffer!==CRATE.MX.slots.vocals.buf")
@@ -2732,7 +2768,7 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
     page.wait_for_function("!CRATE.MX.slots.vocals")
-    page.select_option("#mxload", "back mix")
+    _open_saved(page, "back mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals.back===true", timeout=120000)
     page.wait_for_function(mirrored)
     # Layers: a part played backwards is its own layer, and comes back backwards
@@ -3664,6 +3700,23 @@ def test_octave_toggle_after_snapshot_recall_keeps_other_bars_history(site, page
     assert page.evaluate(p + ".hk") == "oct"
 
 
+def test_a_trim_drag_goes_on_through_a_redraw(site, page):
+    """A redraw in the middle of a trim drag (a render landing replaces the canvas) doesn't end it or throw the piece
+    to the sample's end: the drag carries on over the new canvas."""
+    _mixer(site, page)
+    slot = _one_shot(page)
+    _loaded(page)
+    box = page.locator(f'canvas[data-mxtrim="{slot}"]').first.bounding_box()
+    y = box["y"] + box["height"] / 2
+    page.mouse.move(box["x"] + 0.3 * box["width"], y); page.mouse.down()
+    page.mouse.move(box["x"] + 0.4 * box["width"], y, steps=2)
+    page.evaluate("render()")                                                        # (the mixer drawn again)
+    page.mouse.move(box["x"] + 0.7 * box["width"], y, steps=4); page.mouse.up()
+    page.wait_for_function("id=>!!CRATE.MX.slots[id].trim", arg=slot, timeout=10000)
+    a, b = page.evaluate("id=>CRATE.MX.slots[id].trim", slot)
+    assert abs(a - 0.3) < 0.02 and abs(b - 0.7) < 0.02
+
+
 def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
     _mixer(site, page)
     slot = _one_shot(page)
@@ -3677,8 +3730,9 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
       p.buf=buf;p.trim=null;p.off=p.ct=0;p._hc=await BLEND.harmMeasure(buf,'oct');
       CRATE.TR.set(id,'harm',100);
     }""", slot)
-    _loaded(page)                                                                    # (a redraw under the drag loses it)
+    _loaded(page)
     canvas = page.locator(f'canvas[data-mxtrim="{slot}"]').first
+    canvas.wait_for(state="visible")
     box = canvas.bounding_box()
     y = box["y"] + box["height"] / 2
     page.mouse.move(box["x"] + 1, y)
@@ -4731,9 +4785,82 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     page.fill("#mxname", "kept"); page.click("#mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     page.evaluate("CRATE.MX.snapSel=null")
-    page.select_option("#mxload", "kept")
+    _open_saved(page, "kept")
     page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.bass.buf", timeout=120000)
     page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
+
+
+def test_saved_mix_opener_groups_versions_and_searches(site, page):
+    """Saved mixes open from a panel under a button. Versions of a mix ("name (dub)", "name 2") make one row that
+    opens to them, saves without a name one dimmed row, newest edit first, each with its tracks and when it was
+    saved. Typing searches across them; the arrows and Enter open one; Esc closes."""
+    r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
+    assert "STEMS OK" in r.stdout, r.stderr[-2000:]
+    def put(name, slots=None, snaps=None):
+        mix = dict(v=5, bpm=100, key="", order=list(slots or {}), roles={}, slots=slots or {}, snaps=snaps or [])
+        body = json.dumps(dict(name=name, mix=mix, expected="", state={})).encode()
+        urllib.request.urlopen(urllib.request.Request(site["base"] + "api/stems/save", data=body, method="POST"))
+    for name in ["opener alpha", "opener alpha (dub)", "opener beta 2", "Mix 1/2/2026, 3:04:05 PM", "opener beta 3",
+                 "opener alpha (long)"]:
+        put(name)
+    put("opener gamma", slots={"a": {"stem": "bass"}, "b": {"stem": "drums"}}, snaps=[{}])   # (listed, not opened)
+    page.click("#tabM")
+    page.wait_for_selector("#mxload")
+    _loaded(page)
+    page.click("#mxload")
+    page.wait_for_selector("#mxoq:focus")
+    page.wait_for_function("document.querySelectorAll('#mxopen .mxorow').length>=4")
+    keys = lambda: page.eval_on_selector_all("#mxopen .mxorow", "R=>R.map(r=>r.dataset.mxofam?'+'+r.dataset.mxofam:r.dataset.mxo)")
+    assert keys()[:4] == ["opener gamma", "+opener alpha", "+opener beta", "+ unnamed"]   # newest edit first
+    assert "dim" in page.get_attribute('#mxopen .mxorow.fam:nth-child(4)', "class")
+    gamma = page.inner_text('#mxopen [data-mxo="opener gamma"]')
+    assert "2 tracks · 1 snapshot" in gamma and ("just now" in gamma or "min ago" in gamma)
+    assert "3" in page.inner_text('#mxopen [data-mxofam="opener alpha"] .mxocount')
+    # a family opens to its versions, newest first
+    page.click('#mxopen [data-mxofam="opener alpha"]')
+    assert keys()[1:5] == ["+opener alpha", "opener alpha (long)", "opener alpha (dub)", "opener alpha"]
+    page.click('#mxopen [data-mxofam="opener alpha"]')
+    assert "opener alpha (dub)" not in keys()
+    # a search lists every match, flat
+    page.fill("#mxoq", "dub")
+    assert keys() == ["opener alpha (dub)"]
+    page.fill("#mxoq", "opener")
+    assert len(keys()) == 6 and not any(k.startswith("+") for k in keys())
+    # the keys: ↓ and Enter open one; it's then the button's name and marked in the panel
+    page.fill("#mxoq", "opener beta")
+    assert keys() == ["opener beta 3", "opener beta 2"]
+    page.keyboard.press("ArrowDown")
+    assert "act" in page.get_attribute('#mxopen [data-mxo="opener beta 2"]', "class")
+    page.keyboard.press("Enter")
+    page.wait_for_function("CRATE.MX.name==='opener beta 2'&&CRATE.MX.opened==='opener beta 2'&&!document.querySelector('#mxopen')", timeout=20000)
+    assert "opener beta 2" in page.inner_text("#mxload")
+    page.click("#mxload")
+    page.wait_for_selector("#mxoq:focus")
+    assert "cur" in page.get_attribute('#mxopen [data-mxo="opener beta 2"]', "class")   # (its family starts open)
+    assert "cur" in page.get_attribute('#mxopen [data-mxofam="opener beta"]', "class")
+    # → and ← open and close a family; Esc clears the search, then closes
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowRight")
+    assert "opener alpha (dub)" in keys()
+    page.keyboard.press("ArrowLeft")
+    assert "opener alpha (dub)" not in keys()
+    page.fill("#mxoq", "zzz")
+    assert page.inner_text("#mxopen .mxoempty") == "No saved mix matches."
+    page.keyboard.press("Escape")
+    assert page.input_value("#mxoq") == "" and len(keys()) >= 4
+    page.keyboard.press("Escape")
+    page.wait_for_selector("#mxopen", state="detached")
+    assert page.evaluate("document.activeElement.id") == "mxload"
+    # a click elsewhere closes it; the mouse opens a version
+    page.click("#mxload")
+    page.wait_for_selector("#mxopen")
+    page.click("#mxbpm")
+    page.wait_for_selector("#mxopen", state="detached")
+    page.click("#mxload")
+    page.click('#mxopen [data-mxofam="opener alpha"]')
+    page.click('#mxopen [data-mxo="opener alpha (dub)"]')
+    page.wait_for_function("CRATE.MX.name==='opener alpha (dub)'&&!document.querySelector('#mxopen')", timeout=20000)
+    page.evaluate("CRATE.mxPlay(false)")
 
 
 def test_tracks_are_rated_where_they_play(site, page):
@@ -5168,6 +5295,25 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.keyboard.down("Alt"); page.mouse.down(); page.mouse.up(); page.keyboard.up("Alt")
     page.wait_for_function("(p=>p.cut&&p.cut.length===2)(CRATE.MX.slots.other)", timeout=30000)
 
+
+def test_requests_that_get_no_answer_are_tried_again(site, page):
+    """A request that gets no answer (the connection dropped: "Failed to fetch", as on a slow CI runner) is sent again,
+    and a sync that still fails is tried again a little later: the part dealt meanwhile still gets its audio, rather
+    than staying undealt or silent until the next edit."""
+    _mixer(site, page)
+    dropped = {"pick": 1, "info": 3}                   # (info: once more than the request's own tries, so the sync's)
+
+    def drop(route):
+        k = route.request.url.split("?")[0].rsplit("/", 1)[1]
+        if dropped.get(k):
+            dropped[k] -= 1
+            return route.abort()
+        route.continue_()
+    page.route("**/api/stems/pick", drop)
+    page.route("**/api/stems/info", drop)
+    page.evaluate("window._was=CRATE.MX.slots.vocals;CRATE.mxRoll('vocals',true)")
+    page.wait_for_function("(p=>p!==_was&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=30000)
+    assert dropped == {"pick": 0, "info": 0}
 
 def test_undo_and_redo_pressed_together_take_turns(site, page):
     """⌘Z then ⌘⇧Z at once, while the undo still renders: the redo waits for it, so the area ends up back, rendered,

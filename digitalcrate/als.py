@@ -1158,6 +1158,54 @@ def _slots(csl, n):
         csl.append(s)
 
 
+def blend_devices(blend):
+    """The play strip's blend on a track (stems.export's "strip" layout): a "Blend filter" EQ Eight when the track
+    hands a part over by filter (bands 1 and 2 a 12 dB low cut each, 3 and 4 a 12 dB high cut each, Q 0.71: two
+    Butterworth stages each way, the strip's 24 dB an octave; parked at 10 Hz and 22 kHz), then a "Blend" Utility.
+    blend: {gain, lp, hp}, each [(beat, value)] with the starting value first (lp / hp may be None). -> [devices]"""
+    out = []
+    if blend.get("lp") or blend.get("hp"):
+        bands = ([(1, blend["hp"][0][1], 0.0, 0.7071)] * 2 if blend.get("hp") else []) + \
+                ([(6, blend["lp"][0][1], 0.0, 0.7071)] * 2 if blend.get("lp") else [])
+        e = eq8(bands)
+        _set(e, "UserName", "Blend filter")
+        out.append(e)
+    u = utility(blend["gain"][0][1])
+    _set(u, "UserName", "Blend")
+    out.append(u)
+    return out
+
+
+def blend_targets(devs, blend):
+    """[(automation target id, events)] for blend_devices' parameters (after _insert has numbered them)."""
+    out = []
+    if len(devs) == 2:
+        k = 0
+        for side in ("hp", "lp"):
+            if blend.get(side):
+                for j in (k, k + 1):
+                    out.append((devs[0].find(f"Bands.{j}/ParameterA/Freq/AutomationTarget").get("Id"), blend[side]))
+                k += 2
+    out.append((devs[-1].find("Gain/AutomationTarget").get("Id"), blend["gain"]))
+    return out
+
+
+def _automate(track, targets):
+    """Arrangement automation on a track: targets [(automation target id, [(beat, value)])], the first event at
+    Live's far-before-the-start time holding the starting value, as Live writes an envelope."""
+    envs = track.find("AutomationEnvelopes/Envelopes")
+    for target, events in targets:
+        env = ET.SubElement(envs, "AutomationEnvelope", Id=str(len(envs)))
+        ET.SubElement(ET.SubElement(env, "EnvelopeTarget"), "PointeeId", Value=str(target))
+        auto = ET.SubElement(env, "Automation")
+        ev = ET.SubElement(auto, "Events")
+        for k, (t, val) in enumerate(events):
+            ET.SubElement(ev, "FloatEvent", Id=str(k), Time=_num(t), Value=_num(val))
+        tv = ET.SubElement(auto, "AutomationTransformViewState")
+        ET.SubElement(tv, "IsTransformPending", Value="false")
+        ET.SubElement(tv, "TimeAndValueTransforms")
+
+
 def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None, arrangement=True, groups=(), main=None):
     """The Mashup export as a Live set: clips in the Arrangement, in Session View, or both.
     tracks: [{label, category, volume (linear, 1 = 0 dB), mute, solo (the track's solo button), drums,
@@ -1250,11 +1298,16 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             _set(dc, "Mixer/SoloSink", "true")  # the track's solo button
 
         devs, util, fader = [], None, None
+        bl = tr.get("blend")
+        bdevs = blend_devices(bl) if bl else []   # (the strip's blend: first, before the effects; after a Drum Rack)
+        if rk is None:
+            devs.extend(bdevs)
         if tr.get("fades") and rk is None:   # (a stem track's fade in and out: a Utility its clips' envelopes move)
             fader = utility(1.0)
             devs.append(fader)
         if rk is not None:  # a drum rack: the Drum Rack, then a Utility where an audio track has its clips' gain
             devs.append(drum_rack(rk["pads"], dest))
+            devs.extend(bdevs)
             if rk.get("gain") is not None:
                 util = utility(rk["gain"])
                 devs.append(util)
@@ -1274,6 +1327,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             devs.append(convolver(rv["ir"], dest, rv["wet"], level=_rv_level(rv)))
         devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
+        if bl:
+            _automate(t, blend_targets(bdevs, bl))
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
         level = util.find("Gain/AutomationTarget").get("Id") if util is not None else None
         fgain = fader.find("Gain/AutomationTarget").get("Id") if fader is not None else None
@@ -1304,7 +1359,10 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         if arrangement:
             events = dc.find("MainSequencer/ClipTimeable/ArrangerAutomation/Events" if rk is not None else "MainSequencer/Sample/ArrangerAutomation/Events")
             for c in sorted(tr["clips"], key=lambda c: c["start"]):
-                events.append(ref(make(cid, c, c["start"], c["end"]), c))
+                clip = ref(make(cid, c, c["start"], c["end"]), c)
+                if c.get("offset"):   # (where in its loop it starts: in phase with the run, as the play strip plays)
+                    _set(clip, "Loop/StartRelative", _num(c["offset"]))
+                events.append(clip)
                 cid += 1
         if scenes is not None:
             for seq in ("MainSequencer", "FreezeSequencer"):  # Live keeps both lists as long as the scene list

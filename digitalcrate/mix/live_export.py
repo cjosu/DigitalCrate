@@ -186,7 +186,8 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
-def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi"):
+def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi",
+           hold=None, trans=None):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -217,6 +218,17 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     their tracks' slots, each clip looping over its own length; a track that doesn't play in a section has an empty
     slot there with its stop button, so launching the scene silences it, as recalling the snapshot does.
     "arrangement" lays the sections end to end in the Arrangement, `bars` each, with a locator each. "both" does both.
+    "strip" lays out the play strip's run as its auto plays it once through (mix/strip.py; docs/plans/blend.md): each
+    snapshot held `hold` bars (auto's hold, saved with the mix), then each transition over its own bars with every
+    layer's style and window from `trans` (the mix's), ending on the last snapshot after its hold. A part's clip spans
+    where it sounds, its loop in phase with bar 1 as the strip's clock is; a slot gets a second track where its
+    outgoing and incoming parts overlap, or where its devices must be set another way. Each track has a "Blend"
+    Utility first (before its effects, as the strip's blend comes before them, so a reverb or delay rings on after its
+    part has gone) whose Gain automation is the blend (crossfade, filter handoff's edges, a cut's ramp) and a layer's
+    level gliding where its audio stays; a track with a filter handoff also has a "Blend filter" EQ Eight (two 12 dB
+    cuts each way, the strip's 24 dB) whose cutoffs are automated. Locators at each snapshot and each transition, the
+    loop brace over the run; no scenes. Mute and solo: a muted part does not play there (as in the strip); solo is not
+    used. The result's strip: {hold, bars, transitions, tracks (the second tracks), note}.
 
     to: where to write the set instead (a path ending in .als): the set goes there under that name, its parts in
     "<name> Parts" beside it.
@@ -320,8 +332,27 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 ir_.append(reverb_ir(rev_kind, rev_decay, sr))
             sf.write(str(g), mixfx.channel(y.T, sr, bpm, fx, ir_[0] if on["reverb"] else None).T, sr, subtype="FLOAT")
         return g
-    if layout not in ("session", "arrangement", "both"):
-        raise ValueError(f"unknown layout {layout!r}: session, arrangement or both")
+    if layout not in ("session", "arrangement", "both", "strip"):
+        raise ValueError(f"unknown layout {layout!r}: session, arrangement, both or strip")
+    plan = lanes = None
+    if layout == "strip":
+        from .. import als as _als_s
+        from .strip import strip_plan, strip_lanes
+        try:
+            _als_s.device("Utility"); _als_s.device("EQ Eight")
+        except (FileNotFoundError, KeyError, OSError) as e:
+            raise ValueError(f"the strip's blends need Live's Utility and EQ Eight: {e}")
+        plan = strip_plan(sections, trans, hold, bpm)
+
+        def lane_sig(key):   # (a track's devices are set once: parts whose effects differ go on tracks of their own)
+            si_, sid_ = key
+            p_ = (sections[si_].get("slots") or {})[sid_]
+            if not effects:
+                return None
+            fx_ = _export_fx(p_)
+            return json.dumps([fx_, max(0.0, min(1.0, float(p_.get("harm") or 0))) if "harmonics" in extras else 0,
+                               p_.get("hk") == "oct"], sort_keys=True)
+        lanes = strip_lanes(plan["spans"], lane_sig)
     from ..export import _safe
     lib = library()
     if to:  # a place and name you chose: the set there, its parts in "<name> Parts" beside it
@@ -348,10 +379,15 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 fade_note.update(ok=False, note=f"rendered: {e}")
         return fade_note["ok"]
     fade_note = {}
-    keep, solo, off_all = _export_mutes(sections)
+    if plan:   # (the strip: a part plays where the strip plays it, muted ones nowhere; no mute or solo buttons)
+        keep, solo, off_all = set(plan["spans"]), set(), set()
+    else:
+        keep, solo, off_all = _export_mutes(sections)
     for si, sec in enumerate(sections):
-        start = si * bars * 4
+        start = plan["starts"][si] if plan else si * bars * 4
         locators.append((start, sec.get("label") or "ABCDEFGH"[si % 8]))
+        if plan and si < len(plan["trans"]):
+            locators.append((plan["trans"][si]["start"], plan["trans"][si]["label"]))
         slots = sec.get("slots") or {}
         state = dict(bpm=bpm, key=key, slots={i: p for i, p in slots.items() if p and p.get("track") is not None})
         inf = info(state)["slots"]
@@ -359,6 +395,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             p = slots.get(sid)
             if not p or (si, sid) not in keep:
                 continue
+            tk = sid if not plan or not lanes[si, sid] else f"{sid}~{lanes[si, sid] + 1}"   # (the track it goes on)
             role = (sec.get("roles") or {}).get(sid) or p.get("stem") or sid
             clip_fades = None
             if role in ("oneshot", "vox", "pad"):
@@ -377,7 +414,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             elif role == "rack" and racks != "audio":  # a drum rack: a Drum Rack of its pads, its pattern as notes
                 if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
                     continue
-                reg = rack_reg.setdefault(sid, dict(pads=[], keys={}, names=set(), seen={}))
+                reg = rack_reg.setdefault(tk, dict(pads=[], keys={}, names=set(), seen={}))
                 note_of = _rack_pads_midi(p, reg, parts)
                 grooved = racks == "groove" and als_groove_fits(p.get("swing"))
                 if racks == "groove" and not grooved:
@@ -439,12 +476,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             else:
                 continue
             db = float(p.get("db") or 0)
-            if sid not in tracks:
-                order.append(sid)
-                tracks[sid] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
+            if tk not in tracks:
+                order.append(tk)
+                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
-                                   mute=sid in off_all, solo=sid in solo, **(_export_fx(p) if effects else {}))
-                roles_of[sid] = role
+                                   mute=sid in off_all, solo=sid in solo, lane=lanes[si, sid] if plan else 0,
+                                   **(_export_fx(p) if effects else {}))
+                roles_of[tk] = role
                 amount = max(0.0, min(1.0, float(p.get("harm") or 0)))
                 if "harmonics" in extras and amount > 0:
                     import soundfile as sf
@@ -458,11 +496,11 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     else:
                         y, ysr = sf.read(str(f), dtype="float64", always_2d=True)
                     comp = 1.0 if p.get("hup") else mixfx.harm_comp(y.T, mixfx.harm_path(y.T, ysr, kind), amount)
-                    tracks[sid]["harm"] = dict(kind=kind, amount=amount, gain=float(comp))
+                    tracks[tk]["harm"] = dict(kind=kind, amount=amount, gain=float(comp))
                 d = (sec.get("duck") or {}).get(sid) or {}
                 if "duck" in extras and role == "bass" and d.get("on") is not False:
-                    tracks[sid]["duck_db"] = max(0.0, min(12.0, float(d["db"]))) if d.get("db") is not None else 3.0
-            tr = tracks[sid]
+                    tracks[tk]["duck_db"] = max(0.0, min(12.0, float(d["db"]))) if d.get("db") is not None else 3.0
+            tr = tracks[tk]
             tr["names"].add(label.split(" · ")[0])
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
             # (both curves measured in Live); one after the other, the two make-ups multiply)
@@ -475,6 +513,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 makeup = 1
             tr["clips"].append(dict(file=f, start=start, end=start + bars * 4, beats=beats, gain=makeup * 10 ** ((db - tr["db"]) / 20),
                                     label=label, scene=si, pitch=[(a_ / 4, b_ / 4, sm) for a_, b_, sm in ar] if live else []))
+            if plan:   # (where the strip plays it, its loop in phase with the run's bar 1, as the strip's clock runs)
+                sp = plan["spans"][si, sid]
+                tr["clips"][-1].update(start=sp["start"], end=sp["end"], offset=sp["start"] % beats, span=sp)
             if clip_fades:
                 tr["clips"][-1]["fades"] = clip_fades
                 tr["fades"] = True
@@ -506,13 +547,37 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         tr["rack"] = dict(pads=[dict({k_: v_ for k_, v_ in q.items() if k_ != "variant"}, mute=q["variant"] in off) for q in reg["pads"]],
                           gain=None if same and abs(gains[0] - 1) < 1e-6 else gains[0])
         rk_out["pads"] += len(reg["pads"])
+    st_out = None
+    if plan:   # a slot's second track right after its first; every track's blend as automation (mix/strip.py)
+        from .strip import strip_envelopes
+        base = {tk: tk.split("~")[0] for tk in order}
+        first = {}
+        for tk in order:
+            first.setdefault(base[tk], len(first))
+        order.sort(key=lambda tk: (first[base[tk]], tracks[tk]["lane"]))
+        for tk in order:
+            tracks[tk]["blend"] = strip_envelopes([c.pop("span") for c in sorted(tracks[tk]["clips"], key=lambda c: c["start"])])
+        approx = sorted({r["stem"] for t_ in plan["trans"] for r in t_["rows"].values() if r["kind"] == "same" and effects
+                         and json.dumps(_export_fx(r["a"]), sort_keys=True) != json.dumps(_export_fx(r["b"]), sort_keys=True)})
+        st_out = dict(hold=plan["hold"], bars=plan["end"] / 4, transitions=len(plan["trans"]),
+                      tracks=sum(1 for tk in order if tracks[tk]["lane"]))
+        notes_ = []
+        if approx:
+            notes_.append(f"EQ, delay and reverb that glide on a layer that stays ({', '.join(approx)}) keep their first "
+                          "setting; its level glides")
+        if mode == "rendered":
+            notes_.append("effects rendered into the parts: their tails end with each clip")
+        if notes_:
+            st_out["note"] = "; ".join(notes_)
     out_tracks = []
     for sid in order:
         tr = tracks[sid]
         if len(tr["names"]) == 1:  # one song throughout: name the track after it
             tr["label"] = f"{tr['label']} · {next(iter(tr['names']))}"[:80]
+        if tr.get("lane"):   # (a slot's second track: where its parts overlap or its devices differ)
+            tr["label"] = f"{tr['label'][:75]} ({tr['lane'] + 1})"
         out_tracks.append(tr)
-    scenes = [nm for _, nm in locators] if layout != "arrangement" else None
+    scenes = [nm for _, nm in locators] if layout not in ("arrangement", "strip") else None
     if effects and any(t.get("send") for t in out_tracks):
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
@@ -546,7 +611,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         written["master"] = 1
     if "harmonics" in extras:
         written["harmonics"] = sum(1 for t_ in out_tracks if t_.get("harm"))
-    als = write_mashup(dest, set_name, out_tracks, float(bpm), len(sections) * bars * 4, locators, scenes=scenes,
+    als = write_mashup(dest, set_name, out_tracks, float(bpm), plan["end"] if plan else len(sections) * bars * 4, locators, scenes=scenes,
                        arrangement=layout != "session", groups=groups, main=main)
     fx = dict(mode=mode, eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
               reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
@@ -560,6 +625,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         subprocess.run(["open", "-R", str(als)])
     res = dict(dest=str(dest), als=als.name, tracks=len(out_tracks), clips=n_clips, sections=len(sections), bars=bars,
                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
+    if st_out:
+        res["strip"] = st_out
     if n_fades:   # (how many clips fade, and how: a Utility's envelope you can change in Live, or in the audio)
         res["fades"] = dict(clips=n_fades, form="rendered" if mode == "rendered" or fade_note.get("ok") is False else "envelope",
                             **({"note": fade_note["note"]} if fade_note.get("note") else {}))

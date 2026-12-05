@@ -16,6 +16,8 @@ bounce by test and reports the gains, times and frequency responses.
     python -m digitalcrate.livecal --cal4-analyze bounce.wav [manifest 4.json]        velocity laws, what else Cal 3 left
     python -m digitalcrate.livecal --fx [folder]         Calibration 7 (write_fx): the delay and reverb side by side,
     python -m digitalcrate.livecal --fx-analyze bounce.wav [manifest 7.json]          as the export writes them
+    python -m digitalcrate.livecal --strip-analyze bounce.wav strip-render.wav set.als     the strip export ("as the
+                                                         strip plays") bounced from Live, against the strip's render
 """
 import json
 import sys
@@ -1565,6 +1567,73 @@ def analyze_fx(wav, man):
     return res
 
 
+# ---------------------------------------------------------------- the strip export: a bounce against the strip
+# The Mashup export's "strip" layout (mix/strip.py) lays the play strip's run out in the Arrangement with its blends as
+# automation. Its check is a bounce of the whole run (the loop brace) from Live, set against the strip's own sound (a
+# render of the strip on auto): bar by bar, how loud each is (both brought to one level first) and how alike the two
+# waveforms are, summed up between the set's locators (each snapshot's hold, each transition).
+
+def strip_timeline(als_path):
+    """A Live set's tempo, locators [(beat, name)] and loop brace length (beats), as the strip export writes them."""
+    import gzip
+    import xml.etree.ElementTree as ET
+    ls = ET.parse(gzip.open(als_path)).getroot().find("LiveSet")
+    main = ls.find("MainTrack") if ls.find("MainTrack") is not None else ls.find("MasterTrack")
+    bpm = float(main.find("DeviceChain/Mixer/Tempo/Manual").get("Value"))
+    locs = sorted((float(l.find("Time").get("Value")), l.find("Name").get("Value")) for l in ls.iter("Locator"))
+    return bpm, locs, float(ls.find("Transport/LoopLength").get("Value"))
+
+
+def _read(path, sr):
+    import soundfile as sf
+    y, r = sf.read(str(path), dtype="float64", always_2d=True)
+    y = y.T if y.shape[1] > 1 else np.repeat(y.T, 2, 0)
+    if r != sr:
+        from scipy.signal import resample_poly
+        y = resample_poly(y, sr, r, axis=1)
+    return y[:2]
+
+
+def analyze_strip(bounce, reference, bpm, locators, length, sr=None, max_lag=0.25):
+    """A bounce of the strip export against the strip's own render. Both are brought to the same level over the run,
+    the bounce lined up with the reference (the lag that makes them most alike, within max_lag seconds), then each bar
+    compared: level (dB, bounce minus reference) and correlation (1: the same waveform). locators: [(beat, name)],
+    each the start of a stretch that runs to the next (or to length, in beats).
+    -> {lag_ms, stretches: [{name, bars: [first, last], level_db, corr_median, corr_min}], bars: [[bar, dB, corr]],
+        worst: the 8 least alike bars}"""
+    sr = int(sr or C.SR)
+    a, b = _read(bounce, sr), _read(reference, sr)
+    bar = 4 * 60.0 / float(bpm) * sr
+    n = int(round(length / 4 * bar))
+    a, b = (np.pad(x, ((0, 0), (0, max(0, n - x.shape[1]))))[:, :n] for x in (a, b))
+    m = int(min(n, 30 * sr))
+    L = int(max_lag * sr)
+    am, bm = a[:, :m].mean(0), b[:, :m].mean(0)
+    k = 1 << int(np.ceil(np.log2(2 * m)))
+    xc = np.fft.irfft(np.fft.rfft(am, k) * np.conj(np.fft.rfft(bm, k)), k)
+    lags = np.r_[np.arange(0, L + 1), np.arange(-L, 0)]
+    lag = int(lags[np.argmax(xc[lags])])    # (positive: the bounce is late)
+    a = np.roll(a, -lag, axis=1)
+    if lag > 0:
+        a[:, -lag:] = 0
+    rms = lambda x: np.sqrt((x ** 2).mean() + 1e-20)
+    a = a * rms(b) / rms(a)
+    rows = []
+    for j in range(int(length // 4)):
+        s0, s1 = int(round(j * bar)), int(round((j + 1) * bar))
+        u, v = a[:, s0:s1].ravel(), b[:, s0:s1].ravel()
+        rows.append([j + 1, round(float(20 * np.log10(rms(u) / rms(v))), 2),
+                     round(float(np.dot(u, v) / np.sqrt(np.dot(u, u) * np.dot(v, v) + 1e-20)), 3)])
+    out = []
+    edges = list(locators) + [(float(length), None)]
+    for (t0, name), (t1, _) in zip(edges, edges[1:]):
+        sel = [r for r in rows if t0 / 4 < r[0] <= t1 / 4 + 1e-9]
+        if sel:
+            out.append(dict(name=name, bars=[sel[0][0], sel[-1][0]], level_db=round(float(np.mean([r[1] for r in sel])), 2),
+                            corr_median=round(float(np.median([r[2] for r in sel])), 3), corr_min=min(r[2] for r in sel)))
+    return dict(lag_ms=round(lag / sr * 1000, 2), stretches=out, bars=rows, worst=sorted(rows, key=lambda r: r[2])[:8])
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     if a and a[0] == "--analyze":
@@ -1604,6 +1673,15 @@ def main(argv=None):
         near = [Path(a[1]).parent / f"manifest {v}.json" for v in (7, 6, 5)]   # (a bounce saved beside its set)
         m = a[2] if len(a) > 2 else next((f for f in near if f.exists()), default_dest7() / f"manifest {FX_SET}.json")
         print(json.dumps(analyze_fx(a[1], m), indent=1))
+        return
+    if a and a[0] == "--strip-analyze":
+        if len(a) < 4:
+            raise SystemExit("usage: python -m digitalcrate.livecal --strip-analyze bounce.wav strip-render.wav set.als")
+        bpm, locs, length = strip_timeline(a[3])
+        res = analyze_strip(a[1], a[2], bpm, locs, length)
+        if "--full" not in a:
+            res.pop("bars")
+        print(json.dumps(res, indent=1))
         return
     if a and a[0] == "--rack":
         f = write_rack(a[1] if len(a) > 1 else None)

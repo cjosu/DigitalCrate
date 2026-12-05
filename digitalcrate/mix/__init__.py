@@ -12,8 +12,9 @@ Each module imports only from the ones above it in MODULES:
     samples       one-shot and pad tracks: the sample pools, oneshot(), pad(), sample_fits()
     fits          info(), pitch_options(), area fits, top_fits()
     loops         one-shot loops and drum racks to audio
+    strip         the play strip's run as its auto plays it, for the export's "strip" layout
     live_export   export() to Ableton Live and where it writes
     saved         saved mixes
 """
 MODULES = ("core", "prep", "render", "keys", "cycles", "deals", "dice", "pitch", "samples", "fits", "loops",
-           "live_export", "saved")
+           "strip", "live_export", "saved")

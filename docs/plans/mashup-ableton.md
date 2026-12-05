@@ -9,8 +9,9 @@ one-shot and pad tracks are still audio loops.
 
 ## How a mashup maps onto a Live set
 
-The export has three layouts (`layout` in `api/stems/export`): **session** (the default), **arrangement**, and
-**both**.
+The export has four layouts (`layout` in `api/stems/export`): **session** (the default), **arrangement**, **both**,
+and **strip**: the play strip's run on auto, with its holds and blends as automation
+([the blend plan](blend.md), item 8; `hold` and `trans` in the request).
 
 | Mashup | Live |
 | --- | --- |
