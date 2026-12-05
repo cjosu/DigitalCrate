@@ -48,6 +48,13 @@ starts with A on the left.
   **empty**.
 - The same audio means the same song, stem, first bar, length, half/double time and pitch offset. A muted or empty
   slot, or a part whose song is no longer prepared ("missing"), counts as absent.
+- Every kind of track is a layer: stem parts, drum racks, and one-shot, vocal one-shot and pad tracks. A rack, or a
+  one-shot or pad track, plays its pattern rendered as one loop at the strip's tempo (a one-shot or pad track in the
+  key, with its steps, trim, warp, hold, fades and pitch areas, as the mixer plays it; `api/stems/shotloop`), its level
+  and effects set live as on any layer. A one-shot or pad track is the same only when everything it sets is the same:
+  a change to its pitch areas, steps, trim, level, EQ, delay or reverb is a change, with its own transition (both sides
+  then play the same loop as two voices, so a level change is a crossfade or handoff between the two levels). One
+  with no steps counts as absent.
 
 **4. Transitions.** Every layer that differs has a style, the bars it changes over, and its own slider.
 - **Filter handoff** (the default): one cutoff sweeps from 20 Hz to 20 kHz. The outgoing part is highpassed at it and
@@ -65,7 +72,7 @@ starts with A on the left.
 when every one is fully on the left. The next snapshot's parts are loaded while the current pair plays. The parts of
 the snapshot that stays keep playing: there is no gap.
 
-**6. Auto.** Hold the left snapshot (4, 8 or 16 bars, 8 to begin with, one setting for the strip), move the master
+**6. Auto.** Hold the left snapshot (4, 8 or 16 bars, 8 to begin with, one setting for the strip, saved with the mix), move the master
 across over the transition's own bars, move the view on, and again. It stops on the last snapshot. A hand on any
 slider or arrow switches it off where it stands; switched on halfway, it carries on from where the master is. Its
 position comes from the audio clock and it starts on a bar line.
@@ -77,7 +84,11 @@ duck:  { slot: { on, db } }                       absent = on, 3 dB
 snaps: [ { order, roles, slots, duck } ]          the saved shapes of those four
 trans: [ { bars, layers: { slot: { style, win } } } ]     trans[i] is between snaps[i] and snaps[i + 1]
          style: "filter" | "xfade"        win: "all" | "first" | "second" | "cut"
+autoHold: 4 | 8 | 16                               auto's hold; absent (older saves) = 8
 ```
+
+The Live export has no auto: its Arrangement lays the snapshots end to end at its own length (4, 8 or 16 bars), and
+transitions and the hold are not in it.
 
 ## Words on the screen
 

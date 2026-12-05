@@ -815,6 +815,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
+                if what == "shotloop":  # a one-shot, vocal one-shot or pad slot's pattern as one loop (the play strip)
+                    f = SM.shot_render(req.get("slot") or {}, float(req.get("bpm") or 100), req.get("key") or None)
+                    return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "source":  # the song a track's part comes from: its file, shown in Finder
                     return self._json(dict(path=SM.reveal_song(req["track"])))
                 if what == "exportroot":  # where Mashup exports go from now on (no folder given: where they go now)

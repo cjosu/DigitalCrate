@@ -2314,9 +2314,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       return { bars: BL.BARS.includes(t.bars) ? t.bars : 8, layers: t.layers && typeof t.layers === 'object' ? t.layers : {} };
     });
   };
-  // saved state -> MX: the duck settings, the snapshots and their transitions (older saves have none of them)
+  // auto's hold in the play strip: how many bars each snapshot is held before its transition (saved with the mix)
+  BL.HOLDS = [4, 8, 16];
+  BL.holdOf = x => BL.HOLDS.includes(+x) ? +x : 8;
+  // saved state -> MX: the duck settings, the snapshots, their transitions and auto's hold (older saves have none of them)
   BL.adopt = (MX, sv) => {
     sv = sv || {};
+    MX.autoHold = BL.holdOf(sv.autoHold);
     MX.duck = sv.duck && typeof sv.duck === 'object' ? sv.duck : {};
     MX.snaps = Array.isArray(sv.snaps) ? sv.snaps.slice(0, BL.MAX_SNAPS) : [];
     MX.trans = Array.isArray(sv.trans) ? sv.trans : [];
@@ -2331,7 +2335,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // ---------------------------------------------------------------- snapshots
 
   BL.LETTERS = 'ABCDEFGH';
-  BL.STEMVAR = { drums: '--PERC', tops: '--MEL', bass: '--BASS', vocals: '--VOX', other: '--KEYS', pad: '--PAD', rack: '--PERC' };
+  BL.STEMVAR = { drums: '--PERC', tops: '--MEL', bass: '--BASS', vocals: '--VOX', other: '--KEYS', pad: '--PAD', rack: '--PERC', oneshot: '--VOX', vox: '--VOX' };
   const copy = x => JSON.parse(JSON.stringify(x));
 
   // a part that sounds: there, holding a song (or a drum rack with something to play), not muted
@@ -2341,9 +2345,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // what a rack plays (the pattern, its pads and their settings, swing and humanize): the same means the same loop
   BL.rackSig = p => JSON.stringify([p.n || 1, p.every || 1, p.swing || 0, p.human || 0, p.seed || 1,
     p.pads.map(x => [x.sample, x.steps || [], x.vel || {}, x.db || 0, !!x.mute, ...BL.rackMore(x)])]);
-  BL.audible = p => !!p && p.mute !== true && (p.track != null || BL.rackPlays(p));
-  // the same audio: volume, EQ, delay and lock do not count
-  BL.sameAudio = (a, b) => BL.isRack(a) || BL.isRack(b) ? BL.audible(a) && BL.audible(b) && BL.isRack(a) && BL.isRack(b) && BL.rackSig(a) === BL.rackSig(b) :
+  // a one-shot, vocal one-shot or pad track (a library sample on a step pattern, no song part): it plays when it has steps
+  BL.isShot = p => !!p && p.track == null && !Array.isArray(p.pads) && !!p.sample;
+  BL.shotPlays = p => BL.isShot(p) && (p.steps || []).length > 0;
+  BL.audible = p => !!p && p.mute !== true && (p.track != null || BL.rackPlays(p) || BL.shotPlays(p));
+  // the same audio: volume, EQ, delay and lock do not count. A one-shot track is the same only when all it sets is
+  // (its pattern, piece, pitch and pitch areas, and its level and effects too: any of them is a transition)
+  BL.sameAudio = (a, b) => BL.isShot(a) || BL.isShot(b) ? BL.audible(a) && BL.audible(b) && BL.isShot(a) && BL.isShot(b) &&
+    a.stem === b.stem && BL.partSig(a) === BL.partSig(b) :
+    BL.isRack(a) || BL.isRack(b) ? BL.audible(a) && BL.audible(b) && BL.isRack(a) && BL.isRack(b) && BL.rackSig(a) === BL.rackSig(b) :
     BL.audible(a) && BL.audible(b) && a.stem === b.stem && a.track === b.track &&
     a.bar0 === b.bar0 && a.n === b.n && (a.k || 1) === (b.k || 1) && !!a.legacyLoop === !!b.legacyLoop &&
     (a.cond || 0) === (b.cond || 0) && TRACKS.semis(a.off || 0, a) === TRACKS.semis(b.off || 0, b) &&
@@ -2375,14 +2385,19 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // has the mixer moved on from the selected snapshot? (what you set: parts, bars, pitch, volume, mute, EQ, delay, duck)
   BL.snapSig = s => JSON.stringify([(s.order || []).map(id => {
     const p = (s.slots || {})[id];
-    return [(s.roles || {})[id] || id, p && (p.track != null || p.sample || p.pads) ?
+    return [(s.roles || {})[id] || id, BL.partSig(p, true)];
+  }), BL.duckSig(s)]);
+  // one slot's part, as snapSig counts it (raw: as an array, for snapSig; else as text)
+  BL.partSig = (p, raw) => {
+    const x = p && (p.track != null || p.sample || p.pads) ?
       [p.track, p.sample || (p.pads ? ['rack', p.pads.map(x => [x.sample, x.steps, x.vel || {}, x.db || 0, !!x.mute, ...BL.rackMore(x)]), ...(p.swing || p.human ? ['groove', p.swing || 0, p.human || 0, p.seed || 1] : [])] : undefined), p.steps, p.every, p.trim || null, p.warp || 0, p.fin || 0, p.fout || 0, p.bar0, p.n, p.k || 1, p.off || 0, p.ct || 0, p.db || 0, !!p.mute,
         p.eq || [0, 0, 0], p.dly || 0, p.dt || '1/8', p.fb ?? 0.35, p.eqOn !== false, p.dlyOn !== false,
         p.rev || 0, p.revOn !== false, BL.harmAmt(p), !!p.legacyLoop, ...(p.cond ? [p.cond] : []), ...(p.hk === 'oct' ? ['oct'] : []),
         ...(p.back || p.hold || (p.gate && Object.keys(p.gate).length) ? ['shot', !!p.back, p.gate || {}, !!p.hold] : []),
         ...(p.cut && p.cut.length ? ['cut', p.cut, p.xf || 0] : []), ...(p.pr && p.pr.length ? ['pr', p.pr] : []),
-        ...(p.fadein || p.fadeout ? ['fade', p.fadein || 0, p.fadeout || 0] : [])] : null];
-  }), BL.duckSig(s)]);
+        ...(p.fadein || p.fadeout ? ['fade', p.fadein || 0, p.fadeout || 0] : [])] : null;
+    return raw ? x : JSON.stringify(x);
+  };
   // Include the default setting for tracks that have never had their Duck control touched.
   BL.duckSig = (s, roles = Object.keys(BL.DUCKED), drums = true) => (s.order || []).flatMap(id => {
     const role = s.roles?.[id] || s.slots?.[id]?.stem || id;
@@ -2451,7 +2466,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const s = MX.snaps[i];
     // what's in the mixer now is replaced: if it isn't kept in any snapshot, it would be gone, so it can be undone
     const before = BL.snapNow(), sigB = BL.snapSig(before),
-      lost = before.order.some(id => (before.slots[id] || {}).track != null) && !MX.snaps.some(x => BL.snapSig(x) === sigB);
+      lost = before.order.some(id => { const p = before.slots[id] || {}; return p.track != null || !!p.sample || BL.isRack(p); }) && !MX.snaps.some(x => BL.snapSig(x) === sigB);
     const was = MX.on && !live; if (was) H.play(false);
     const put = BL.put;
     if (lost) MX.loose = before;
@@ -2566,13 +2581,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // two snapshots side by side: snaps[i] on the left, snaps[i + 1] on the right, and the sound moving between them
   const PB = {
     on: false, playing: false, ready: false, nextReady: true,
-    i: 0, m: 0, hand: {}, auto: false, hold: 8,
+    i: 0, m: 0, hand: {}, auto: false,
     rows: [], T: null, info: [{}, {}], missing: {}, t0: 0,
     cache: new Map(),   // buffer key -> Promise<AudioBuffer>
-    voices: new Map(),  // slot id + '|' + buffer key -> voice
+    voices: new Map(),  // the voices playing (two can play one slot's same audio, on its two sides)
     seq: 0,             // which load is the current one
   };
 
+  // auto's hold is the mix's (MX.autoHold, saved with it); setHold changes it
+  Object.defineProperty(PB, 'hold', { get: () => (H && H.MX.autoHold) || 8, enumerable: true });
   const PITCHED_STEMS = new Set(['bass', 'vocals', 'other']);
   const fmtDb = x => (x < 0 ? '−' : '') + Math.abs(Math.round(x * 10) / 10);
 
@@ -2581,26 +2598,34 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const MX = H.MX, slots = {};
     (snap.order || []).forEach(id => {
       const p = (snap.slots || {})[id];
-      if (BL.audible(p) && !BL.isRack(p)) slots[id] = { stem: p.stem, track: p.track, bar0: p.bar0, n: p.n, k: p.k || 1, off: p.off || 0 };
+      if (BL.audible(p) && !BL.isRack(p) && !BL.isShot(p)) slots[id] = { stem: p.stem, track: p.track, bar0: p.bar0, n: p.n, k: p.k || 1, off: p.off || 0 };
     });
     if (!Object.keys(slots).length) return { slots: {} };
     try { return await window.CRATE.api('api/stems/info', { state: { bpm: MX.bpm, key: MX.key || null, slots } }); }
     catch (e) { return null; }   // no answer at all: not the same as "this song is no longer prepared"
   };
   const semisOf = (info, id) => (((info || {}).slots || {})[id] || {}).semis || 0;
-  // (the server knows nothing of a rack's song: the rack is there when its loop renders)
-  const known = (info, id, p) => BL.isRack(p) || !!((info.slots || {})[id]);
-  const keyOf = (p, semis) => BL.isRack(p) ? ['rack', BL.rackSig(p), H.MX.bpm].join('|') : [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0,
+  // (the server knows nothing of a rack's or a one-shot track's song: it is there when its loop renders)
+  const known = (info, id, p) => BL.isRack(p) || BL.isShot(p) || !!((info.slots || {})[id]);
+  // the key a one-shot track is shifted to: the mixer's, else the one the snapshot's song parts set (as the mixer)
+  const keyFor = info => H.MX.key || (info || {}).key || '';
+  // what a one-shot track's loop is rendered from (its level and effects are the chain's)
+  const shotSig = (p, key) => JSON.stringify([p.sample, p.steps || [], p.every || 1, p.n || 1, p.trim || null, p.warp || 0, p.fin || 0, p.fout || 0,
+    p.off || 0, p.ct || 0, !!p.back, !!p.hold, p.gate || {}, p.pr || [], key || '']);
+  const keyOf = (p, semis, tk) => BL.isRack(p) ? ['rack', BL.rackSig(p), H.MX.bpm].join('|') : BL.isShot(p) ? ['shot', shotSig(p, tk), H.MX.bpm].join('|') : [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0,
     JSON.stringify(p.cut && p.cut.length ? p.cut : null), p.cut && p.cut.length && p.xf || 0, TRACKS.prKey(p.pr), TRACKS.fades(p).join(','), TRACKS.back(p)].join('|');
   // a part's audio at the mixer's tempo, rendered by the server once and shared
-  const bufferOf = (key, p, semis) => {
+  const bufferOf = (key, p, semis, tk) => {
     if (!PB.cache.has(key)) {
       const pr = (async () => {
-        // a drum rack: its pattern rendered as one loop (stems.rack_loop, as the Live set's audio form has it)
+        // a drum rack: its pattern rendered as one loop (stems.rack_loop, as the Live set's audio form has it); a
+        // one-shot, vocal one-shot or pad track: its pattern as one loop in the key (stems.oneshot_loop, pitch areas in)
         const r = BL.isRack(p) ? await window.CRATE.api('api/stems/rackloop', { bpm: H.MX.bpm, rack: { n: p.n || 1, every: p.every || 1, swing: p.swing || 0, human: p.human || 0, seed: p.seed || 1, pads: p.pads } })
+          : BL.isShot(p) ? await window.CRATE.api('api/stems/shotloop', { bpm: H.MX.bpm, key: tk || null, slot: { sample: p.sample, steps: p.steps || [], every: p.every || 1, n: p.n || 1,
+            trim: p.trim || null, warp: p.warp || 0, fin: p.fin || 0, fout: p.fout || 0, off: p.off || 0, ct: p.ct || 0, back: !!p.back, hold: !!p.hold, gate: p.gate || {}, pr: p.pr || [] } })
           : await window.CRATE.api('api/stems/render', { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined, pr: p.pr && p.pr.length ? p.pr : undefined });
         const ab = await (await fetch(url(r.url))).arrayBuffer();
-        return BL.isRack(p) ? await AC.decodeAudioData(ab) : TRACKS.faded(await AC.decodeAudioData(ab), p);   // (backwards and faded, as the mixer plays it)
+        return BL.isRack(p) || BL.isShot(p) ? await AC.decodeAudioData(ab) : TRACKS.faded(await AC.decodeAudioData(ab), p);   // (backwards and faded, as the mixer plays it)
       })();
       pr.catch(() => { if (PB.cache.get(key) === pr) PB.cache.delete(key); });   // a failure is tried again next time
       PB.cache.set(key, pr);
@@ -2626,6 +2651,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     stopVoice(v);
     setTimeout(() => { try { v.chain.drop(); v.xf.out.disconnect(); } catch (e) { } }, 150);   // after the fade
   };
+  // a part's harmonics measure: a one-shot track's drive has none (the mixer plays it without level compensation)
+  const measureOf = (p, buf, kind) => BL.isShot(p) && kind === 'drive' ? Promise.resolve(null) : BL.harmMeasure(buf, kind);
   const newVoice = (id, { key, buf, measures }) => {
     const MX = H.MX; BL.out(MX, AC);
     const xf = BL.mkXf(AC), chain = BL.mkChain(AC, MX.master, MX.bus);
@@ -2668,14 +2695,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (r.a) want.push({ s: 0, id: r.id, p: r.a, semis: semisOf(info[0], r.id), same: r.kind === 'same' });   // a layer that stays: one voice
       if (r.b && r.kind !== 'same') want.push({ s: 1, id: r.id, p: r.b, semis: semisOf(info[1], r.id) });
     });
-    want.forEach(w => { w.key = keyOf(w.p, w.semis); });
+    want.forEach(w => { w.tk = keyFor(info[w.s]); w.key = keyOf(w.p, w.semis, w.tk); });
     const got = await Promise.allSettled(want.map(async w => {
-      const buf = await bufferOf(w.key, w.p, w.semis);
+      const buf = await bufferOf(w.key, w.p, w.semis, w.tk);
       const parts = w.same ? [w.p, sides[1].slots[w.id]] : [w.p];
       const kinds = new Set(parts.map(BL.harmKind));
       if (parts.some(p => p.hup)) kinds.add('drive');
       const measures = {};
-      await Promise.all([...kinds].map(async kind => { measures[kind] = await BL.harmMeasure(buf, kind); }));
+      await Promise.all([...kinds].map(async kind => { measures[kind] = await measureOf(w.p, buf, kind); }));
       return { key: w.key, buf, measures };
     }));
     if (my !== PB.seq) return null;
@@ -2686,25 +2713,34 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     });
     PB.rows = BL.diffSnaps(sides[0], sides[1]);
     PB.T = BL.transFor(MX, i, PB.rows);
-    // voices: keep the ones still needed (they keep playing), drop the rest, make the missing ones
-    const old = PB.voices, keep = new Map();
+    // voices: keep the ones still needed (they keep playing), drop the rest, make the missing ones. Both sides of a
+    // layer can play the same audio (a one-shot track whose level or effects change): two voices then. The side that
+    // is heard where the master now is takes the voice that is loudest now, so what is sounding carries on.
+    const old = new Map(), keep = new Map();
+    PB.voices.forEach(v => { const k = v.id + '|' + v.key; old.set(k, [...(old.get(k) || []), v]); });
     const voiceFor = (id, b) => {
-      const ident = id + '|' + b.key;
-      let v = keep.get(ident) || old.get(ident);
-      if (!v) v = newVoice(id, b);
-      else Object.assign(v.measures, b.measures);
-      keep.set(ident, v);
+      const pool = old.get(id + '|' + b.key) || [];
+      let v = null;
+      if (pool.length) {
+        const g = x => (x.set ? x.set.gain : 0);
+        v = pool.reduce((m, x) => g(x) > g(m) ? x : m);
+        pool.splice(pool.indexOf(v), 1);
+        Object.assign(v.measures, b.measures);
+      } else v = newVoice(id, b);
+      keep.set(v, true);
       return v;
     };
+    const first = PB.m >= 0.5 ? 'b' : 'a';
     for (const r of PB.rows) {
       r.va = r.vb = null;
       if (r.kind === 'empty') continue;
       const ba = bufs['0:' + r.id], bb = r.kind === 'same' ? ba : bufs['1:' + r.id];
-      if (r.a && ba) r.va = voiceFor(r.id, ba);
-      if (r.b && bb) r.vb = r.kind === 'same' ? r.va : voiceFor(r.id, bb);
+      if (r.kind === 'same') { if (r.a && ba) r.va = r.vb = voiceFor(r.id, ba); continue; }
+      const sideA = () => { if (r.a && ba) r.va = voiceFor(r.id, ba); }, sideB = () => { if (r.b && bb) r.vb = voiceFor(r.id, bb); };
+      if (first === 'b') { sideB(); sideA(); } else { sideA(); sideB(); }
     }
-    old.forEach((v, ident) => { if (!keep.has(ident)) dropVoice(v); });
-    PB.voices = keep;
+    old.forEach(pool => pool.forEach(dropVoice));
+    PB.voices = new Map([...keep.keys()].map((v, k) => [k, v]));
     PB.used.set(i, new Set(want.filter(w => w.s === 0).map(w => w.key)));
     PB.used.set(i + 1, new Set(want.filter(w => w.s === 1 || w.same).map(w => w.key)));
     prune();
@@ -2837,8 +2873,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     (C.order || []).forEach(id => {
       const p = (C.slots || {})[id];
       if (!BL.audible(p) || !known(info, id, p)) return;   // the server does not answer for a song no longer prepared
-      const semis = semisOf(info, id), key = keyOf(p, semis);
-      keys.add(key); work.push(bufferOf(key, p, semis).then(buf => BL.harmMeasure(buf, BL.harmKind(p))));
+      const semis = semisOf(info, id), tk = keyFor(info), key = keyOf(p, semis, tk);
+      keys.add(key); work.push(bufferOf(key, p, semis, tk).then(buf => measureOf(p, buf, BL.harmKind(p))));
     });
     PB.used.set(i + 2, keys);
     await Promise.allSettled(work);   // a failed render counts as loaded: that part will show as missing
@@ -2903,7 +2939,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (PB.auto) autoTimer = setInterval(tick, 25);
     H.draw();
   };
-  PB.setHold = bars => { PB.hold = +bars > 0 ? +bars : 8; PB.paint(); };
+  PB.setHold = bars => { H.MX.autoHold = +bars > 0 ? +bars : 8; H.save(); PB.paint(); };
 
   // the status line: where auto is
   const statText = () => {
@@ -2942,11 +2978,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const snap = MX.snaps[PB.i + s] || {}, info = (PB.info[s] || {}).slots || {};
     const head = `<div class="pbslot" data-pbside="${side}" data-pbslot="${esc(r.id)}">`;
     if (!p) {
-      const there = (snap.slots || {})[r.id], word = PB.missing[side + ':' + r.id] ? 'missing' : there && there.track != null && there.mute ? 'muted' : 'empty';
+      const there = (snap.slots || {})[r.id], word = PB.missing[side + ':' + r.id] ? 'missing' : there && (there.track != null || there.sample || BL.isRack(there)) && there.mute ? 'muted' : 'empty';
       return `${head}<div class="mxname">${ICON[r.stem] || ''} ${esc(r.stem)}</div><div class="mxsrc"><span class="sub">${word}</span></div></div>`;
     }
     const I = info[r.id] || {}, sm = I.semis || 0, last = p.bar0 + Math.max(1, Math.round(p.n * (p.k || 1)));
-    const line = BL.isRack(p) ? `${p.pads.filter(x => x && x.sample && !x.mute).length} pads · ${p.n || 1} bar${(p.n || 1) > 1 ? 's' : ''}${(p.every || 1) > 1 ? ` every ${p.every}` : ''}` : `bars ${p.bar0 + 1}–${last}${I.src_bpm != null ? ` · from ${I.src_bpm} bpm` : ''}${PITCHED_STEMS.has(p.stem) && I.key ? ` · ${I.key}${sm ? ` ${sm > 0 ? '+' : ''}${sm} st` : ''}` : ''}`;
+    const nh = (p.steps || []).length, nb = p.n || 1, shotLine = () => `${nh} hit${nh > 1 ? 's' : ''} · ${nb} bar${nb > 1 ? 's' : ''}${(p.every || 1) > 1 ? ` every ${p.every}` : ''}${p.hold ? ' · held' : ''}${(p.pr || []).length ? ` · ${p.pr.length} pitch area${p.pr.length > 1 ? 's' : ''}` : ''}`;
+    const line = BL.isShot(p) ? shotLine() : BL.isRack(p) ? `${p.pads.filter(x => x && x.sample && !x.mute).length} pads · ${p.n || 1} bar${(p.n || 1) > 1 ? 's' : ''}${(p.every || 1) > 1 ? ` every ${p.every}` : ''}` : `bars ${p.bar0 + 1}–${last}${I.src_bpm != null ? ` · from ${I.src_bpm} bpm` : ''}${PITCHED_STEMS.has(p.stem) && I.key ? ` · ${I.key}${sm ? ` ${sm > 0 ? '+' : ''}${sm} st` : ''}` : ''}`;
     return `${head}<div class="mxname">${ICON[p.stem] || ''} ${esc(p.stem)}</div>
      <div class="mxsrc" title="${esc(p.artist || '')} — ${esc(p.title || '')}"><b>${esc(p.artist || '')}</b> — ${esc(p.title || '')}<br><span class="sub">${line}</span></div>
      <div class="mxwave" data-pbwave="${side}:${esc(r.id)}"><canvas></canvas><i></i></div></div>`;
@@ -2979,7 +3016,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     g.fillStyle = waveCol(part.stem);
     for (let x = 0; x < W; x++) { const hh = Math.max(1, m[x] / (pk || 1) * Hh); g.fillRect(x, (Hh - hh) / 2, 1, hh); }
     g.fillStyle = 'rgba(255,255,255,.28)';
-    const nb = BL.isRack(part) ? Math.max(1, Math.round(v.buf.duration / H.barLenM())) : part.n;
+    const nb = BL.isRack(part) || BL.isShot(part) ? Math.max(1, Math.round(v.buf.duration / H.barLenM())) : part.n;
     for (let b = 1; b < nb; b++) g.fillRect(Math.round(b / nb * W), 0, 1, Hh);   // bar lines
   });
   let pbRaf = 0;
@@ -3001,7 +3038,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const MX = H.MX, LT = BL.LETTERS, i = PB.i;
     const key = MX.key || (PB.info[0] || {}).key || 'auto';
     const chips = MX.snaps.map((s, k) => `${k ? '<span class="snsep">›</span>' : ''}<button class="snchip${k === i || k === i + 1 ? ' on' : ''}" data-pbsn="${k}"><b>${LT[k]}</b></button>`).join('');
-    const hold = [4, 8, 16].map(n => `<option value="${n}"${n === PB.hold ? ' selected' : ''}>${n} bars</option>`).join('');
+    const hold = BL.HOLDS.map(n => `<option value="${n}"${n === PB.hold ? ' selected' : ''}>${n} bars</option>`).join('');
     const ready = PB.ready && PB.T, w = ready ? sideWords() : ['going out', 'coming in'], ar = arrows();
     const btn = (id, [on, cls, txt]) => `<button class="${cls}" id="${id}"${on ? '' : ' disabled'}>${txt}</button>`;
     let rows = '';
@@ -4182,7 +4219,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(UN.cur===null){UN.cur=k;return}if(k===UN.cur)return;if(bare(k)===bare(UN.cur)){UN.cur=k;return}const now=performance.now();  // (a deal's record id arriving is not a step)
   if(now-UN.t>600||!UN.u.length){UN.u.push(UN.cur);if(UN.u.length>100)UN.u.shift()}UN.t=now;UN.cur=k;UN.r=[]}
  // the mixer as save() writes it (fields left unset are undefined, so JSON drops them)
- const mixNow=()=>({v:5,sel:MX.snapSel??undefined,loose:MX.loose||undefined,bpm:MX.bpm,key:MX.key,name:MX.name||'',savedSig:MX.savedSig||null,snapsOf:MX.snapsOf||null,fx:MX.fx!==false,reverb:MX.reverb,master:{on:MX.mast.on},glue:{on:MX.glue.on},duck:MX.duck||{},snaps:MX.snaps||[],trans:MX.trans||[],order:MX.order,roles:MX.roles,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>{const p=MX.slots[s];
+ const mixNow=()=>({v:5,sel:MX.snapSel??undefined,loose:MX.loose||undefined,bpm:MX.bpm,key:MX.key,name:MX.name||'',savedSig:MX.savedSig||null,snapsOf:MX.snapsOf||null,fx:MX.fx!==false,reverb:MX.reverb,master:{on:MX.mast.on},glue:{on:MX.glue.on},duck:MX.duck||{},snaps:MX.snaps||[],trans:MX.trans||[],autoHold:MX.autoHold||8,order:MX.order,roles:MX.roles,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>{const p=MX.slots[s];
    return [s,{stem:role(s),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,bars:p.bars,why:p.why,artist:p.artist,title:p.title,pads:rackPads(p),swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,semis:p.semis,steps:p.steps,every:p.every,trim:p.trim||null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fit:p.fit,db:p.db||0,mute:!!p.mute,lock:!!p.lock,eq:p.eq||[0,0,0],dly:p.dly||0,dt:p.dt||'1/8',fb:p.fb??0.35,eqOn:p.eqOn!==false,dlyOn:p.dlyOn!==false,rev:p.rev||0,revOn:p.revOn!==false,harm:p.harm==null?null:BLEND.harmAmt(p),hup:p.hup||undefined,legacyLoop:p.legacyLoop||undefined,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,half:p.half||undefined,imp:p.imp||undefined}]}))});
  // persist + record an undo step; returns the JSON (callers that send the mix use it, not a re-read of localStorage)
  let saveWarned=false;
@@ -4190,7 +4227,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   try{localStorage.setItem('dcStems',J)}catch(e){console.warn('mixer save',e);if(!saveWarned){saveWarned=true;toast("the browser wouldn't store the mixer (storage full?): saving it with 💾 still works")}}
   undoNote(J);return J};
  const sig=(v=5,legacyShape=false)=>JSON.stringify({bpm:MX.bpm,key:MX.key||'',fx:MX.fx!==false,reverb:[MX.reverb.type,MX.reverb.decay],duck:BLEND.duckSig(MX,v<4?['bass']:undefined,v>=5),...(MX.mast.on?{}:{master:{on:false}}),...(MX.glue.on?{}:{glue:{on:false}}),
-  snaps:MX.snaps||[],trans:MX.trans||[],slots:MX.order.map(id=>{
+  snaps:MX.snaps||[],trans:MX.trans||[],...((MX.autoHold||8)!==8?{autoHold:MX.autoHold}:{}),slots:MX.order.map(id=>{
    const p=MX.slots[id];
    if(!has(p))return [role(id),null];
    const part=[p.track,p.sample||(p.pads?JSON.stringify(rackPads(p)):undefined),p.steps,p.every,p.trim||null,p.bar0,p.n,p.k||1,p.off||0,p.db||0,!!p.mute,
@@ -4217,7 +4254,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   MX.glue.on=sv.glue?.on!==false;MX.bus?.g?.set(MX.glue.on);
   MX.slots=slots||{};
   adopt({order,roles,slots});
-  BLEND.adopt(MX,{snaps,trans,duck});
+  BLEND.adopt(MX,{snaps,trans,duck,autoHold:sv.autoHold});
   const v=sv.v||1;
   if(v>=5)return;
   const clean=MX.savedSig&&(MX.savedSig===sig(v)||(v<2&&MX.savedSig===sig(1,true)));
@@ -4902,7 +4939,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const d=(p.n||1)*barLenM(),t=AC.currentTime-MX.t0,x=((t%d)+d)%d/d,rest=(p.every||1)>1&&Math.floor(t/d)%(p.every||1);
   L.forEach(e=>{e.style.setProperty('--x',x.toFixed(4));e.style.display=t<0?'none':'block';e.style.opacity=rest?'.25':''})}
  // open a saved combination (also: back to it as saved, dropping what you changed since)
- function clearAll(){MX.loose=null;MX.order.forEach(retire);MX.slots={};MX.snaps=[];MX.trans=[];MX.snapSel=null;MX.snapsOf=null;MX.duck={};MX.info=null;MX.name='';MX.savedSig=null;setOpened(null)}
+ function clearAll(){MX.loose=null;MX.order.forEach(retire);MX.slots={};MX.snaps=[];MX.trans=[];MX.autoHold=8;MX.snapSel=null;MX.snapsOf=null;MX.duck={};MX.info=null;MX.name='';MX.savedSig=null;setOpened(null)}
  // the saved mix that is open (opened or last saved here) and its updated_at then: ↺ and 🗑 act on it (not on the name being typed),
  // and a save asks before it replaces another saved mix or one saved again elsewhere since
  function setOpened(name,at){MX.opened=name||null;MX.openedAt=name&&at||null;try{localStorage.setItem('dcStemsOpened',JSON.stringify({name:MX.opened,at:MX.openedAt}))}catch(e){}}

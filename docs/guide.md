@@ -424,8 +424,13 @@ and through Glue with Drums and Tops.
   leaves the one you were on as it was. Clicking the snapshot you are on again drops the changes (with an undo).
 - **▶ play strip** shows two snapshots side by side, every slot of both, with the transition between them: for each
   layer that differs a style (filter handoff or crossfade), the bars it changes over, and its own slider. The
-  **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot,
-  makes the transition over its bars and moves on by itself. The design is in [docs/plans/blend.md](plans/blend.md).
+  **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot
+  (**hold**: 4, 8 or 16 bars, saved with the mix; 8 for a mix saved before it), makes the transition over its bars
+  and moves on by itself. The design is in [docs/plans/blend.md](plans/blend.md).
+- Every track plays in the strip: stem parts, drum racks, and one-shot, vocal one-shot and pad tracks, each as it
+  plays in the mixer (steps, hold, trim, warp, fades, pitch areas, level and effects). A one-shot or pad track counts
+  as changed between two snapshots when anything on it differs, its level, EQ or reverb included, so it gets a
+  transition of its own; when nothing differs it plays on through the move without starting again.
 
 ### Layers
 

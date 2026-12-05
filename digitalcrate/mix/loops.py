@@ -285,6 +285,28 @@ def rack_render(p, bpm):
         rack_loop(q, bpm, tmp)
     return out
 
+
+SHOT_KEYS = ("sample", "steps", "every", "n", "trim", "warp", "fin", "fout", "off", "ct", "back", "hold", "gate", "pr")
+
+
+def shot_render(p, bpm, key):
+    """A one-shot, vocal one-shot or pad slot's pattern as one loop at bpm in the key (oneshot_loop, its pitch areas
+    in, as the mixer plays it), cached by what it plays: the play strip plays it, as it plays the other parts'
+    rendered loops. Its level and effects are left to the player. -> the WAV"""
+    q = {k: p.get(k) for k in SHOT_KEYS}
+    s = str(q.get("sample") or "")
+    f = None if s.startswith("stem:") else _rack_file(s)
+    when = f.stat().st_mtime if f else 0
+    h = hashlib.sha1(json.dumps([q, float(bpm), key or None, when], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = core.CACHE / f"sl-{h}.wav"
+    if out.exists():
+        return out
+    core.CACHE.mkdir(parents=True, exist_ok=True)
+    with _cache_output(out) as tmp:
+        oneshot_loop(q, bpm, key or None, tmp)
+    return out
+
+
 def rack_notes(p, bpm, note_of, straight=False):
     """A rack slot's pattern as MIDI notes for a Drum Rack, once round (cycle x every x rack_passes beats, as long as
     rack_loop's file): every hit of rack_hits at its exact time (swing, humanize and a flam's grace hit as timing; one

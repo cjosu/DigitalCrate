@@ -1429,7 +1429,16 @@ def _mixer(site, page, bpm=100):
     page.fill("#mxbpm", str(bpm))
     page.dispatch_event("#mxbpm", "change")
     page.click("#mxall")
-    page.wait_for_function("CRATE.MX.on&&['drums','bass','vocals','other'].every(s=>CRATE.MX.slots[s]&&CRATE.MX.slots[s].buf)", timeout=90000)
+    try:
+        page.wait_for_function("CRATE.MX.on&&['drums','bass','vocals','other'].every(s=>CRATE.MX.slots[s]&&CRATE.MX.slots[s].buf)", timeout=90000)
+    except Exception:  # (what each slot holds, to tell a deal that never came from a render that never landed)
+        pytest.fail("the mixer never filled: " + json.dumps(page.evaluate(_MX_STATE)))
+
+
+# the mixer's slots as a failure message shows them
+_MX_STATE = """({on:CRATE.MX.on,toast:document.getElementById('toast').textContent,log:window.__toasts||null,
+  slots:Object.fromEntries(CRATE.MX.order.map(s=>{const p=CRATE.MX.slots[s];return [s,p&&{role:CRATE.MX.roles[s],track:p.track,sample:p.sample,
+  bar0:p.bar0,n:p.n,buf:!!p.buf,loading:p._loading,key:p._key,req:p._request&&p._request.key,err:p.err}]}))})"""
 
 
 def _set(page, sel, value, events=("input",)):
@@ -1794,6 +1803,134 @@ def test_auto_holds_after_a_slow_next_snapshot(site, page):
     assert page.evaluate("[CRATE.PB.auto,CRATE.PB.m,CRATE.PB.ph&&CRATE.PB.ph.kind]") == [True, 0, "hold"]
 
 
+def test_blend_model_one_shot_tracks(page):
+    """A one-shot, vocal one-shot or pad track is a layer of the strip: it sounds when it has steps, and two snapshots of
+    it differ when anything it sets does (pitch areas, level, EQ, reverb, trim, steps...); identical ones are the same."""
+    r = page.evaluate("""() => { const B = BLEND;
+      const P = o => Object.assign({stem: 'oneshot', sample: 'x/hit.wav', n: 1, k: 1, off: 0, ct: 0, steps: [0, 8], every: 1, warp: 0, fin: 0, fout: 0,
+        db: 0, mute: false, eq: [0, 0, 0], dly: 0, dt: '1/8', fb: 0.35, eqOn: true, dlyOn: true, rev: 0, revOn: true, harm: null}, o);
+      const snap = slots => ({order: Object.keys(slots), roles: Object.fromEntries(Object.keys(slots).map(k => [k, slots[k].stem])), duck: {}, slots});
+      const kind = (a, b) => B.diffSnaps(snap({s: a}), snap({s: b}))[0].kind;
+      return {audible: [B.audible(P()), B.audible(P({steps: []})), B.audible(P({mute: true})), B.audible(P({stem: 'pad', hold: true, steps: [0]}))],
+        same: kind(P(), P({fit: [0.5], imp: 3, lock: true})),
+        changes: [kind(P(), P({pr: [[0, 8, 2]]})), kind(P(), P({db: -6})), kind(P(), P({eq: [0, -3, 0]})), kind(P(), P({rev: 0.4})),
+          kind(P(), P({trim: [0.1, 0.9]})), kind(P(), P({steps: [0, 4]})), kind(P(), P({hold: true})), kind(P(), P({off: 2}))],
+        enter: kind(P({steps: []}), P()), exit: kind(P(), P({mute: true})), role: kind(P(), P({stem: 'pad'}))}; }""")
+    assert r["audible"] == [True, False, False, True]
+    assert r["same"] == "same"
+    assert r["changes"] == ["change"] * 8
+    assert [r["enter"], r["exit"], r["role"]] == ["enter", "exit", "change"]
+
+
+def _shot_strip(site, page, bpm=120, hold=None):
+    """A strip of a one-shot track and a pad track only (no song parts), from a library one-shot: A, then B with the
+    one-shot 6 dB down (the pad the same), then C with a pitch area on the pad (the one-shot as in B). A crossfade on the
+    one-shot, the pad's handoff left as it comes (filter). -> the saved state"""
+    r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
+    assert "STEMS OK" in r.stdout, r.stderr[-2000:]
+    page.evaluate("localStorage.removeItem('dcStems')")
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.mxAddOneShot)", timeout=30000)
+    sid = _one_shot(page)
+    page.evaluate("CRATE.mxPlay(false)")
+    base = page.evaluate(f"JSON.parse(localStorage.getItem('dcStems')).slots['{sid}']")
+    base.update(steps=[0, 8], every=1, n=1, db=0, mute=False, hold=None, pr=None, trim=None, warp=0, back=None, gate=None)
+    base = {k: v for k, v in base.items() if v is not None}
+    pad = dict(base, stem="pad", steps=[0], hold=True, fin=200, fout=400, db=-3, rev=0.5)
+    snap = lambda os_, pd: {"order": ["os", "pd"], "roles": {"os": "oneshot", "pd": "pad"}, "duck": {}, "slots": {"os": os_, "pd": pd}}
+    A, B, C = snap(base, pad), snap(dict(base, db=-6), pad), snap(dict(base, db=-6), dict(pad, pr=[[0, 8, 2]]))
+    saved = {"v": 5, "bpm": bpm, "key": "", "name": "", "fx": True, "reverb": {"type": "plate", "decay": 1.8}, "master": {"on": True},
+             "glue": {"on": True}, "duck": {}, "snaps": [A, B, C], "order": A["order"], "roles": A["roles"], "slots": A["slots"],
+             "trans": [{"bars": 2, "layers": {"os": {"style": "xfade", "win": "all"}}}, {"bars": 2, "layers": {}}]}
+    if hold:
+        saved["autoHold"] = hold
+    _reload_with(page, saved)
+    page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.MX.snaps&&CRATE.MX.snaps.length===3)", timeout=30000)
+    page.click("#tabM")
+    page.wait_for_selector("#snplay")
+    page.evaluate("CRATE.mxPlay(false)")
+    return saved
+
+
+def test_strip_plays_one_shot_and_pad_tracks(site, page):
+    """A mix of one-shot and pad tracks only plays in the strip: each track is a layer with its pattern rendered as a
+    loop; a one-shot whose level changes crossfades as its style says (two voices of the same loop), a pad that stays is
+    one voice, and moving the view on keeps both sounding without a restart. A pad with a new pitch area hands off."""
+    _shot_strip(site, page)
+    page.click("#snplay")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready&&CRATE.PB.playing&&CRATE.PB.nextReady", timeout=120000)
+    assert page.evaluate("CRATE.PB.rows.map(r=>[r.id,r.stem,r.kind])") == [["os", "oneshot", "change"], ["pd", "pad", "same"]]
+    assert page.evaluate("Object.keys(CRATE.PB.missing).length") == 0
+    assert "2 hits" in page.inner_text('[data-pbrow="os"] [data-pbside="a"]') and "held" in page.inner_text('[data-pbrow="pd"] [data-pbside="b"]')
+    a, b, p = _voice(page, "os", "a"), _voice(page, "os", "b"), _voice(page, "pd", "a")
+    assert abs(a["dur"] - 2.0) < 0.01 and abs(p["dur"] - 2.0) < 0.01               # one bar at 120 bpm: the pattern once round
+    assert a["gain"] == 1 and b["gain"] == 0
+    assert page.evaluate("CRATE.PB.voice('os','a')!==CRATE.PB.voice('os','b')")      # the same loop at two levels: two voices
+    assert page.evaluate("CRATE.PB.voice('pd','a')===CRATE.PB.voice('pd','b')")      # a layer that stays is one voice
+    peak = page.evaluate("(()=>{const d=CRATE.PB.voice('os','a').buf.getChannelData(0);let m=0;for(const x of d)m=Math.max(m,Math.abs(x));return m})()")
+    assert peak > 0.01                                                               # it has sound in it
+    assert page.evaluate("[...document.querySelectorAll('[data-pbstyle=\"os\"]')].map(e=>e.value)") == ["xfade"]
+    _set(page, "#pbm", 50)
+    a, b = _voice(page, "os", "a"), _voice(page, "os", "b")
+    assert abs(a["gain"] - 0.7071) < 0.001 and abs(b["gain"] - 0.7071) < 0.001 and a["hp"] == 0 and b["lp"] > 20000
+    _set(page, "#pbm", 100)
+    a, b = _voice(page, "os", "a"), _voice(page, "os", "b")
+    assert a["gain"] == 0 and b["gain"] == 1
+    page.evaluate("window.__os=CRATE.PB.voice('os','b');window.__osSrc=__os.src;window.__pd=CRATE.PB.voice('pd','a');window.__pdSrc=__pd.src")
+    page.wait_for_function("!document.querySelector('#pbnext').disabled", timeout=60000)
+    page.click("#pbnext")
+    page.wait_for_function("CRATE.PB.i===1&&CRATE.PB.ready", timeout=120000)
+    assert page.evaluate("CRATE.PB.rows.map(r=>[r.id,r.kind])") == [["os", "same"], ["pd", "change"]]
+    # nothing restarted: B's one-shot (the one that was heard) and the pad play on as the same voices
+    assert page.evaluate("CRATE.PB.voice('os','a')===__os&&__os.src===__osSrc&&CRATE.PB.voice('pd','a')===__pd&&__pd.src===__pdSrc")
+    assert page.evaluate("CRATE.PB.voice('pd','b')!==__pd")
+    _set(page, "#pbm", 50)
+    a, b = _voice(page, "pd", "a"), _voice(page, "pd", "b")
+    assert a["gain"] == 1 and b["gain"] == 1 and abs(a["hp"] - 632.46) < 0.1 and abs(b["lp"] - 632.46) < 0.1   # filter handoff
+    page.click("#pbback")
+
+
+def test_auto_hold_is_saved_with_the_mix(site, page):
+    """auto's hold (4, 8 or 16 bars) is the mix's: it opens as saved (8 for a save from before it), auto holds that
+    long, and a change is kept in the mixer's state and in a saved mix."""
+    _shot_strip(site, page, bpm=240, hold=4)                  # 240 bpm: a bar lasts 1 s
+    page.click("#snplay")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready&&CRATE.PB.playing&&CRATE.PB.nextReady", timeout=120000)
+    assert page.input_value("#pbhold") == "4" and page.evaluate("CRATE.PB.hold") == 4
+    page.click("#pbauto")
+    page.wait_for_function("CRATE.PB.ph&&CRATE.PB.ph.kind==='hold'")
+    assert "of 4" in page.inner_text("#pbstat")
+    held = page.evaluate("CRATE.PB.ph.from")
+    page.wait_for_function("CRATE.PB.ph&&CRATE.PB.ph.kind==='move'", timeout=15000)
+    assert abs(page.evaluate("CRATE.PB.ph.from") - held - 4.0) < 1e-6           # held 4 bars, then the move
+    page.wait_for_function("CRATE.PB.i===1", timeout=20000)                     # and on to B by itself
+    page.click("#pbauto")
+    page.select_option("#pbhold", "16")
+    assert page.evaluate("[CRATE.MX.autoHold,JSON.parse(localStorage.getItem('dcStems')).autoHold]") == [16, 16]
+    page.click("#pbback")
+    page.wait_for_selector("#snplay")
+    name = "held"                                                              # (short: a long name in the menu widens the mixer's head)
+    page.fill("#mxname", name); page.click("#mxsave")
+    page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
+    saved = json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + "api/stems/saved", data=b'{"full": true}', method="POST")))["mixes"]
+    state = {m["name"]: m["state"] for m in saved}[name]
+    assert state["autoHold"] == 16
+    page.evaluate("CRATE.MX.autoHold=8")
+    page.wait_for_function("document.querySelector('#mxload')")
+    page.select_option("#mxload", name)                                         # open it again
+    page.wait_for_function("n=>CRATE.MX.autoHold===16&&CRATE.MX.name===n", arg=name, timeout=20000)
+    page.evaluate("CRATE.mxPlay(false)")
+    page.click("#snplay")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready", timeout=120000)
+    assert page.input_value("#pbhold") == "16"
+    page.click("#pbback")
+    old = dict(state); old.pop("autoHold"); old["name"] = ""
+    _reload_with(page, old)                                                     # a save from before the hold: 8
+    page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.MX.snaps&&CRATE.MX.snaps.length===3)", timeout=30000)
+    assert page.evaluate("[CRATE.MX.autoHold,CRATE.PB.hold]") == [8, 8]
+    page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
+
+
 def test_a_failed_info_call_keeps_the_pair_playing(site, page):
     """When the server cannot answer for the next pair, ▶ leaves the view where it is and the sound playing; nothing
     is marked missing."""
@@ -1832,7 +1969,8 @@ def test_snapshot_says_when_the_mixer_has_moved_on(site, page):
     page.click("#tabM")
     page.wait_for_selector("#mxall")
     page.click("#mxall")
-    page.wait_for_function("Object.values(CRATE.MX.slots).some(p=>p&&p.buf)", timeout=90000)
+    # (the whole deal first: a snapshot taken mid-deal freezes the key, and a slow machine's later deals then find no part)
+    page.wait_for_function("CRATE.MX.on&&['drums','bass','vocals','other'].every(s=>CRATE.MX.slots[s]&&CRATE.MX.slots[s].buf)", timeout=90000)
     page.click("#sncap")
     page.wait_for_selector("#snrep")
     assert "dirty" not in (page.locator("#snrep").get_attribute("class") or "")
@@ -2176,7 +2314,10 @@ def _one_shot(page):
     i = page.evaluate("S.findIndex(s=>s[F.kind]==='oneshot'&&s[F.dur]<2)")
     assert i >= 0
     page.evaluate(f"CRATE.mxAddOneShot({i})")
-    page.wait_for_function("CRATE.MX.order.some(id=>CRATE.MX.roles[id]==='oneshot'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf)", timeout=120000)
+    try:
+        page.wait_for_function("CRATE.MX.order.some(id=>CRATE.MX.roles[id]==='oneshot'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf)", timeout=120000)
+    except Exception:
+        pytest.fail("the one-shot never loaded: " + json.dumps(page.evaluate(_MX_STATE)))
     page.click("#tabM")
     return page.evaluate("CRATE.MX.order.find(id=>CRATE.MX.roles[id]==='oneshot')")
 
@@ -3536,6 +3677,7 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
       p.buf=buf;p.trim=null;p.off=p.ct=0;p._hc=await BLEND.harmMeasure(buf,'oct');
       CRATE.TR.set(id,'harm',100);
     }""", slot)
+    _loaded(page)                                                                    # (a redraw under the drag loses it)
     canvas = page.locator(f'canvas[data-mxtrim="{slot}"]').first
     box = canvas.bounding_box()
     y = box["y"] + box["height"] / 2
@@ -3543,6 +3685,7 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
     page.mouse.down()
     page.mouse.move(box["x"] + 0.2 * box["width"], y, steps=6)
     page.mouse.up()
+    page.wait_for_function("id=>!!CRATE.MX.slots[id].trim", arg=slot, timeout=10000)
     for pitch in (0, 12):
         page.evaluate("([id,pitch])=>CRATE.TR.set(id,'st',pitch)", [slot, pitch])
         target = page.evaluate("""async id=>{
