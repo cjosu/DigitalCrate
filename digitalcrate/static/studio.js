@@ -783,8 +783,13 @@ function skVoice(ctx,dest,l,t,dur,arr,xf=0){const s=ctx.createBufferSource();s.b
  const fi=Math.min(Math.max(0.004,(l.fin||0)/1000),dur/2),fo=Math.min(Math.max(0.004,xf,(l.fout||0)/1000),dur/2);
  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(1,t+fi);g.gain.setValueAtTime(1,Math.max(t+fi,t+dur-fo));g.gain.linearRampToValueAtTime(0,t+dur);s.start(t,off,dur);
  if(ctx===AC){(l.on||(l.on=[])).push({t0:t,off,dur});if(l.on.length>8)l.on.shift()}  /* remembered for the playhead */if(arr){arr.push(s);s.onended=()=>{const k=arr.indexOf(s);if(k>=0)arr.splice(k,1)}}}
-function skBar(ctx,dest,l,bar,t,L,arr){if(!laneOn(l,bar))return;if(l.type==='drums'){drumBar(ctx,dest,l,bar,t,L,arr);return}if(!l.buf)return;const R=skRegion(l)[1];if(l.every===0){const n=Math.max(1,Math.round(R/L));if(bar%n)return;skVoice(ctx,dest,l,t,Math.min(R,n*L),arr)}
- else{if(bar%l.every)return;const cut=R>l.every*L||!!laneHold(l);skVoice(ctx,dest,l,t+l.offset*L/4,cut?l.every*L+0.15:R,arr,cut?0.15:0)}}  // a longer clip fades out under the next pass
+// bars since the lane came in (a lane ticked for a later section counts its loop from there, not from bar 0), and how
+// many bars it stays on from this one (up to n): a loop longer than its section stops where the section does
+function laneSince(l,bar){let b=bar;while(b>0&&laneOn(l,b-1))b--;return bar-b}
+function laneAhead(l,bar,n){let k=1;while(k<n&&laneOn(l,bar+k))k++;return k}
+function skBar(ctx,dest,l,bar,t,L,arr){if(!laneOn(l,bar))return;if(l.type==='drums'){drumBar(ctx,dest,l,bar,t,L,arr);return}if(!l.buf)return;const R=skRegion(l)[1],at=laneSince(l,bar);
+ if(l.every===0){const n=Math.max(1,Math.round(R/L));if(at%n)return;skVoice(ctx,dest,l,t,Math.min(R,laneAhead(l,bar,n)*L),arr)}
+ else{if(at%l.every)return;const cut=R>l.every*L||!!laneHold(l);skVoice(ctx,dest,l,t+l.offset*L/4,cut?l.every*L+0.15:R,arr,cut?0.15:0)}}  // a longer clip fades out under the next pass
 // ---------- the drum lane: drum one-shots as pads in a step sequencer (16 steps a bar, 1 or 2 bars, velocity, swing)
 // It's one lane, so mute / solo / its fader and every export (bounce, stems, Live set) treat it like any other.
 const DSTEPS=32;  // steps stored per pad (2 bars); a 1-bar pattern uses the first 16

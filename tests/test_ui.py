@@ -817,6 +817,17 @@ def test_arrangement_sections(page):
     assert snap["arr"] == "AB" and snap["sec"] == 1 and snap["lanes"][0]["secs"] == "B"
 
 
+def test_a_long_loop_plays_from_its_own_section(page):
+    """AB x 1 bar, a 2-bar loop ticked only for B: it starts at B's first bar (not only on bars counted from 0) and
+    stops where B ends, so A stays silent."""
+    got = page.evaluate("""(async()=>{const L=CRATE.barLen(),SR=44100,buf=new AudioBuffer({length:Math.ceil(2*L*SR),sampleRate:SR});
+        buf.getChannelData(0).fill(0.5);SK.arr='AB';SK.sec=1;const l={type:'loop',i:0,buf,every:0,secs:'B'};
+        const ctx=new OfflineAudioContext(1,Math.ceil(4*L*SR),SR);for(let b=0;b<4;b++)CRATE.skBar(ctx,ctx.destination,l,b,b*L,L,null);
+        const d=(await ctx.startRendering()).getChannelData(0),h=Math.floor(L*SR),e=[0,0,0,0];
+        for(let k=0;k<4*h;k++)e[Math.floor(k/h)]+=d[k]*d[k];SK.arr=null;return e.map(x=>x/h)})()""")
+    assert got[0] < 1e-6 and got[2] < 1e-6, got   # A: silent
+    assert got[1] > 0.1 and got[3] > 0.1, got     # B: the loop plays each time B comes round
+
 def test_fits_my_track(site, page, tmp_path):
     """🎚 fits my track: a bounce's key and tempo are detected, results carry their reasons, and the track's key and
     tempo can become the project's. The file is only analysed (nothing is added to the library)."""
