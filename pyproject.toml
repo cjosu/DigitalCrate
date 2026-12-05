@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "digitalcrate"
-version = "0.1.0"
+version = "0.1.1"
 description = "Mine your own music collection for clean, key- and tempo-tagged samples, and browse them in a local web app."
 readme = "README.md"
 requires-python = ">=3.11,<3.12"

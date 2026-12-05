@@ -2404,6 +2404,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     MX.order = copy(st.order); MX.roles = copy(st.roles); MX.slots = copy(st.slots); MX.duck = copy(st.duck || {});
     if (live) H.liveCarry(old);
     MX.info = null; MX.snapSel = sel;
+    H.save();  // (stored at once, not after the renders: a reload meanwhile keeps it)
     await H.sync();
     MX.order.forEach(H.apply);
   };
@@ -4509,14 +4510,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(!rs.length||!dry){p.abufs=null;return}
   const W=p.abufs||(p.abufs={}),beats=(trim[1]-trim[0])*dry.duration*bpm/60,want=r=>[p.sample,key,...trim.map(t=>t.toFixed(5)),bpm,r].join('|');
   Object.keys(W).forEach(r=>{if(!rs.includes(+r)||W[r].want!==want(+r))delete W[r]});
-  for(const r of rs){if(!owns())return;if(W[r])continue;const w=W[r]={want:want(r),buf:null};  // (superseded: no more renders of the old part)
-   try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats,bpm,semis:r});const buf=await decode(url(x.url));if(owns()&&W[r]===w)w.buf=buf}
+  // (superseded: no more renders of the old part; one already asked for is kept when it comes, as it is the render its
+  // want names: dropped, its place would stay empty and the area play tape-style for good)
+  for(const r of rs){if(!owns())return;if(W[r])continue;const w=W[r]={want:want(r),buf:null};
+   try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats,bpm,semis:r});const buf=await decode(url(x.url));if(W[r]===w)w.buf=buf}
    catch(e){if(W[r]===w)delete W[r]}}}
  async function warpAreas(p,key,bpm,owns){const rs=[...new Set((p.pr||[]).map(x=>x[2]))],W=p.wbufs||(p.wbufs={}),trim=osTrim(p);
   const want=r=>[p.sample,key,...trim.map(t=>t.toFixed(5)),p.warp,bpm,TR.semis(p.off||0,p)+r].join('|');
   Object.keys(W).forEach(r=>{if(!rs.includes(+r)||W[r].want!==want(+r))delete W[r]});
   for(const r of rs){if(!owns())return;if(W[r])continue;const w=W[r]={want:want(r),buf:null};
-   try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats:p.warp,bpm,semis:TR.semis(p.off||0,p)+r});const buf=await decode(url(x.url));if(owns()&&W[r]===w)w.buf=buf}
+   try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats:p.warp,bpm,semis:TR.semis(p.off||0,p)+r});const buf=await decode(url(x.url));if(W[r]===w)w.buf=buf}
    catch(e){if(W[r]===w)delete W[r]}}}
  async function syncPart(id,info,bpm,current){
   const p=MX.slots[id],kind=role(id),os=isOS(id);
@@ -4737,6 +4740,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const entry=MX.hist[id]?.[MX.hpos[id]];if(sameHistoryPart(entry,snap(id,p)))entry.pr=snap(id,p).pr;  // (↶ ↷ keep it with the part)
   M.free=M.freeCt=null;const now=TR.prAt(p.pr,M.a);toast(`${barTxt(M.a,M.b)}: ${now?tuneTxt(now):'at the track\'s own pitch'}${now?' · rendering…':''}`);
   if(M.data)M.data.now=TR.prAt(p.pr,M.a);save();markSave();draw();sync()}  // (a stem track: rendered again; sync asks for the fits)
+ // a free shift field being typed in stays the same element through a redraw (a render landing redraws the menu): its
+ // focus, caret and text go on. A redraw that shows another number there (a shift just set) brings the new field.
+ function prKeep(L){const a=document.activeElement;if(!a||!L.contains(a)||!a.matches('[data-mxprn],[data-mxprc]'))return ()=>{};
+  return ()=>{const k=a.dataset.mxprn!=null?'mxprn':'mxprc',b=L.querySelector(`[data-${k}="${CSS.escape(a.dataset[k])}"]`);if(!b)return;
+   if(b.value===a.value)b.replaceWith(a);(a.isConnected?a:b).focus({preventScroll:true})}}
  // the free shift: its semitones and the cents on top
  function prFree(){const v=k=>+(document.querySelector(`[data-${k}]`)?.value)||0;prApply(v('mxprn')+v('mxprc')/100)}
  // the menu's area moved at one end by a quarter of a step (one-shot and pad tracks). An area set exactly there moves
@@ -4921,7 +4929,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   try{drawNow()}finally{drawing=false}
   if(pcTop){const el=document.querySelector('.mxpcs');if(el)el.scrollTop=pcTop}if(drawAgain){drawAgain=false;draw()}
   if(MX.splice)requestAnimationFrame(()=>spliceDraw(MX.splice));if(MX.trimOpen&&!isOS(MX.trimOpen))requestAnimationFrame(()=>TR.shapeDraw(MX.trimOpen));if(MX.rkPe)rkWaves();if(MX._rkbFocus)rkRefocus()}
- function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;lyLoad();lyVis();if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L);
+ function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;lyLoad();lyVis();if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L),keepPr=prKeep(L);
   if(MX.n===0){L.innerHTML=`<div class="empty">No songs are prepared for Mashup yet.<br>Run <code>digitalcrate stems</code> (about 2 minutes a song): it separates the sources of your favorites plus some random songs.</div>`;return}
   const row=id=>{
    const p=MX.slots[id],R=role(id),os=isOS(id),filled=has(p),color=BLEND.STEMVAR[R]||'--VOX';
@@ -4986,7 +4994,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and pitched parts follow the key</div>
    <details class="mxsongs" id="mxsongs" ${MX.showSongs?'open':''}><summary>${MX.n==null?'':MX.n+' '}songs prepared for Mashup</summary>${songsHTML()}</details></div>`;
   const dt=$('mxsongs');if(dt)dt.ontoggle=async()=>{MX.showSongs=dt.open;if(dt.open){await refreshSongs();const el=dt.querySelector('.mxsl2');if(el)el.outerHTML=songsHTML();const sm=dt.querySelector('summary');if(sm)sm.textContent=`${MX.n} songs prepared for Mashup`}};
-  markSave();mxMeter();waves();restoreFocus();if(MX.on&&!phRaf)phRaf=requestAnimationFrame(playheads);if(MX.find&&$('mxq')){const q=$('mxq');q.focus();q.setSelectionRange(q.value.length,q.value.length)}}
+  markSave();mxMeter();waves();restoreFocus();keepPr();if(MX.on&&!phRaf)phRaf=requestAnimationFrame(playheads);if(MX.find&&$('mxq')){const q=$('mxq');q.focus();q.setSelectionRange(q.value.length,q.value.length)}}
  const L=$('list');
  let pressedButton=null;
  L.addEventListener('pointerdown',e=>{pressedButton=e.target.closest('button')});
@@ -5696,7 +5704,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const partId=p=>p?[cutKey(p),p.stem,p.track,p.sample,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,!!p.legacyLoop,!!p.kit,p.cond||0,p.hk||'',p.hup||''].join('|'):'';
  // the fields save() leaves out when unset: a kept slot loses any the older state didn't have (Object.assign can't)
  const UNDO_OPT=['fadein','fadeout','back','half','gate','hold','swing','human','seed','tall','wide','cut','xf','hup','kit','hk','cond','legacyLoop'];  // (not imp: a deal's record id that arrived later still belongs to the part)
- async function undoGo(d){save();const from=d<0?UN.u:UN.r,to=d<0?UN.r:UN.u;if(!from.length){toast(d<0?'nothing to undo':'nothing to redo');return}
+ // one step at a time: a ⌘Z or ⌘⇧Z while the one before is still rendering waits for it (run together, the first
+ // one's end landed after the second's, its note said undone over a redo, and its sync could be cut short)
+ let UNQ=Promise.resolve();
+ const undoGo=d=>UNQ=UNQ.catch(()=>{}).then(()=>undoStep(d));
+ async function undoStep(d){save();const from=d<0?UN.u:UN.r,to=d<0?UN.r:UN.u;if(!from.length){toast(d<0?'nothing to undo':'nothing to redo');return}
   to.push(UN.cur);UN.cur=from.pop();UN.busy=true;
   try{const sv=JSON.parse(UN.cur),old=MX.slots,keep={};
    // a slot whose part is the same keeps playing (only its settings change); the others stop and come back in
@@ -5705,7 +5717,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    MX.bpm=sv.bpm||MX.bpm;MX.key=sv.key||'';MX.fx=sv.fx!==false;if(sv.reverb)BLEND.setReverb(MX,sv.reverb.type,sv.reverb.decay);
    const refade=new Set();  // (a part kept playing whose fades or direction changed: its loop again, as it was then)
    restore(sv);Object.entries(keep).forEach(([id,o])=>{const q=MX.slots[id];if(q){const shape=x=>TR.fades(x).join()+TR.back(x),f=shape(o);MX.slots[id]=Object.assign(o,q);if(!q.pr)delete o.pr;UNDO_OPT.forEach(k=>{if(q[k]==null)delete o[k]});if(shape(o)!==f)refade.add(id)}});MX.order.forEach(id=>{if(!keep[id])out('restored',id,{by})});
-   MX.info=null;await sync();MX.order.forEach(apply);refade.forEach(id=>{if(MX.on&&MX.slots[id]?._s)startSrc(id)});resolveSel()}catch(e){toast('undo: '+e.message)}finally{UN.busy=false}
+   // stored at once (not after the renders below, which can take a while: a reload meanwhile keeps the step)
+   save();MX.info=null;await sync();MX.order.forEach(apply);refade.forEach(id=>{if(MX.on&&MX.slots[id]?._s)startSrc(id)});resolveSel()}catch(e){toast('undo: '+e.message)}finally{UN.busy=false}
   save();markSave();draw();toast(d<0?'undone · ⌘⇧Z to redo':'redone')}
  // ⌘Z / ⌘⇧Z on this tab undo and redo in the mashup (not the sketch); while typing, they stay the text field's own
  window.addEventListener('keydown',e=>{if(st.tab!=='M'||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='z')return;const t=e.target,tag=t.tagName;

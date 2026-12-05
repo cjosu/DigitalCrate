@@ -532,16 +532,9 @@ def _grip_page(page, events=()):
         route.fulfill(json={"alive": True, "acked": True, "ms": 1.0})
     page.route("**/api/dragpad", take)
     page.wait_for_function("document.querySelectorAll('#list .row[data-i] .grip').length>2", timeout=10000)
-    # the list can re-sort once more as the page finishes loading (a slow runner sees it mid-test): wait until the
-    # first rows hold still for a second
-    ids = "[...document.querySelectorAll('#list .row[data-i]')].slice(0,6).map(r=>r.dataset.i).join()"
-    last = None
-    for _ in range(20):
-        now = page.evaluate(ids)
-        if now == last:
-            break
-        last = now
-        page.wait_for_timeout(1000)
+    # the list is sorted again once, when the taste ranking arrives (a slow runner sees it mid-test); after that its
+    # order holds (favourites, takes and new samples redraw it in the same order)
+    page.wait_for_function("TASTE.loaded", timeout=60000)
     return sent
 
 
@@ -734,6 +727,25 @@ def test_recategorize_and_undo_moves_the_file_back(site, page):
     page.wait_for_function(f"S[{i}][F.cat]==={json.dumps(cat0)}", timeout=20000)
     back = page.evaluate(f"S[{i}][F.path]")
     assert (site["lib"] / back).exists() and not (site["lib"] / moved).exists()
+
+
+def test_goes_with_picks_coming_late_leave_the_sample_panel_alone(page):
+    """The goes-with picks load after the list is up (Browser-partners.js). When they come, only that list in the
+    sample panel is filled in: a category chosen and not saved yet stays, and so does its save button."""
+    page.add_init_script("""(()=>{const ap=Node.prototype.appendChild;Node.prototype.appendChild=function(n){
+      if(n&&n.tagName==='SCRIPT'&&String(n.src).includes('Browser-partners')){window.__partners=()=>ap.call(this,n);return n}
+      return ap.call(this,n)}})()""")
+    page.reload()
+    page.wait_for_function("typeof S!=='undefined'&&document.querySelectorAll('#list .row[data-i]').length>=3&&!!window.__partners", timeout=120000)
+    i = page.evaluate("+document.querySelector('#list .row[data-i]').dataset.i")
+    page.evaluate(f"select({i},'list')")
+    assert page.locator("#goload").count() == 1
+    target = "Textures & Field" if page.evaluate(f"S[{i}][F.cat]") != "Textures & Field" else "Pads & Atmospheres"
+    page.select_option("#rcat", target)
+    assert page.is_visible("#rsave")
+    page.evaluate("__partners()")
+    page.wait_for_function("P_READY&&!document.getElementById('goload')", timeout=30000)
+    assert page.is_visible("#rsave") and page.input_value("#rcat") == target and page.locator("#gowith").count() == 1
 
 
 def test_keyboard_browsing(page):
@@ -5014,6 +5026,23 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.wait_for_function("(p=>p.cut&&p.cut.length===2)(CRATE.MX.slots.other)", timeout=30000)
 
 
+def test_undo_and_redo_pressed_together_take_turns(site, page):
+    """⌘Z then ⌘⇧Z at once, while the undo still renders: the redo waits for it, so the area ends up back, rendered,
+    and the last note says redone."""
+    _mixer(site, page)
+    page.wait_for_function("CRATE.TR.has('other')", timeout=20000)
+    _calls(page, block_prefetch=True)
+    page.evaluate("(()=>{const p=CRATE.MX.slots.other;p.pr=[[0,8,3]];CRATE.mxSave();CRATE.mxSync()})()")
+    page.wait_for_function("(p=>p.buf&&!p._loading&&p._key.endsWith('|p0-8+3'))(CRATE.MX.slots.other)", timeout=60000)
+    page.wait_for_timeout(700)                                                       # (its own undo step)
+    page.evaluate("window.__notes=[];new MutationObserver(()=>__notes.push(document.getElementById('toast').textContent)).observe(document.getElementById('toast'),{childList:true,characterData:true,subtree:true})")
+    page.keyboard.press("Meta+z"); page.keyboard.press("Meta+Shift+z")
+    page.wait_for_function("__notes.includes('redone')", timeout=60000)
+    page.wait_for_function("(p=>JSON.stringify(p.pr)==='[[0,8,3]]'&&p.buf&&!p._loading&&p._key.endsWith('|p0-8+3'))(CRATE.MX.slots.other)", timeout=60000)
+    notes = page.evaluate("__notes")
+    assert notes.index("redone") > notes.index("undone · ⌘⇧Z to redo") and notes[-1] == "redone"
+
+
 def test_a_pitch_area_on_a_quarter_step(site, page):
     """On a one-shot track, a drag with Option held chooses an area to a quarter of a step: it is named by the points it
     begins and ends at, drawn there, and its ends can be moved a quarter step at a time in its menu (the area going
@@ -5122,7 +5151,10 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.press("[data-mxprn]", "Enter")
     page.wait_for_function(f"(CRATE.MX.slots['{os}'].pr||[]).length===1&&CRATE.MX.slots['{os}'].pr[0][2]===-7")
     assert "-7 st" in page.inner_text("#toast")
+    # (a redraw landing as the cents field takes focus, before the text goes in, as the -7 render coming back can)
+    page.evaluate("(()=>{const f=e=>{if(!e.target.matches('[data-mxprc]'))return;document.removeEventListener('focusin',f);setTimeout(()=>render(),0)};document.addEventListener('focusin',f)})()")
     page.fill("[data-mxprn]", "2"); page.fill("[data-mxprc]", "25")                # cents on top: stored to a cent, shown so
+    assert page.evaluate("document.activeElement.matches('[data-mxprc]')")          # (still typing there)
     page.evaluate("CRATE.mxSync()"); page.wait_for_timeout(600)
     assert page.input_value("[data-mxprc]") == "25"                                   # (kept through a redraw too)
     page.press("[data-mxprc]", "Enter")
@@ -5215,6 +5247,19 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.reload()
     page.wait_for_function(f"typeof st!=='undefined'&&st.tab==='M'&&!!CRATE.MX.slots['{os}']", timeout=30000)
     assert page.evaluate(f"CRATE.MX.slots['{os}'].pr") == [[8, 16, 3]]
+
+
+def test_an_area_render_asked_for_before_a_newer_sync_still_lands(site, page):
+    """A one-shot area's render that comes back after another sync began (any edit starts one) is kept: it is the
+    render the area wants, so the area plays it rather than tape-style for good."""
+    _mixer(site, page)
+    os = _keys_shot(page)
+    _loaded(page)
+    got = page.evaluate(f"""(async()=>{{const p=CRATE.MX.slots['{os}'];p.pr=[[0,8,5]];p.abufs=null;
+      const a=CRATE.mxSync();await new Promise(r=>setTimeout(r,30));const b=CRATE.mxSync();await a;await b;
+      for(let k=0;k<150&&!(p.abufs&&p.abufs[5]&&p.abufs[5].buf);k++)await new Promise(r=>setTimeout(r,100));
+      return !!(p.abufs&&p.abufs[5]&&p.abufs[5].buf)}})()""")
+    assert got
 
 
 def test_a_held_hit_changes_pitch_where_an_area_begins(site, page):

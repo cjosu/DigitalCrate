@@ -288,10 +288,11 @@ const S=D.samples, AB=D.abbr;
 S.forEach(s=>{if(s[9]===0){const t=D.tracks[s[21]]||[];s[9]=t[1]||'';s[10]=t[2]||''}if(D.refs&&typeof s[19]==='number')s[19]=D.refs[s[19]]});
 // goes-with picks: in Browser-partners.js, loaded once the list is up (older pages carry them inline)
 const P=D.partners?unpackP(D.partners):new Array(S.length);let P_READY=!!D.partners,P_FAIL=false;
+const goFill=()=>{const g=$('gowith');if(st.sel!=null&&g&&$('goload')){g.innerHTML=goHTML(st.sel);mark()}};
 function loadPartners(){if(P_READY)return;const sc=document.createElement('script');sc.src='Browser-partners.js?v='+(D.partners_v||'');
  sc.onload=()=>{const all=unpackP(window.__PARTNERS);delete window.__PARTNERS;for(let k=0;k<all.length;k++)if(P[k]===undefined)P[k]=all[k];P_READY=true;
-  if(st.sel!=null&&$('goload'))select(st.sel)};
- sc.onerror=()=>{P_READY=true;P_FAIL=true;if(st.sel!=null&&$('goload'))select(st.sel)};document.body.appendChild(sc)}
+  goFill()};
+ sc.onerror=()=>{P_READY=true;P_FAIL=true;goFill()};document.body.appendChild(sc)}
 // ---------- "?" explainers for the less obvious features: hq('key') renders the button, HELP holds the text
 const HELP={
  goes:['Goes well with','Samples that sit well with this one. Each is scored on <b>key</b> (Camelot wheel plus the notes the two actually use), <b>tempo</b> (for loops), whether their <b>roles</b> fit in an arrangement (a pad under a vocal), and how alike they <b>sound</b>. You get the best 24 overall plus the best few of every other category; the chips show one category at a time. <b>⧉</b> plays the pair together, <b>💾</b> saves the pair as a sketch.'],
@@ -908,6 +909,12 @@ function dealKits(n=24){const sc=TASTE.score,ok=i=>!GONE.has(i)&&!TASTE.disliked
   const r=S[s],bpm=(ch.map(c=>S[c]).find(x=>x[F.kind]==='loop'&&x[F.bpm])||r)[F.bpm],cam=r[F.cam]||'';
   kits.push({name:`ForYou${String(kits.length+1).padStart(2,'0')}_${cam?cam.padStart(3,'0'):'xx'}-${(r[F.key]||'').replace(/[\s_]/g,'')}_${bpm?Math.round(bpm)+'bpm':'free'}_${(r[F.tags][0]||'mixed').replace(/[\s_]/g,'-')}`,m:ch,yours:true})}
  if(kits.length){D.kits.length=0;D.kits.push(...kits)}KITS_FOR=String(TASTE.n);return kits.length}
+// the goes-with list on its own: the picks landing after the panel is up fill in just this (an open editor or an
+// unsaved category stay as they are)
+function goHTML(i){return goChips(i)+goList(i).map(([j,sc,h,v])=>{const t=S[j];return`<div class="prow"><button class="play" data-play="${j}">▶</button>
+ <div style="min-width:0"><div class="name"><span class="badge" style="background:${col(t[F.cat])}">${AB[t[F.cat]]}</span>${t[F.cam]||'—'} ${esc(t[F.key])} · ${t[F.bpm]?t[F.bpm]:'free'} · ${t[F.dur]}s</div>
+ <div class="meta">${esc(t[F.artist])} — ${esc(t[F.title])}</div></div>
+ <div style="display:flex;gap:6px;align-items:center"><span class="score" title="harmony ${h} · vibe ${v}">${Math.round(sc*100)}</span>${star(t[F.path],t[F.id],lbl(j))}${nope(t[F.path],t[F.id])}${xp(t[F.path])}<button data-pair="${j}" title="play together">⧉</button><button data-go="${j}" title="open">→</button></div></div>`}).join('')}
 function select(i,from){edStop&&edStop();if(from==='go'&&st.sel!=null&&st.sel!==i)HIST.push({i:st.sel,scroll:$('detail').scrollTop});else if(from==='list')HIST=[];
  st.sel=i;vcur=0;document.querySelectorAll('.row').forEach(r=>r.classList.toggle('sel',+r.dataset.i===i));const s=S[i];
  const back=HIST.length?`<div style="margin-bottom:10px"><button id="back">← back to ${esc(S[HIST[HIST.length-1].i][F.artist])} — ${esc(S[HIST[HIST.length-1].i][F.title])}</button> <span class="sub">${HIST.length>1?HIST.length+' steps · ':''}Backspace</span></div>`:'';
@@ -937,10 +944,7 @@ function select(i,from){edStop&&edStop();if(from==='go'&&st.sel!=null&&st.sel!==
  <div style="min-width:0"><div class="name"><span class="badge" style="background:${col(t[F.cat])}">${AB[t[F.cat]]}</span>${Math.floor(t[F.start]/60)}:${String(t[F.start]%60).padStart(2,'0')} · ${esc(t[F.sub])} · ${t[F.dur]}s${t[F.note]?' · '+t[F.note]:''}</div>
  <div class="meta">${t[F.cam]||'—'} ${esc(t[F.key])}${t[F.tags].length?' · '+t[F.tags].map(esc).join(', '):''}</div></div>
  <div style="display:flex;gap:6px;align-items:center">${star(t[F.path],t[F.id],lbl(j))}${nope(t[F.path],t[F.id])}${xp(t[F.path])}${trashBtn(j)}<button data-pair="${j}" title="play together">⧉</button><button data-go="${j}" title="open">→</button></div></div>`}).join('')
- :goChips(i)+goList(i).map(([j,sc,h,v])=>{const t=S[j];return`<div class="prow"><button class="play" data-play="${j}">▶</button>
- <div style="min-width:0"><div class="name"><span class="badge" style="background:${col(t[F.cat])}">${AB[t[F.cat]]}</span>${t[F.cam]||'—'} ${esc(t[F.key])} · ${t[F.bpm]?t[F.bpm]:'free'} · ${t[F.dur]}s</div>
- <div class="meta">${esc(t[F.artist])} — ${esc(t[F.title])}</div></div>
- <div style="display:flex;gap:6px;align-items:center"><span class="score" title="harmony ${h} · vibe ${v}">${Math.round(sc*100)}</span>${star(t[F.path],t[F.id],lbl(j))}${nope(t[F.path],t[F.id])}${xp(t[F.path])}<button data-pair="${j}" title="play together">⧉</button><button data-go="${j}" title="open">→</button></div></div>`}).join('')}`;mark()}
+ :`<div id="gowith">${goHTML(i)}</div>`}`;mark()}
 let vcur=0;
 function playVar(k){const rows=[...document.querySelectorAll('#vars .vrow')];if(!rows.length)return;k=Math.max(0,Math.min(rows.length-1,k));vcur=k;
  const b=rows[k].querySelector('[data-vp]');stopAll();const a=new Audio(url(b.dataset.vp));a.loop=true;a.play();players.set('v'+k,a);beginListen('v'+k,b.dataset.vp);
