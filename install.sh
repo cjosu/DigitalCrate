@@ -47,9 +47,15 @@ command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 echo "ok: $(uv --version)"
 
 bold "4/5  DigitalCrate in $DIR"
+# the newest release (a vX.Y.Z tag); DIGITALCRATE_CHANNEL=main follows the latest code instead
+if [[ "${DIGITALCRATE_CHANNEL:-}" == main ]]; then REF=main
+else REF="$(git ls-remote --tags --refs --sort=-v:refname "$REPO_URL" 'v*' 2>/dev/null | head -1 | sed 's#.*refs/tags/##')"; REF="${REF:-main}"; fi
+echo "version: $REF"
 if [[ $FROM_CLONE == 0 ]]; then
-  if [[ -d "$DIR/.git" ]]; then git -C "$DIR" pull --ff-only || echo "(couldn't update: local changes? keeping your copy)"
-  else git clone --depth 1 "$REPO_URL" "$DIR"; fi
+  if [[ ! -d "$DIR/.git" ]]; then git clone --quiet --depth 1 --branch "$REF" "$REPO_URL" "$DIR"
+  elif ! git -C "$DIR" diff --quiet HEAD; then echo "(couldn't update: you've changed files in $DIR; keeping your copy)"
+  elif [[ $REF == main ]]; then git -C "$DIR" fetch --quiet --depth 1 origin main && git -C "$DIR" checkout --quiet -B main FETCH_HEAD
+  else git -C "$DIR" fetch --quiet --depth 1 origin tag "$REF" && git -C "$DIR" checkout --quiet "$REF"; fi
 fi
 cd "$DIR"
 [[ -x .venv/bin/python ]] || uv venv --python 3.11 .venv

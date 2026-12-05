@@ -532,6 +532,16 @@ def _grip_page(page, events=()):
         route.fulfill(json={"alive": True, "acked": True, "ms": 1.0})
     page.route("**/api/dragpad", take)
     page.wait_for_function("document.querySelectorAll('#list .row[data-i] .grip').length>2", timeout=10000)
+    # the list can re-sort once more as the page finishes loading (a slow runner sees it mid-test): wait until the
+    # first rows hold still for a second
+    ids = "[...document.querySelectorAll('#list .row[data-i]')].slice(0,6).map(r=>r.dataset.i).join()"
+    last = None
+    for _ in range(20):
+        now = page.evaluate(ids)
+        if now == last:
+            break
+        last = now
+        page.wait_for_timeout(1000)
     return sent
 
 

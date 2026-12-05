@@ -25,7 +25,8 @@ Mac with Apple Silicon. Paste into Terminal:
 curl -fsSL https://raw.githubusercontent.com/jaredhuling/DigitalCrate/main/install.sh | bash
 ```
 
-This installs **DigitalCrate** in Applications. Run the command again to update.
+This installs the latest release of **DigitalCrate** in Applications. Run the command again to update. To follow
+the newest code instead of releases, put `DIGITALCRATE_CHANNEL=main` before `bash`.
 
 <details>
 <summary>Install by hand / command line</summary>
