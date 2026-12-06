@@ -8,7 +8,7 @@ from .core import _db, PITCHED, _warn
 from .prep import library
 from .render import src_bars
 from .keys import SAMPLE_CLEAR_LOW, SAMPLE_CLEAR_T, _SCALE, target_key, _tone_masks
-from .cycles import (cycle_harmony, _cycle_len, _cycle_lines, cycle_target, _line, Q, _sample_row, _shot_part,
+from .cycles import (cycle_harmony, HOLD_FROM, _cycle_len, _cycle_lines, cycle_target, _line, Q, _sample_row, _shot_part,
                      _slot_shift)
 
 
@@ -304,10 +304,12 @@ def _shot_line(con, p, target, bpm):
     gate = {int(g): float(v) for g, v in (p.get("gate") or {}).items()}
     idx, pos = [], []
     for st in steps:
-        if p.get("hold") and not p.get("warp") and not p.get("back"):
+        if p.get("hold"):
             later = [x for x in steps if x > st]
             gap = (later[0] if later else 16 * n if every > 1 else steps[0] + 16 * n) - st
-            f = np.arange(max(1, int(gap / per))) % max(1, len(w))  # (held through, round its loop: the piece again)
+            f, m = np.arange(max(1, int(gap / per))), max(1, len(w))
+            a0 = int(HOLD_FROM * m)  # (held through, round its loop: about the later two thirds of the piece again)
+            f = np.where(f < m, f, a0 + (f - a0) % max(1, m - a0))
         else:
             f = np.arange(max(1, int(len(w) * gate.get(st, 1.0))))
         idx.append(f)

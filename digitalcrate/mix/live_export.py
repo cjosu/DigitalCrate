@@ -247,11 +247,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     (rack_loop), the safe choice. With effects "rendered", or a Live without what the MIDI form needs, racks are audio
     and the result's racks["note"] says why; a Live without a groove to build on writes "groove" as "midi".
 
-    breath: the mix's breath (mix/breath.py, docs/plans/breath.md), with effects "live" in the strip, arrangement and
-    both layouts: each breathing track gets its breath devices (breath EQ, Submerge, a Utility) with their automation
-    over the run, and a slot with a shadow a "Shadow" track beside it (its stretched wash as clips where its parts
-    play, the shadow's curve times the part's blend on a Utility's gain). Scenes have no timeline: none there. The
-    result's breath: {tracks, shadows, note}.
+    breath: the mix's breath (mix/breath.py, docs/plans/breath.md), with effects "live": each track with a breath knob
+    set gets its breath devices (breath EQ, Submerge, a Utility) at its knobs; in the strip, arrangement and both
+    layouts, while the mix breathes, automated over the run, and a slot with a shadow a "Shadow" track beside it (its
+    stretched wash as clips where its parts play, the shadow's gain times the part's blend on a Utility's gain).
+    Scenes have no timeline: the session layout has the knobs held, and none of it while the mix breathes (as it
+    sounds nowhere held). The result's breath: {tracks, shadows, note}.
 
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     from ..als import write_mashup
@@ -372,9 +373,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     bars = max(1, int(bars))
     from . import breath as BRm
     br_cfg, br_auto, br_note, br_ir = BRm.config(breath), {}, None, None
-    if br_cfg["on"]:
-        if layout == "session":
-            br_note = "left out: scenes have no timeline (export the arrangement or as the strip plays)"
+    br_set = any(BRm.moving(BRm.track(br_cfg, sid, role)) for sid, role in BRm.run_tracks(sections))
+    if br_set:
+        if layout == "session" and br_cfg["on"]:
+            br_note = "left out: scenes have no timeline for breathing (export the arrangement or as the strip plays)"
         elif mode != "live":
             br_note = f"left out: effects {mode}"
         else:
@@ -389,8 +391,11 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     br_auto = BRm.automation(br_cfg, sections, plan["starts"], plan["end"], plan["hold"] * 4, bpm, labels)
                 else:
                     br_auto = BRm.automation(br_cfg, sections, [k * bars * 4 for k in range(len(sections))],
-                                             len(sections) * bars * 4, bars * 4, bpm, labels)
-                if any("sub" in a["fx"] for a in br_auto.values()):
+                                             len(sections) * bars * 4, bars * 4, bpm, labels, breathe=layout != "session")
+                if layout == "session":   # (a shadow track's clips and gain follow the run: none in scenes)
+                    for a in br_auto.values():
+                        a["fx"] = [f for f in a["fx"] if f != "shadow"]
+                if any(v > 1e-9 for a in br_auto.values() for _, v in a["sub_wet"]):
                     import soundfile as sf
                     br_ir = parts / "Submerge hall.wav"
                     sf.write(str(br_ir), BRm.hall_ir(C.SR).T, C.SR, subtype="FLOAT")
@@ -633,7 +638,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             order.insert(order.index(tk) + 1, sk)
             br_out["shadows"] += 1
     elif br_note is None and br_cfg["on"]:
-        br_note = "no track breathes"
+        br_note = "no track has a breath knob set"
     for tk in order:
         tracks[tk].pop("shadows", None)
     out_tracks = []

@@ -770,9 +770,48 @@ if(Object.keys(D.sections||{}).length&&$('secsel'))$('secsel').hidden=false;  //
 const LOOPS=D.loops||{},HOLDBUF=lruMap(24);
 function bakeLoop(buf,a,b,xf){const sr=buf.sampleRate,A=Math.round(a*sr),B=Math.round(b*sr),N=Math.round(xf*sr),out=AC.createBuffer(buf.numberOfChannels,buf.length,sr);
  for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c).slice();if(N>0&&A-N>=0)for(let k=0;k<N;k++){const g=Math.sin(k/N*Math.PI/2)**2;d[B-N+k]=d[B-N+k]*(1-g)+d[A-N+k]*g}out.copyToChannel(d,c)}return out}
-// a lane's clip is conformed (re-pitched / stretched), so its loop points scale with its length
-function laneHold(l){const lp=LOOPS[l.i];if(!l.hold||!lp||!l.buf)return null;if(l.hbuf&&l.hbuf.src===l.buf)return l.hbuf;const r=l.buf.duration/(S[l.i][F.dur]||l.buf.duration);
- const a=lp[0]*r,b=Math.min(l.buf.duration,lp[1]*r);if(b-a<0.05)return null;l.hbuf={src:l.buf,buf:bakeLoop(l.buf,a,b,lp[2]*r),a,b};return l.hbuf}
+// a loop for a held sound the library has no seamless loop for (or one outside the piece that plays): made from the
+// piece itself, cheaply, the same steps as loopfind.seam_loop (so a render holds a hit as the page does). The attack
+// plays once and the body loops: from after the attack (a quarter of the way in at least) to before it fades below
+// half its usual level, the end on a rising zero crossing, the start the rising zero crossing in the first 35% of
+// that body whose 20 ms before it sounds most like the 20 ms before the end (waveform and level: the two get blended),
+// a longer loop winning a tie; a crossfade of a fifth of the loop, 30 to 150 ms.
+// -> {a, b, xf} in seconds of buf, or null (a piece under 60 ms: too short to loop)
+function seamLoop(buf,from,len){const sr=buf.sampleRate,lo=Math.max(0,Math.round(from*sr)),hi=Math.min(buf.length,Math.round((from+len)*sr)),L=hi-lo;
+ if(L<0.06*sr)return null;
+ const nc=buf.numberOfChannels,x=new Float64Array(L);for(let c=0;c<nc;c++){const d=buf.getChannelData(c);for(let i=0;i<L;i++)x[i]+=d[lo+i]/nc}
+ const hop=Math.max(1,Math.floor(0.01*sr)),nf=Math.floor(L/hop),env=new Float64Array(nf);
+ for(let f=0;f<nf;f++){let s=0;for(let i=f*hop;i<(f+1)*hop;i++)s+=x[i]*x[i];env[f]=Math.sqrt(s/hop+1e-12)}
+ let pk=0;for(let f=1;f<Math.max(1,Math.floor(nf/3));f++)if(env[f]>env[pk])pk=f;  // the attack
+ let t0=Math.max((pk+3)*hop,Math.floor(L/4)),t1=L;
+ const f0=Math.floor(t0/hop),body=Array.from(env.slice(f0)).sort((p,q)=>p-q),ref=body.length?body[Math.floor(body.length/2)]:0;
+ for(let f=nf-1;f>=f0;f--)if(env[f]>=0.5*ref){t1=Math.min(L,(f+1)*hop);break}  // before it fades
+ if(t1-t0<0.04*sr){t0=Math.floor(0.4*L);t1=L}
+ const W=Math.max(16,Math.min(Math.floor(0.02*sr),Math.floor((t1-t0)/4)));
+ let b=t1;for(let i=t1-1;i>Math.max(0,t1-Math.floor(0.005*sr));i--)if(x[i-1]<0&&x[i]>=0){b=i;break}
+ const span=t1-t0,a0=Math.max(t0,W),a1=t0+Math.floor(0.35*span);let c=[];
+ for(let a=Math.max(1,a0);a<=a1;a++)if(x[a-1]<0&&x[a]>=0)c.push(a);
+ if(c.length>400)c=Array.from({length:400},(_,k)=>c[Math.round(k*(c.length-1)/399)]);
+ if(!c.length)c=Array.from({length:64},(_,k)=>Math.round(a0+k*(a1-a0)/63));
+ const st=(e)=>{let m=0;for(let i=e-W;i<e;i++)m+=x[i];m/=W;let n=0,q=0;for(let i=e-W;i<e;i++){n+=(x[i]-m)**2;q+=x[i]*x[i]}return {m,n:Math.sqrt(n)+1e-9,r:Math.sqrt(q/W)}};
+ const B=st(b);let best=null,at=t0;
+ for(const a of c){if(a-W<0||b-a<W)continue;const A=st(a);let d=0;for(let i=0;i<W;i++)d+=(x[a-W+i]-A.m)*(x[b-W+i]-B.m);
+  const s=d/(A.n*B.n)-0.8*Math.abs(Math.log((A.r+1e-9)/(B.r+1e-9)))+0.1*(b-a)/span;if(best===null||s>best){best=s;at=a}}
+ if(b-at<16)return null;
+ return {a:(lo+at)/sr,b:(lo+b)/sr,xf:Math.min(0.15,Math.max(0.03,0.2*(b-at)/sr),at/sr,(b-at)/2/sr)}}
+// a held sound's loop, baked: the library's seamless one when it lies inside the piece that plays (lp: [start, end,
+// crossfade] in seconds of buf), else one made from the piece (seamLoop). Once per buffer and piece. -> {buf, a, b}
+const HELD=new WeakMap();
+function holdLoop(buf,from,len,lp){let m=HELD.get(buf);if(!m)HELD.set(buf,m=new Map());const key=from.toFixed(5)+'|'+len.toFixed(5)+'|'+(lp||'');
+ if(m.has(key))return m.get(key);
+ const L=lp&&lp[0]>=from-1e-4&&lp[1]<=from+len+1e-4&&lp[1]-lp[0]>=0.05?{a:lp[0],b:lp[1],xf:lp[2]}:seamLoop(buf,from,len);
+ const h=L?{buf:bakeLoop(buf,L.a,L.b,L.xf),a:L.a,b:L.b,lib:L.a===(lp&&lp[0])}:null;
+ m.set(key,h);if(m.size>6)m.delete(m.keys().next().value);return h}
+// the library's loop for sample i in seconds of buf: a lane's clip, a one-shot's audio, is conformed (re-pitched /
+// stretched), so its loop points scale with its length
+const libLoop=(i,buf)=>{const lp=LOOPS[i];if(!lp||!buf)return null;const r=buf.duration/((S[i]||[])[F.dur]||buf.duration);return [lp[0]*r,Math.min(buf.duration,lp[1]*r),lp[2]*r]};
+// a held lane: round its loop, inside the piece you trimmed it to
+function laneHold(l){if(!l.hold||!l.buf)return null;const [from,len]=skRegion(l);return holdLoop(l.buf,from,len,libLoop(l.i,l.buf))}
 async function holdPlay(i,btn){if(players.has('hold')){stopAll();return}stopAll();const lp=LOOPS[i],p=S[i][F.path];btn.classList.add('on');
  let buf;try{buf=await decodedOnce(HOLDBUF,p,url(p),b=>bakeLoop(b,lp[0],lp[1],lp[2]))}catch(e){btn.classList.remove('on');toast('could not load it');return}AC.resume();
  const s=AC.createBufferSource(),g=AC.createGain();s.buffer=buf;s.loop=true;s.loopStart=lp[0];s.loopEnd=lp[1];s.connect(g);g.connect(AC.destination);s.start();
@@ -1192,7 +1231,7 @@ function drawSK(){const el=$('sk');if(typeof drawNP==='function')drawNP();
  <button id="skstems" title="each lane as its own WAV, all the same length from bar 1, in the sketch's key and tempo: drop them into Live and they line up">⇩ stems</button><button id="skals" title="a Live set: one audio track per lane, a clip wherever it plays, at the sketch's tempo (muted lanes come in as muted tracks). Opens in Live.">⇩ Live set</button><button id="skexp" title="export conformed copies + a Drum Rack to Ableton">⇩ Ableton</button><button id="skclear">clear</button></h3>
  ${SK.lanes.map((l,k)=>{if(l.type==='drums')return drumLaneHTML(l,k);const s=S[l.i]||[];const loop=s[F.kind]==='loop';const pu=l.state==='ok'&&!loop?skPulse(l):null;
   const tbars=l.trim&&l.buf&&barLen()?(l.trim[1]-l.trim[0])*l.buf.duration/barLen():0,tb=Math.round(tbars);
-  const tags=[l.trim?`✂ ${tb>=1&&Math.abs(tbars-tb)<0.004?`${tb} bar${tb>1?'s':''}`:Math.round((l.trim[1]-l.trim[0])*100)+'%'}`:'',l.nat?'orig key':'',loop?'loop':`every ${l.every} · +${l.offset}`,l.hold&&LOOPS[l.i]?'∞ held':'',
+  const tags=[l.trim?`✂ ${tb>=1&&Math.abs(tbars-tb)<0.004?`${tb} bar${tb>1?'s':''}`:Math.round((l.trim[1]-l.trim[0])*100)+'%'}`:'',l.nat?'orig key':'',loop?'loop':`every ${l.every} · +${l.offset}`,l.hold?'∞ held':'',
    loop||l.state!=='ok'?'':l.src?`tempo-matched to ${PROJ.bpm}`:pu?`pulse ≈ ${pu.bpm} bpm`:'no pulse'].filter(Boolean).join(' · ');
   const fit=!loop&&l.state==='ok'&&pu&&!l.src;
   return`<div class="lane${l.mute?' muted':''}" data-ln="${k}">
@@ -1203,7 +1242,7 @@ function drawSK(){const el=$('sk');if(typeof drawNP==='function')drawNP();
   <button class="tbtn${l.solo?' on':''}" data-sks="${k}" title="solo">S</button><button class="tbtn${l.more?' on':''}" data-skmore="${k}" title="timing, key, fades, open, remove">⋯</button>
   ${l.more?`<div class="lmore">${loop?'<span class="sub">loop: locked to the bar</span>':`<label class="sub">repeat <select data-ske="${k}">${Array.from({length:16},(_,j)=>j+1).map(n=>`<option value="${n}" ${l.every===n?'selected':''}>every ${n} bar${n>1?'s':''}</option>`).join('')}</select></label>
    <label class="sub">start <select data-sko="${k}">${Array.from({length:32},(_,b)=>b/2).map(b=>`<option value="${b}" ${l.offset===b?'selected':''}>+${b} beat${b===1?'':'s'}</option>`).join('')}</select></label>`}
-   ${!loop&&LOOPS[l.i]?`<button class="tbtn${l.hold?' on':''}" data-skhold="${k}" title="hold: sustain the clip on its seamless loop for the whole repeat length, so a short pad becomes a bed">∞ hold</button>`:''}
+   ${!loop?`<button class="tbtn${l.hold?' on':''}" data-skhold="${k}" title="hold: sustain the clip for the whole repeat length, so a short pad becomes a bed: round its seamless loop where the library found one, else round a crossfaded loop of the part you use">∞ hold</button>`:''}
    ${s[F.cat]!=='Percussion'&&s[F.cam]?`<button class="tbtn${l.nat?' on':''}" data-sknat="${k}" title="keep this lane's own key instead of moving it to the project key">orig key (${s[F.cam]})</button>`:''}
    <span class="sub" title="slide this lane in time (or ⌥-drag its waveform)">nudge <button class="tbtn" data-sknudge="${k}" data-d="-1">◀</button><output>${Math.round((l.nudge||0)*1000)} ms</output><button class="tbtn" data-sknudge="${k}" data-d="1">▶</button></span>
    <label class="sub" title="fade in at every repeat">fade in <input type="range" min="0" max="2000" step="10" value="${l.fin||0}" data-skfi="${k}" style="width:80px"> <output>${l.fin||0} ms</output></label>
@@ -1689,7 +1728,7 @@ $('expbtn').onclick=()=>{if(!SERVED){toast('needs the local server');return}
 // ================= stop everything =================
 $('stop').onclick=()=>{stopAll();skStop();padsStopLoop()};
 
-window.CRATE={api,conformURL,barLen,takeIdx,takeHash,padWave,padAttack,drumFindHTML,laneSolo,setTab,skAdd,skStop,drawSK,openPads,openMidi,PROJ,skBar,drumAdd,sliceLoop,skSnap,LOOPS,laneHold,drumTake,perf:PERF,skPlay,skLoad,setProj,wavBytes,wavB64,lruMap,padReverb,drumHit};  // hooks for tools/screenshots.py and the console
+window.CRATE={api,conformURL,barLen,takeIdx,takeHash,padWave,padAttack,drumFindHTML,laneSolo,setTab,skAdd,skStop,drawSK,openPads,openMidi,PROJ,skBar,drumAdd,sliceLoop,skSnap,LOOPS,laneHold,holdLoop,libLoop,seamLoop,drumTake,perf:PERF,skPlay,skLoad,setProj,wavBytes,wavB64,lruMap,padReverb,drumHit};  // hooks for tools/screenshots.py and the console
 drawProj();if(PROJ.link)linkPoll();render();
 })();
 
@@ -2152,8 +2191,23 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   BL.legacyHarmDb = (p, hc) => p.hup ? -20 * Math.log10(BL.harmComp({ harm: p.harm }, hc)) : 0;
 
+  // The high knob's cut past EQ_LP.from dB also rolls the top off: two Butterworth low-passes after the shelf (24 dB an
+  // octave, hlp), the cutoff gliding on a log scale from EQ_LP.top Hz there to EQ_LP.hz at -12 (a third of an octave
+  // per half dB). The shelf alone made a cut part quieter, not darker. At or above EQ_LP.off Hz the pair is parked at
+  // Nyquist, where Web Audio's low-pass is exactly 1: at -6 dB and above the EQ is what it was. (mixfx.eq_lowpass_hz)
+  BL.EQ_LP = { from: -6, top: 20000, hz: 1200, off: 18000 };
+  BL.eqLowpassHz = (hi, nyq) => {
+    const g = Math.max(-12, Number(hi) || 0), { from, top, hz, off } = BL.EQ_LP;
+    if (g >= from) return nyq;
+    const f = top * Math.pow(hz / top, (from - g) / (from + 12));
+    return f >= off ? nyq : Math.min(f, nyq);
+  };
+
   // EQ and the bass duck, then the vocal and drum dips, volume and output. The key taps follow the volume.
-  // Harmonics add overtones to help the bass carry on small speakers. The wet paths are the soft clipper (hg) and the octave (hgo).
+  // Harmonics add overtones to help the bass carry on small speakers. The wet paths are the soft clipper (hg) and the octave (hgo),
+  // taken before the EQ and added back before it too, so the EQ shapes them with the part: a cut takes the clipper's treble off.
+  // (Fed from after the EQ instead, the clipper made new treble from what the cut left: a 440 Hz tone's overtones above
+  // 2 kHz were 0.1 dB down at hi -12.)
   BL.mkChain = (ctx, out, bus) => {
     const group = bus.g?.out === out ? bus.g : null, dest = group ? group.rest : out;
     const lo = ctx.createBiquadFilter(), mid = ctx.createBiquadFilter(), hi = ctx.createBiquadFilter(),
@@ -2176,9 +2230,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const vbk = vb.map(amount), gbk = bandFilters.map(amount);
     const inp = ctx.createGain(), core = ctx.createGain(), harmonics = harmonicsPath(ctx), octave = harmonicsPath(ctx, 'oct');   // (core: after the breath stage, when it has one)
     const hg = harmonics.out, hgo = octave.out;
+    const hlp = ctx.createBiquadFilter(), hlp2 = ctx.createBiquadFilter();   // the high knob's low-pass (EQ_LP), parked open
+    for (const f of [hlp, hlp2]) { f.type = 'lowpass'; f.frequency.value = ctx.sampleRate / 2; f.Q.value = BL.Q; }
     const vin = vbus || gbus ? ctx.createGain() : vol;
-    inp.connect(core); core.connect(lo); core.connect(harmonics.in); hg.connect(vin); core.connect(octave.in); hgo.connect(vin);
-    lo.connect(mid); mid.connect(hi); hi.connect(duck); duck.connect(vin); vol.connect(dest);
+    inp.connect(core); core.connect(lo); core.connect(harmonics.in); hg.connect(lo); core.connect(octave.in); hgo.connect(lo);
+    lo.connect(mid); mid.connect(hi); hi.connect(hlp); hlp.connect(hlp2); hlp2.connect(duck); duck.connect(vin); vol.connect(dest);
     if (vin !== vol) vin.connect(vol);
     if (vbus) vol.connect(vkey);
     if (gbus) vol.connect(gkey);
@@ -2187,7 +2243,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     vol.connect(key); key.connect(bus.in); bus.env.connect(dk);
     const rsend = ctx.createGain(); rsend.gain.value = 0;
     if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
-    const c = { in: inp, core, out, dest, group, grouped: false, lo, mid, hi, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
+    const c = { in: inp, core, out, dest, group, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
       dlyOn: false, dlyTimer: null,
       vkey, vduck, vdk, vb, vbk, vducked: false, vbanded: false, gkey, glow, gbk, gbanded: false };
     const tops = { filters: [vduck], amounts: [vdk], levels: [vbus?.env] };
@@ -2241,7 +2297,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (c.gbanded) wireAmounts(drums, 'disconnect');
       if (vin !== vol) vin.disconnect();
       if (c._br && window.BREATH) window.BREATH.detach(c);
-      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, duck, dk, vol, key, send, dl, fb, lp, rsend,
+      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, dl, fb, lp, rsend,
         vkey, vduck, vdk, ...vb, ...vbk, gkey, glow, ...gbk]
         .forEach(n => n.disconnect());
       c.vducked = c.vbanded = c.gbanded = false;
@@ -2263,6 +2319,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     }
     c.vol.gain.setTargetAtTime(s.gain, t, T);
     c.lo.gain.setTargetAtTime(s.eq[0], t, T); c.mid.gain.setTargetAtTime(s.eq[1], t, T); c.hi.gain.setTargetAtTime(s.eq[2], t, T);
+    const lpHz = BL.eqLowpassHz(s.eq[2], c.hlp.context.sampleRate / 2);
+    c.hlp.frequency.setTargetAtTime(lpHz, t, T); c.hlp2.frequency.setTargetAtTime(lpHz, t, T);
     c.send.gain.setTargetAtTime(s.send, t, T); c.dl.delayTime.setTargetAtTime(Math.min(1.9, s.delay), t, T);
     if (s.send > 0) {
       if (c.dlyTimer !== null) { clearTimeout(c.dlyTimer); c.dlyTimer = null; }
@@ -3161,28 +3219,37 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   window.BLEND = BL;
 })();
 // ---------- end of stem blends
-// ---------- 🌫 breath: slow obscuring effects on the mashup's tracks, moved by one conductor for the whole mix
-// (docs/plans/breath.md). mix/breath.py is the same conductor for the Live set: the two agree number for number.
-// A chain gets a breath stage between its input and its EQ (BLEND.mkChain's core): the distance shelf, the wall's
-// low-pass and body, the vowel peaks, Submerge's dry and dark hall, then width and balance, then the level. A tick
-// every 200 ms sets every stage from the curves at the clock (the mixer's: since ▶ play; the strip's: where its run
-// is), always gliding (setTargetAtTime), and starts or stops each track's shadow.
+// ---------- 🌫 breath: slow obscuring effects on the mashup's tracks (docs/plans/breath.md). Each track has its own
+// knobs, set by hand like its reverb or delay: Hall, Distance, Wall, Width, Vowel and Shadow, all neutral until set
+// (the sound as it is). Breathing is optional, for the whole mix: one conductor moves every track's knobs slowly
+// between dry and where they are set, a few tracks at a time. mix/breath.py is the same maths for the Live set: the
+// two agree number for number.
+// A track with a knob set gets a breath stage between its chain's input and its EQ (BLEND.mkChain's core): the
+// distance shelf, the wall's low-pass and body, the vowel peaks, the dry and (only while Hall is up) the dark hall,
+// then width and balance, then the level. A tick every 200 ms sets every stage from its knobs (and the curves at the
+// clock while the mix breathes: the mixer's since ▶ play, the strip's where its run is), always gliding, and starts or
+// stops each track's shadow. A track with nothing set has no stage; one turned back to neutral loses it at once.
 (function () {
   const BL = window.BLEND, BR = {};
-  BR.FX = ['sub', 'wall', 'vowel', 'space', 'shadow'];
-  BR.NAME = { sub: 'Submerge', wall: 'Through a wall', vowel: 'Vowel drift', space: 'Space drift', shadow: 'Shadow' };
+  BR.FX = ['sub', 'wall', 'vowel', 'space', 'shadow'];   // the curves: sub moves Hall and Distance together
+  // a track's knobs: key, its neutral value, the curve that breathes it, its name and what it does
+  BR.KNOBS = ['hall', 'dist', 'wall', 'width', 'vowel', 'shadow'];
+  BR.NEUTRAL = { hall: 0, dist: 0, wall: 0, width: 1, vowel: 0, shadow: 0 };
+  BR.CURVE = { hall: 'sub', dist: 'sub', wall: 'wall', width: 'space', vowel: 'vowel', shadow: 'shadow' };
+  BR.NAME = { hall: 'Hall', dist: 'Distance', wall: 'Wall', width: 'Width', vowel: 'Vowel', shadow: 'Shadow' };
   BR.TIP = {
-    sub: 'slowly under a long dark hall, darker and a little quieter as it goes',
-    wall: 'a gentle low-pass that slowly takes it behind a wall (to about 1.5 kHz) and back',
-    vowel: 'soft formant peaks drifting between vowels (off by default: on a voice with vibrato it can bring the vibrato forward)',
-    space: 'its width and place in the stereo field wander slowly',
-    shadow: 'a copy stretched into a wordless wash, fading in under it now and then (stem tracks)',
+    hall: 'how much of the track sits under a long dark hall (its consonants smear, it goes far back)',
+    dist: 'further away: the highs above 1 kHz down (to -9 dB) and the level a little (to -2.5 dB)',
+    wall: 'a gentle low-pass, as if through a wall: from above hearing down to 1.5 kHz at 60%, never below 1.1 kHz',
+    width: 'narrower toward mono (100% is the track as it is); while the mix breathes its place in the stereo field wanders a little too',
+    vowel: 'soft formant peaks of a vowel (it drifts between vowels while the mix breathes); on a voice with vibrato it can bring the vibrato forward',
+    shadow: 'a copy of the part stretched into a wordless wash, under it (stem tracks)',
   };
   BR.ROLE_FX = { vocals: ['sub', 'wall', 'space', 'shadow'], vox: ['sub', 'wall', 'space'], other: ['sub', 'space'], pad: ['sub', 'space'],
-    oneshot: ['sub', 'space'], tops: ['sub'], bass: ['sub'], drums: ['sub'], rack: ['sub'] };
+    oneshot: ['sub', 'space'], tops: ['sub'], bass: ['sub'], drums: ['sub'], rack: ['sub'] };   // (an older mix's effects by kind)
   BR.ROLE_W = { vocals: 1.0, vox: 0.85, other: 0.6, pad: 0.6, oneshot: 0.6, tops: 0.4 };
   BR.ANCHORS = ['bass', 'drums', 'rack'];
-  const K = BR.K = { DT: 1, RATE: 0.02, INTRO_DRY: 8, INTRO: 60, CLEAR_IN: 45, CLEAR_OUT: 60, BUDGET: 1.25, DEPTH: 0.8, ANCHOR: 0.12,
+  const K = BR.K = { DT: 1, RATE: 0.02, INTRO_DRY: 8, INTRO: 60, CLEAR_IN: 45, CLEAR_OUT: 60, BUDGET: 1.25, DEPTH: 0.8, SWING: 1, ANCHOR: 0.12,
     HORIZON: 3600, SUB_WET: 0.6, SUB_SHELF: -9, SUB_LEVEL: -2.5, WALL_TOP: 30000, WALL_HZ: 1500, WALL_AT: 0.6, WALL_FLOOR: 1100,
     WALL_BODY: 1, WALL_LEVEL: -1, WALL_Q: 0.6, BODY_HZ: 350, BODY_Q: 0.8, SHELF_HZ: 1000, VOWEL_DB: [4.5, 3.5, 2.5], VOWEL_Q: 2,
     SPACE_NARROW: 0.5, SPACE_BAL: 0.35, SHADOW_GAIN: 0.5 };
@@ -3209,50 +3276,71 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
   const slew = (x, step) => { const y = new Float64Array(x.length); let v = 0; for (let i = 0; i < x.length; i++) { v = Math.min(v + step, Math.max(v - step, x[i])); y[i] = v; } return y; };
   BR.trackFx = (role, own) => { const fx = Array.isArray(own) ? own : (BR.ROLE_FX[role] || []); return BR.FX.filter(f => fx.includes(f)); };
+  // v as a number in lo..hi; d when it is not a finite number (mix/breath._num)
+  BR.num = (v, d, lo, hi) => { const x = v == null || v === '' ? NaN : Number(v); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+  // the mix's breath, completed (mix/breath.config): v 2, knobs per track; v 1, a mix saved before the knobs (no "v":
+  // on switched each kind's effects on, moved by the conductor; depth scaled them), kept as it was saved
   BR.config = c => {
     c = c && typeof c === 'object' ? c : {};
-    const d = Number(c.depth ?? K.DEPTH), s = parseInt(c.seed || 1, 10);
-    return { on: c.on === true, depth: Number.isFinite(d) ? Math.max(0, Math.min(1, d)) : K.DEPTH, seed: Number.isFinite(s) ? s : 1,
+    const v = !Object.keys(c).length || c.v === 2 ? 2 : 1, s = parseInt(c.seed || 1, 10);
+    return { v, on: c.on === true, depth: BR.num(c.depth, v === 2 ? K.SWING : K.DEPTH, 0, 1), seed: Number.isFinite(s) ? s : 1,
       clear: Array.isArray(c.clear) ? c.clear.filter(x => typeof x === 'string') : null,
       tracks: c.tracks && typeof c.tracks === 'object' ? c.tracks : {} };
   };
+  BR.swing = cfg => { const c = BR.config(cfg); return c.v === 2 ? c.depth : 1; };   // how far below the knobs it breathes
+  // a track's knobs (mix/breath.track): an older mix's breath, on, maps to the knobs at the depth its effects reached
+  BR.track = (cfg, sid, role) => {
+    const c = BR.config(cfg), own = c.tracks[sid] && typeof c.tracks[sid] === 'object' ? c.tracks[sid] : {};
+    if (c.v === 2) { const k = {}; for (const n of BR.KNOBS) k[n] = BR.num(own[n], BR.NEUTRAL[n], 0, 1); k.breathe = own.breathe !== false; return k; }
+    const k = { ...BR.NEUTRAL, breathe: true };
+    if (!c.on) return k;
+    const fx = BR.trackFx(role, own.fx), q = c.depth * BR.num(own.depth, 1, 0, 1) * (BR.ANCHORS.includes(role) ? K.ANCHOR : 1);
+    if (fx.includes('sub')) { k.hall = K.SUB_WET * q; k.dist = q; }
+    if (fx.includes('wall')) k.wall = q;
+    if (fx.includes('space')) k.width = 1 - K.SPACE_NARROW * q;
+    if (fx.includes('vowel')) k.vowel = q;
+    if (fx.includes('shadow')) k.shadow = q;
+    k.fx = fx;
+    return k;
+  };
+  // the curves a track's knobs ride: those of the knobs set away from neutral (mix/breath.moving)
+  BR.moving = k => { if (k.fx) return k.fx.slice(); const on = new Set(BR.KNOBS.filter(n => Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9).map(n => BR.CURVE[n])); return BR.FX.filter(f => on.has(f)); };
   BR.envelope = (t, clears) => {
     let e = smooth((t - K.INTRO_DRY) / K.INTRO);
     for (const [c, dry] of clears || []) e *= t < c ? 1 - smooth((t - (c - K.CLEAR_IN)) / K.CLEAR_IN) : t < c + dry ? 0 : smooth((t - c - dry) / K.CLEAR_OUT);
     return e;
   };
-  // every track's curves on the 1 s grid: {n, cur: {slot: {fx: Float64Array, vowel_pos, y1, y2}}}
+  // every breathing track's curves on the 1 s grid, 0 (dry) .. 1 (at its knobs): {n, cur: {slot: {curve: Float64Array, vowel_pos, y1, y2}}}
   BR.conduct = (cfg, tracks, horizon = K.HORIZON, clears = []) => {
-    const c = BR.config(cfg), n = Math.ceil(Math.max(1, horizon) / K.DT) + 1, seed = c.seed;
+    const c = BR.config(cfg), n = Math.ceil(Math.max(1, horizon) / K.DT) + 1, seed = c.seed, cur = {};
+    if (!c.on) return { n, cur };
     const env = new Float64Array(n);
     for (let i = 0; i < n; i++) env[i] = BR.envelope(i * K.DT, clears);
     const rows = [];
     for (const [sid, role] of tracks) {
-      const own = c.tracks[sid] || {}, fx = BR.trackFx(role, own.fx);
+      const k = BR.track(c, sid, role), fx = k.breathe ? BR.moving(k) : [];
       if (!fx.length) continue;
-      if (BR.ANCHORS.includes(role)) { rows.push({ sid, role, fx, own, a: null }); continue; }
+      if (BR.ANCHORS.includes(role)) { rows.push({ sid, fx, a: null }); continue; }
       const x = osc(BR.rng(seed, sid, 'desire'), n, 90, 280), w = BR.ROLE_W[role] ?? 0.5, a = new Float64Array(n);
       for (let i = 0; i < n; i++) a[i] = smooth((x[i] + 0.3) / 0.9) * w;
-      rows.push({ sid, role, fx, own, a });
+      rows.push({ sid, fx, a });
     }
-    const cur = {};
     if (!rows.length) return { n, cur };
     const total = new Float64Array(n), scale = new Float64Array(n), whole = new Float64Array(n);
     for (const r of rows) if (r.a) for (let i = 0; i < n; i++) total[i] += r.a[i];
     for (let i = 0; i < n; i++) { scale[i] = K.BUDGET / Math.max(K.BUDGET, total[i]); whole[i] = Math.min(1, total[i] * scale[i] / K.BUDGET); }
-    for (const { sid, fx, own, a } of rows) {
-      let td = Number(own.depth ?? 1); td = Number.isFinite(td) ? Math.max(0, Math.min(1, td)) : 1;
+    for (const { sid, fx, a } of rows) {
       const o = {};
-      if (!a) {
+      if (!a) {   // an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share of it was)
         const lv = new Float64Array(n);
-        for (let i = 0; i < n; i++) lv[i] = env[i] * whole[i] * K.ANCHOR;
-        const s = slew(lv, K.RATE * K.DT);
-        for (const f of fx) o[f] = s.map(v => v * c.depth * td);
+        for (let i = 0; i < n; i++) lv[i] = env[i] * whole[i];
+        const b = slew(lv, K.RATE * K.DT / K.ANCHOR);
+        for (const f of fx) o[f] = b;
       } else {
         fx.forEach((f, j) => {
           const y = osc(BR.rng(seed, sid, f), n, 90, 240, 2 * Math.PI * j / fx.length), w = new Float64Array(n);
           for (let i = 0; i < n; i++) w[i] = env[i] * a[i] * scale[i] * (0.15 + 0.85 * smooth((y[i] + 1) / 2));
-          o[f] = slew(w, K.RATE * K.DT).map(v => v * c.depth * td);
+          o[f] = slew(w, K.RATE * K.DT);
         });
       }
       o.vowel_pos = osc(BR.rng(seed, sid, 'vowel_pos'), n, 200, 400).map(v => 2 + 2 * v);
@@ -3267,14 +3355,18 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const i = Math.min(Math.floor(pos), 3), f = pos - i;
     return [0, 1, 2].map(k => Math.exp(Math.log(BR.VOWELS[i][k]) * (1 - f) + Math.log(BR.VOWELS[i + 1][k]) * f));
   };
-  // a track's settings at time t (s): its curves read between grid points, then turned into settings (mix/breath.params)
-  BR.paramsAt = (o, t) => {
+  BR.wallHz = q => Math.max(K.WALL_FLOOR, K.WALL_TOP * Math.pow(K.WALL_HZ / K.WALL_TOP, q / K.WALL_AT));
+  // a track's settings at time t (s) (mix/breath.params): its knobs k held (o null: the vowel at "a", no wander), or
+  // moved by its curves o, read between grid points, between (1 - depth) of the knobs and the knobs. q: the curves now
+  BR.paramsAt = (k, o, t, depth = K.SWING) => {
     const at = arr => { if (!arr) return 0; const x = Math.max(0, Math.min(arr.length - 1, t / K.DT)), i = Math.min(Math.floor(x), arr.length - 2); if (i < 0) return arr[0]; const f = x - i; return arr[i] * (1 - f) + arr[i + 1] * f; };
-    const q = Object.fromEntries(BR.FX.map(f => [f, at(o[f])])), y1 = at(o.y1), y2 = at(o.y2);
-    return { q, sub_wet: K.SUB_WET * q.sub, shelf_db: K.SUB_SHELF * q.sub, level_db: K.SUB_LEVEL * q.sub + K.WALL_LEVEL * q.wall,
-      lp_hz: Math.max(K.WALL_FLOOR, K.WALL_TOP * Math.pow(K.WALL_HZ / K.WALL_TOP, q.wall / K.WALL_AT)), body_db: K.WALL_BODY * q.wall,
-      f: BR.vowel(at(o.vowel_pos)), g: K.VOWEL_DB.map(d => d * q.vowel),
-      width: 1 - K.SPACE_NARROW * q.space * (0.6 + 0.4 * y1), balance: K.SPACE_BAL * q.space * y2, shadow: K.SHADOW_GAIN * q.shadow };
+    const q = {};
+    if (o) for (const f of BR.FX) if (o[f]) q[f] = at(o[f]);
+    const m = f => f in q ? 1 - depth * (1 - q[f]) : 1, pos = o ? at(o.vowel_pos) : 2, y1 = o ? at(o.y1) : 1, y2 = o ? at(o.y2) : 0;
+    const dist = k.dist * m('sub'), wq = k.wall * m('wall'), vq = k.vowel * m('vowel'), nq = (1 - k.width) / K.SPACE_NARROW * m('space');
+    return { q, sub_wet: k.hall * m('sub'), shelf_db: K.SUB_SHELF * dist, level_db: K.SUB_LEVEL * dist + K.WALL_LEVEL * wq,
+      lp_hz: BR.wallHz(wq), body_db: K.WALL_BODY * wq, f: BR.vowel(pos), g: K.VOWEL_DB.map(d => d * vq),
+      width: Math.max(0, 1 - K.SPACE_NARROW * nq * (0.6 + 0.4 * y1)), balance: K.SPACE_BAL * nq * y2, shadow: K.SHADOW_GAIN * k.shadow * m('shadow') };
   };
 
   // ---------------------------------------------------------------- the dark hall (mix/breath.hall_ir, the same arithmetic)
@@ -3316,7 +3408,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // ---------------------------------------------------------------- a chain's breath stage
   BR.QDB = q => 20 * Math.log10(q);   // (Web Audio's lowpass Q is in dB)
-  BR.stage = (ctx, conv) => {
+  // (the filters stay a-rate: stepped once a block, a gliding cutoff leaves a faint zipper; a held knob is not
+  // automated at all once it is there, see setStage)
+  BR.stage = ctx => {
     const g = v => { const n = ctx.createGain(); n.gain.value = v; return n; };
     const bq = (type, f, q, gain = 0) => { const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = f; n.Q.value = q; n.gain.value = gain; return n; };
     const inp = g(1); inp.channelCount = 2; inp.channelCountMode = 'explicit'; inp.channelInterpretation = 'speakers';
@@ -3324,45 +3418,66 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       lp = bq('lowpass', nyq, BR.QDB(K.WALL_Q)), v = BR.VOWELS[2].map(f => bq('peaking', f, K.VOWEL_Q));
     const pre = [inp, shelf, body, lp, ...v];
     pre.forEach((n, i) => { if (i) pre[i - 1].connect(n); });
-    const dry = g(1), mix = g(1), split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2),
+    const dry = g(1), wet = g(0), mix = g(1), split = ctx.createChannelSplitter(2), merge = ctx.createChannelMerger(2),
       LL = g(1), RL = g(0), LR = g(0), RR = g(1), lvl = g(1);
-    v[2].connect(dry); dry.connect(mix);
-    let cv = null, wet = null;
-    if (conv) { cv = ctx.createConvolver(); cv.normalize = false; cv.buffer = BR.hallIR(ctx); wet = g(0); v[2].connect(cv); cv.connect(wet); wet.connect(mix); }
+    v[2].connect(dry); dry.connect(mix); wet.connect(mix);
     mix.connect(split); split.connect(LL, 0); split.connect(RL, 1); split.connect(LR, 0); split.connect(RR, 1);
     LL.connect(merge, 0, 0); RL.connect(merge, 0, 0); LR.connect(merge, 0, 1); RR.connect(merge, 0, 1); merge.connect(lvl);
-    const all = [...pre, dry, mix, split, merge, LL, RL, LR, RR, lvl, ...(cv ? [cv, wet] : [])];
-    return { in: inp, out: lvl, shelf, body, lp, v, dry, wet, cv, LL, RL, LR, RR, lvl, all, conv: !!conv, nyq };
+    const all = [...pre, dry, wet, mix, split, merge, LL, RL, LR, RR, lvl];
+    return { ctx, in: inp, out: lvl, shelf, body, lp, v, dry, wet, cv: null, cvOff: 0, LL, RL, LR, RR, lvl, all, nyq, last: new Map() };
   };
-  // set a stage to these settings (null: neutral, which passes the sound as it is), gliding with time constant tc
+  // the hall: a convolver only while Hall is up (one per track is the price of the hall going through the track's own
+  // EQ and sends, as in Live); taken out once its share has glided to nothing
+  const HALL_OFF = 1.5;   // s at none before the convolver goes
+  let built = 0, ticking = false;   // halls made this tick: one a tick (a mix loading with many gets them a beat apart)
+  const hall = (s, want, t) => {
+    if (want && !s.cv && (!ticking || built < 1)) {
+      const cv = s.ctx.createConvolver(); cv.normalize = false; cv.buffer = BR.hallIR(s.ctx);
+      s.v[2].connect(cv); cv.connect(s.wet); s.cv = cv; built++;
+    }
+    if (want) s.cvOff = 0;
+    else if (s.cv && !s.cvOff) s.cvOff = t;
+    else if (s.cv && t - s.cvOff > HALL_OFF) { try { s.v[2].disconnect(s.cv); s.cv.disconnect(); } catch (e) { } s.cv = null; s.cvOff = 0; }
+    return !!s.cv;
+  };
+  // a finite number in lo..hi, else d: no setting can reach a filter or a gain as NaN, Infinity or past its range
+  const fin = (x, d, lo, hi) => Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d;
+  BR.NEUTRAL_P = { sub_wet: 0, shelf_db: 0, level_db: 0, lp_hz: Infinity, body_db: 0, f: BR.VOWELS[2], g: [0, 0, 0], width: 1, balance: 0, shadow: 0 };
+  // set a stage to these settings (null: neutral, which passes the sound as it is), gliding with time constant tc;
+  // a parameter is told again only when its target moves (a held knob stops being automated once it is there)
   BR.setStage = (s, P, t, tc) => {
-    const go = (param, v) => param.setTargetAtTime(v, t, tc);
-    if (!P) P = { sub_wet: 0, shelf_db: 0, level_db: 0, lp_hz: Infinity, body_db: 0, f: BR.VOWELS[2], g: [0, 0, 0], width: 1, balance: 0 };
-    go(s.shelf.gain, P.shelf_db); go(s.body.gain, P.body_db); go(s.lp.frequency, Math.min(s.nyq, P.lp_hz));
-    s.v.forEach((n, k) => { go(n.frequency, P.f[k]); go(n.gain, P.g[k]); });
-    const th = Math.max(0, Math.min(1, P.sub_wet)) * Math.PI / 2;
-    go(s.dry.gain, s.conv ? Math.cos(th) : 1);
-    if (s.wet) go(s.wet.gain, Math.sin(th));
-    const a = (1 + P.width) / 2, b = (1 - P.width) / 2, gl = Math.min(1, 1 - P.balance), gr = Math.min(1, 1 + P.balance);
+    P = P || BR.NEUTRAL_P;
+    const go = (param, v) => { const was = s.last.get(param); if (was !== undefined && Math.abs(was - v) <= 1e-6 * Math.max(1, Math.abs(v))) return; s.last.set(param, v); param.setTargetAtTime(v, t, tc); };
+    const top = s.nyq * 0.98, f = Array.isArray(P.f) ? P.f : BR.VOWELS[2], gs = Array.isArray(P.g) ? P.g : [0, 0, 0];
+    go(s.shelf.gain, fin(P.shelf_db, 0, -24, 24)); go(s.body.gain, fin(P.body_db, 0, -24, 24));
+    go(s.lp.frequency, P.lp_hz === Infinity ? s.nyq : fin(P.lp_hz, s.nyq, 20, s.nyq));
+    s.v.forEach((n, k) => { go(n.frequency, fin(f[k], BR.VOWELS[2][k], 20, top)); go(n.gain, fin(gs[k], 0, -24, 24)); });
+    let th = fin(P.sub_wet, 0, 0, 1) * Math.PI / 2;
+    if (!hall(s, th > 1e-4, t)) th = 0;   // (no hall yet: the dry stays whole until it is there)
+    const w = fin(P.width, 1, 0, 1), bal = fin(P.balance, 0, -1, 1);
+    go(s.dry.gain, Math.cos(th)); go(s.wet.gain, Math.sin(th));
+    const a = (1 + w) / 2, b = (1 - w) / 2, gl = Math.min(1, 1 - bal), gr = Math.min(1, 1 + bal);
     go(s.LL.gain, gl * a); go(s.RL.gain, gl * b); go(s.LR.gain, gr * b); go(s.RR.gain, gr * a);
-    go(s.lvl.gain, Math.pow(10, P.level_db / 20));
+    go(s.lvl.gain, Math.pow(10, fin(P.level_db, 0, -60, 12) / 20));
   };
-  const attach = (c, conv) => {
-    if (c._br && c._br.conv === conv) return c._br;
-    if (c._br) detach(c);
-    const s = BR.stage(c.in.context, conv);
-    c.in.disconnect(c.core); c.in.connect(s.in); s.out.connect(c.core);
+  const attach = c => {
+    if (c._br) return c._br;
+    const s = BR.stage(c.in.context);
+    try { c.in.disconnect(c.core); } catch (e) { }
+    c.in.connect(s.in); s.out.connect(c.core);
     c._br = s; s.idle = 0; s.fresh = true;   // (set at once the first time: it goes in before or as its part starts)
     return s;
   };
   const detach = c => {
     const s = c._br; if (!s) return;
-    try { c.in.disconnect(s.in); s.out.disconnect(c.core); } catch (e) { }
+    try { c.in.disconnect(s.in); } catch (e) { }
+    try { s.out.disconnect(c.core); } catch (e) { }
     c.in.connect(c.core);
-    s.all.forEach(n => { try { n.disconnect(); } catch (e) { } });
-    c._br = null;
+    [...s.all, ...(s.cv ? [s.cv] : [])].forEach(n => { try { n.disconnect(); } catch (e) { } });
+    s.cv = null; c._br = null;
   };
   BR.detach = detach;
+  BR.attach = attach;
 
   // ---------------------------------------------------------------- the clocks
   // the strip's run as auto plays it (mix/strip.py strip_plan): where each snapshot's hold starts, in beats
@@ -3409,20 +3524,21 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (memo.key !== key) memo = { key, val: BR.conduct(cfg, tracks, horizon, clears) };
     return memo.val;
   };
-  // what plays now: [{key, id, role, chain, part, semis, shadowIn}] and the clock and curves they follow
+  // what plays now: [{key, id, role, chain, part, semis, shadowIn}], the clock and, while the mix breathes, the curves.
+  // fx: the mixer's effects on (dry: every stage neutral); on: the mix breathes
   const playing = () => {
     const H = BL.H; if (!H) return null;
-    const MX = H.MX, PB = BL.pb, cfg = BR.config(MX.breath), on = cfg.on && MX.fx !== false;
+    const MX = H.MX, PB = BL.pb, cfg = BR.config(MX.breath), fx = MX.fx !== false, on = cfg.on && fx, swing = BR.swing(cfg);
     if (PB && PB.on) {
       const tracks = BR.runTracks(MX), { end } = BR.runStarts(MX), t = BR.runTime();
       const owners = PB.playing ? [...PB.voices.values()].map(v => ({ key: v, id: v.id, role: tracks.find(x => x[0] === v.id)?.[1] || v.part?.stem || v.id, chain: v.chain, part: v.part, semis: v.semis, shadowIn: v.xf.in })) : [];
-      return { cfg, on, t, owners, curves: on ? curvesFor(cfg, tracks, end * 60 / MX.bpm + 60, BR.clears(cfg, MX)) : null };
+      return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, end * 60 / MX.bpm + 60, BR.clears(cfg, MX)) : null };
     }
     run.open = false;
     const tracks = MX.order.filter(id => MX.slots[id]).map(id => [id, H.role(id)]);
-    const t = MX.on ? Math.max(0, AC.currentTime - MX.t0) + BR.skip : BR.skip;
+    const t = (MX.on && Number.isFinite(MX.t0) ? Math.max(0, AC.currentTime - MX.t0) : 0) + BR.skip;
     const owners = MX.on ? tracks.filter(([id]) => MX.slots[id]._c).map(([id, role]) => ({ key: 'm:' + id, id, role, chain: MX.slots[id]._c, part: MX.slots[id], semis: (window.CRATE.TR || {}).semis ? window.CRATE.TR.semis(MX.slots[id].semis || 0, MX.slots[id]) : 0, shadowIn: MX.slots[id]._c.in })) : [];
-    return { cfg, on, t, owners, curves: on ? curvesFor(cfg, tracks, K.HORIZON, []) : null };
+    return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, K.HORIZON, []) : null };
   };
 
   // ---------------------------------------------------------------- shadows
@@ -3473,72 +3589,108 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // ---------------------------------------------------------------- the tick
   let lastT = null;
+  const SETTLE = 1.5;   // s a stage takes to glide back to neutral before it comes out
   BR.now = null;   // what the tick last set: {t, tracks: {slot: params}} (the readout and the tests read it)
   BR.tick = () => {
     const S = playing(); if (!S) return;
     const now = AC.currentTime, seen = new Set(), state = { t: S.t, tracks: {} };
+    built = 0; ticking = true;
+    try { tickOwners(S, now, seen, state); } finally { ticking = false; }
+    [...shadows.keys()].forEach(k => { if (!seen.has(k)) stopShadow(k); });
+    BR.now = state;
+    BR.paint(S);
+  };
+  const tickOwners = (S, now, seen, state) => {
     // a jump in the clock (the master dragged, +1 min) glides over a second or so, not at once
     const tc = lastT != null && Math.abs(S.t - lastT) > 2 ? 1.2 : 0.25;
     lastT = S.t;
     for (const o of S.owners) {
       const c = o.chain; if (!c || !c.core) continue;
-      const cur = S.on && S.curves ? S.curves.cur[o.id] : null, fx = cur ? BR.trackFx(o.role, (S.cfg.tracks[o.id] || {}).fx) : [];
-      if (!cur || !fx.length) {
-        if (c._br) { BR.setStage(c._br, null, now, 0.5); if (!c._br.idle) c._br.idle = now; else if (now - c._br.idle > 4) detach(c); }
+      const k = BR.track(S.cfg, o.id, o.role);
+      if (!S.fx || !BR.moving(k).length) {   // nothing set (or the mixer dry): neutral, then out
+        const s = c._br;
+        if (s) { if (!s.idle) { s.idle = now; BR.setStage(s, null, now, 0.25); } else if (now - s.idle > SETTLE) detach(c); }
         continue;
       }
-      const P = BR.paramsAt(cur, S.t), s = attach(c, fx.includes('sub'));
+      const cur = S.on && S.curves ? S.curves.cur[o.id] || null : null, P = BR.paramsAt(k, cur, S.t, S.swing), s = attach(c);
       s.idle = 0;
       BR.setStage(s, P, now, s.fresh && now > BR.softUntil ? 0.005 : Math.max(tc, now < BR.softUntil ? 1.2 : 0));
       s.fresh = false;
       state.tracks[o.id] = P;
-      if (fx.includes('shadow') && P.shadow > 0.001 || shadows.has(o.key)) { seen.add(o.key); runShadow(o, P.shadow, S.t); }
+      if (P.shadow > 0.001 || shadows.has(o.key)) { seen.add(o.key); runShadow(o, P.shadow, S.t); }
     }
-    [...shadows.keys()].forEach(k => { if (!seen.has(k)) stopShadow(k); });
-    BR.now = state;
-    BR.paint(S);
   };
   setInterval(() => { try { BR.tick(); } catch (e) { console.error('breath', e); } }, 200);
   BR.kick = () => { try { BR.tick(); } catch (e) { console.error('breath', e); } };
 
   // ---------------------------------------------------------------- the controls
   const H = () => BL.H;
-  const cfgOf = MX => (MX.breath && typeof MX.breath === 'object' ? MX.breath : (MX.breath = { on: false }));
-  const trackOf = (MX, id) => { const b = cfgOf(MX); b.tracks = b.tracks || {}; return b.tracks[id] || (b.tracks[id] = {}); };
-  BR.allowed = id => { const MX = H().MX, c = BR.config(MX.breath); return BR.trackFx(H().role(id), (c.tracks[id] || {}).fx); };
-  // saved with the mix only once it was ever switched on (an older mix, or one that never breathed, saves as before)
+  // an older mix's breath as knobs (v 2), the first time anything of it is changed: the knobs at the depth its
+  // effects reached, breathing as it was, the swing at 100% (its depth is in the knobs). It sounds the same
+  BR.upgrade = (MX, b) => {
+    const c = BR.config(b), out = { v: 2, on: c.on };
+    if (!b || !Object.keys(b).length) return out;
+    if (b.seed != null) out.seed = c.seed;
+    if (c.clear) out.clear = c.clear;
+    const run = new Map(BR.runTracks(MX)), ids = [...new Set([...MX.order.filter(id => MX.slots[id]), ...run.keys()])], tracks = {};
+    for (const id of ids) {
+      const k = BR.track(c, id, MX.slots[id] ? H().role(id) : run.get(id)), t = {};
+      for (const n of BR.KNOBS) if (Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9) t[n] = k[n];
+      if (Object.keys(t).length) tracks[id] = t;
+    }
+    if (Object.keys(tracks).length) out.tracks = tracks;
+    return out;
+  };
+  const cfgOf = MX => (MX.breath && typeof MX.breath === 'object' && MX.breath.v === 2 ? MX.breath : (MX.breath = BR.upgrade(MX, MX.breath)));
+  // a knob of a track, 0..1 (the knobs of TR.P's br* numbers)
+  BR.get = (id, n) => BR.track(H().MX.breath, id, H().role(id))[n];
+  BR.put = (id, n, v) => {
+    const MX = H().MX, b = cfgOf(MX), tr = (b.tracks = b.tracks || {}), t = (tr[id] = tr[id] || {});
+    if (n === 'breathe') { if (v === false) t.breathe = false; else delete t.breathe; }
+    else { v = BR.num(v, BR.NEUTRAL[n], 0, 1); if (Math.abs(v - BR.NEUTRAL[n]) < 1e-9) delete t[n]; else t[n] = v; }
+    if (!Object.keys(t).length) delete tr[id];
+    if (!Object.keys(tr).length) delete b.tracks;
+    const btn = document.querySelector(`[data-mxbr="${CSS.escape(id)}"]`);
+    if (btn) { const on = BR.setOn(id).length > 0; btn.setAttribute('aria-pressed', on); btn.closest('.brdev').classList.toggle('mxoff', !on); }
+    queueMicrotask(BR.kick);   // (heard at once: the next tick sets it)
+  };
+  BR.setOn = id => { const k = BR.track(H().MX.breath, id, H().role(id)); return BR.KNOBS.filter(n => Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9); };
+  BR.say = (n, v) => n === 'wall' ? (v ? `${(BR.wallHz(v) / 1000).toFixed(BR.wallHz(v) < 10000 ? 1 : 0)} kHz` : 'off') : `${Math.round(v * 100)}%`;
+  // saved with the mix only once something of it was set (an older mix, or one never touched, saves as before)
   BR.saved = MX => MX.breath && (MX.breath.on || MX.breath.seed || MX.breath.depth != null || MX.breath.clear || Object.keys(MX.breath.tracks || {}).length) ? MX.breath : undefined;
   BR.adopt = (MX, b) => { MX.breath = b && typeof b === 'object' ? JSON.parse(JSON.stringify(b)) : undefined; };
   BR.sigPart = MX => { const b = BR.saved(MX); return b ? { breath: b } : {}; };
-  BR.exportCfg = MX => { const c = BR.config(MX.breath); return c.on ? c : undefined; };
+  BR.exportCfg = MX => BR.saved(MX);   // (the server maps an older mix's as the page does: mix/breath.track)
   const pct = v => Math.round(v * 100);
   BR.topHTML = () => {
-    const MX = H().MX, c = BR.config(MX.breath), L = BL.LETTERS, n = (MX.snaps || []).length;
+    const MX = H().MX, c = BR.config(MX.breath), L = BL.LETTERS, n = (MX.snaps || []).length, sw = pct(BR.swing(c));
     const clear = c.clear !== null ? c.clear : n > 1 ? [L[n - 1]] : [];
-    return `<span class="mxbr${c.on ? ' on' : ''}" title="slow obscuring effects that breathe through the mix: a few tracks at a time drift under a dark hall, behind a wall, wider or narrower, and back. Starts dry">
-      <button id="bron" class="${c.on ? 'on' : ''}" aria-pressed="${c.on}">Breath ${c.on ? 'on' : 'off'}</button>${c.on ? `
-      <input type="range" id="brdepth" min="0" max="100" step="5" value="${pct(c.depth)}" aria-label="Breath depth" title="how deep it goes: ${pct(c.depth)}%">
-      <button id="brseed" class="tbtn" title="other weather: the same effects, breathing at other times (weather ${c.seed})">🎲</button>
+    return `<span class="mxbr${c.on ? ' on' : ''}" title="breathing: every track's breath knobs (Hall, Distance, Wall, Width, Vowel, Shadow: on each track's Breath) move slowly between dry and where you set them, a few tracks at a time, starting dry. Off, they stay where you set them">
+      <button id="bron" class="${c.on ? 'on' : ''}" aria-pressed="${c.on}">Breathe ${c.on ? 'on' : 'off'}</button>${c.on ? `
+      <input type="range" id="brdepth" min="0" max="100" step="5" value="${sw}" aria-label="Breathing depth" title="how far below your settings it breathes: ${sw}% (100%: down to dry)">
+      <button id="brseed" class="tbtn" title="other weather: the same knobs, breathing at other times (weather ${c.seed})">🎲</button>
       ${n > 1 ? `<span class="brclear" title="clear at: dry by the time the strip reaches these snapshots, and through their hold">${MX.snaps.map((_, i) => i ? `<button class="tbtn${clear.includes(L[i]) ? ' on' : ''}" data-brclear="${L[i]}" title="clear at ${L[i]}">${L[i]}</button>` : '').join('')}</span>` : ''}
-      <button id="brskip" class="tbtn" title="move the mixer's breath on a minute (it starts dry: to hear it without waiting)">+1 min</button>
+      <button id="brskip" class="tbtn" title="move the mixer's breathing on a minute (it starts dry: to hear it without waiting)">+1 min</button>
       <output id="brnow"></output>` : ''}</span>`;
   };
+  // a track's Breath: lit when a knob is set, a meter of how far it breathes now; its menu has the knobs, each a
+  // number like the track's reverb or delay, and whether the track breathes with the mix
   BR.trackHTML = id => {
-    const MX = H().MX, c = BR.config(MX.breath), fx = BR.allowed(id), own = c.tracks[id] || {}, open = MX.brOpen === id;
-    const depth = Number(own.depth ?? 1);
-    const on = c.on && fx.length > 0;
-    if (!c.on) return '';   // (only once breath is on for the mix: an untouched mix's rows are as they were)
+    const MX = H().MX, TR = window.TRACKS, p = MX.slots[id], k = BR.track(MX.breath, id, H().role(id)), set = BR.setOn(id), open = MX.brOpen === id;
+    const stem = p && p.track != null && !BL.isRack(p) && !BL.isShot(p);
+    const knobs = BR.KNOBS.filter(n => n !== 'shadow' || stem || set.includes('shadow'));
     const pop = open ? `<div class="brpop" role="dialog" aria-label="Breath on this track">
-      ${BR.FX.map(f => `<label title="${BR.TIP[f]}"><input type="checkbox" data-brfx="${id}:${f}" ${fx.includes(f) ? 'checked' : ''}> ${BR.NAME[f]}</label>`).join('')}
-      <label class="brd">depth <input type="range" min="0" max="100" step="5" value="${pct(depth)}" data-brtdepth="${id}" aria-label="Breath depth on this track"><output>${pct(depth)}%</output></label>
-      <button class="tbtn" data-brdef="${id}" title="the effects this kind of track gets by default">default</button></div>` : '';
-    return `<div class="trdev brdev${on ? '' : ' mxoff'}" data-dev="breath"><button type="button" class="trtoggle" data-mxbr="${id}" aria-expanded="${open}" aria-pressed="${on}" title="Breath on this track: ${fx.length ? fx.map(f => BR.NAME[f]).join(', ') : 'none'}${Array.isArray(own.fx) ? '' : ' (the default for this kind of track)'}">Breath</button><i class="brmeter" data-brm="${id}"></i>${pop}</div>`;
+      ${knobs.map(n => `<div class="trdev${set.includes(n) ? '' : ' mxoff'}" data-dev="br${n}">${TR.num(id, 'br' + n, BR.NAME[n])}</div>`).join('')}
+      <div class="brrow"><button type="button" class="trtoggle" data-brbreathe="${id}" aria-pressed="${k.breathe}" title="when the mix breathes, this track's knobs breathe with it; off, they stay where you set them">Breathes</button>
+      <button type="button" class="tbtn" data-brdef="${id}" title="every breath knob back to neutral: the track as it is">reset</button></div></div>` : '';
+    const say = set.length ? set.map(n => `${BR.NAME[n]} ${BR.say(n, k[n])}`).join(', ') : 'nothing set';
+    return `<div class="trdev brdev${set.length ? '' : ' mxoff'}" data-dev="breath"><button type="button" class="trtoggle brbtn" data-mxbr="${id}" aria-expanded="${open}" aria-pressed="${set.length > 0}" title="Breath on this track: ${say}. Click for its knobs">Breath</button>${BR.config(MX.breath).on ? `<i class="brmeter" data-brm="${id}"></i>` : ''}${pop}</div>`;   // (the meter while the mix breathes)
   };
   BR.paint = S => {
-    const out = document.getElementById('brnow');
-    const deep = Object.entries((BR.now || {}).tracks || {}).map(([id, P]) => [id, Math.max(...Object.values(P.q))]).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]);
-    if (out) out.textContent = !S.on ? '' : !S.owners.length ? 'stopped' : deep.length ? deep.slice(0, 2).map(([id, v]) => `${H().role(id) === id ? id : (BL.KINDNAME[H().role(id)] || id)} ${pct(v)}%`).join(' · ') : 'dry';
-    document.querySelectorAll('[data-brm]').forEach(el => { const P = ((BR.now || {}).tracks || {})[el.dataset.brm]; el.style.setProperty('--v', P ? Math.max(...Object.values(P.q)).toFixed(3) : 0); });
+    const out = document.getElementById('brnow'), tracks = (BR.now || {}).tracks || {}, deep = P => Math.max(0, ...Object.values(P.q));
+    const now = Object.entries(tracks).map(([id, P]) => [id, deep(P)]).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]);
+    if (out) out.textContent = !S.on ? '' : !S.owners.length ? 'stopped' : !Object.keys(tracks).length ? 'no knobs set' : now.length ? now.slice(0, 2).map(([id, v]) => `${H().role(id) === id ? id : (BL.KINDNAME[H().role(id)] || id)} ${pct(v)}%`).join(' · ') : 'dry';
+    document.querySelectorAll('[data-brm]').forEach(el => { const P = tracks[el.dataset.brm]; el.style.setProperty('--v', P ? deep(P).toFixed(3) : 0); });
   };
   const changed = (redraw = true) => { BR.softUntil = AC.currentTime + 3; H().save(); if (redraw) H().draw(); BR.kick(); };
   document.addEventListener('click', e => {
@@ -3554,23 +3706,17 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       changed(); return;
     }
     if (ds.mxbr) { MX.brOpen = MX.brOpen === ds.mxbr ? null : ds.mxbr; H().draw(); return; }
-    if (ds.brdef) { const b = cfgOf(MX); if (b.tracks) delete b.tracks[ds.brdef]; changed(); return; }
+    if (ds.brbreathe) { BR.put(ds.brbreathe, 'breathe', !BR.get(ds.brbreathe, 'breathe')); changed(); return; }
+    if (ds.brdef) { const b = cfgOf(MX); if (b.tracks) { delete b.tracks[ds.brdef]; if (!Object.keys(b.tracks).length) delete b.tracks; } changed(); return; }
   });
   document.addEventListener('change', e => {
     if (typeof st === 'undefined' || st.tab !== 'M' || !H()) return;
-    const t = e.target, ds = t.dataset || {}, MX = H().MX;
-    if (ds.brfx) {
-      const [id, f] = ds.brfx.split(':'), tr = trackOf(MX, id), cur = BR.allowed(id);
-      tr.fx = t.checked ? BR.FX.filter(x => x === f || cur.includes(x)) : cur.filter(x => x !== f);
-      changed(); return;
-    }
-    if (t.id === 'brdepth') { cfgOf(MX).depth = +t.value / 100; changed(); return; }
-    if (ds.brtdepth) { trackOf(MX, ds.brtdepth).depth = +t.value / 100; changed(); return; }
+    const t = e.target, MX = H().MX;
+    if (t.id === 'brdepth') { cfgOf(MX).depth = +t.value / 100; changed(); }
   });
   document.addEventListener('input', e => {
-    const t = e.target, ds = (t && t.dataset) || {};
-    if (ds.brtdepth && t.nextElementSibling) t.nextElementSibling.textContent = t.value + '%';
-    if (t && t.id === 'brdepth') t.title = `how deep it goes: ${t.value}%`;
+    const t = e.target;
+    if (t && t.id === 'brdepth') t.title = `how far below your settings it breathes: ${t.value}% (100%: down to dry)`;
   });
   window.BREATH = BR;
 })();
@@ -3692,6 +3838,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       case 'db': return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB';
       case 'cut': return v.toFixed(1) + ' dB';
       case 'pct': return v + ' %';
+      case 'wall': return v ? BREATH.say('wall', v / 100) : 'off';   // (Breath's wall: where its low-pass is)
       case 'note': return notes[v];
       default: return String(v);
     }
@@ -3704,6 +3851,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     el.setAttribute('aria-valuenow', v);
     el.setAttribute('aria-valuetext', text);
     if (key === 'harm') el.closest('.trdev').classList.toggle('mxoff', H.MX.fx === false || v === 0);
+    if (key.startsWith('br')) el.closest('.trdev')?.classList.toggle('mxoff', v === TR.P[key].def);
   };
   // where a value sits in its range, as a thin line under the number (from the middle for ± values)
   const level = (key, v) => {
@@ -3715,7 +3863,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.num = (id, key, label) => {
     const p = H.part(id), spec = TR.P[key], v = spec.get(p, id), text = TR.fmt(key, v);
     const name = numberLabel[key] || label;
-    return `<span class="trnum" tabindex="0" role="spinbutton" aria-label="${name}" aria-valuemin="${spec.min}" aria-valuemax="${spec.max}" aria-valuenow="${v}" aria-valuetext="${text}" data-v="${id}:${key}" style="${level(key, v)}" title="${name} · drag up or right for more (hold ⇧ for fine) · click to type a value · ↑ ↓ step · double-click to reset">${label ? `<span>${label}</span>` : ''}<output>${text}</output></span>`;
+    return `<span class="trnum" tabindex="0" role="spinbutton" aria-label="${name}" aria-valuemin="${spec.min}" aria-valuemax="${spec.max}" aria-valuenow="${v}" aria-valuetext="${text}" data-v="${id}:${key}" style="${level(key, v)}" title="${name}${spec.tip ? ` · ${spec.tip}` : ''} · drag up or right for more (hold ⇧ for fine) · click to type a value · ↑ ↓ step · double-click to reset">${label ? `<span>${label}</span>` : ''}<output>${text}</output></span>`;
   };
   TR.refresh = (root = document) => {
     root.querySelectorAll('[data-v]').forEach(el => {
@@ -3853,7 +4001,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   Object.assign(TR.P, {
     g0: eqBand(0),
     g1: eqBand(1),
-    g2: eqBand(2),
+    g2: { ...eqBand(2), tip: 'a high shelf at 5 kHz; past -6 dB a cut also rolls off the top like a low-pass, down to about 1.2 kHz at -12' },
     dt: {
       ...field('dt', 0, 3, 1, 1, 'note'),
       get: p => Math.max(0, notes.indexOf(p.dt || '1/8')),
@@ -3874,6 +4022,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       put: (p, id, v) => { BLEND.duckOf(id).ddb = v; },
     },
   });
+  // Breath's knobs (in its menu on each track): 0..100 % of each, kept in the mix's breath, not on the part
+  // (BREATH.get/put: they are the mix's, as the duck's are, and an older mix's are mapped to them)
+  if (window.BREATH) for (const n of BREATH.KNOBS) TR.P['br' + n] = {
+    ...field('br' + n, 0, 100, 1, Math.round(BREATH.NEUTRAL[n] * 100), n === 'wall' ? 'wall' : 'pct'), tip: BREATH.TIP[n],
+    get: (p, id) => Math.round(BREATH.get(id, n) * 100),
+    put: (p, id, v) => BREATH.put(id, n, v / 100),
+  };
   TR.fxHTML = id => {
     const p = H.part(id), fx = H.MX.fx !== false;
     const device = (key, body, on = true) => `<div class="trdev${on ? '' : ' mxoff'}" data-dev="${key}">${body}</div>`;
@@ -3916,7 +4071,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
           (role === 'other' ? num('gduck', 'drums') : ''), on);
       }
     }
-    return `<div class="trfx">${eq}${dly}${rev}${tail}${window.BREATH ? BREATH.trackHTML(id) : ''}</div>`;
+    return `<div class="trfx">${eq}${dly}${rev}${window.BREATH ? BREATH.trackHTML(id) : ''}${tail}</div>`;   // (Breath beside the reverb: it is an effect too)
   };
 
   // the die: a solid face in the button's colour, five pips cut out of it
@@ -4795,7 +4950,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  }
  const state=()=>({bpm:MX.bpm,key:MX.key||null,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]&&!MX.slots[s].pads).map(s=>[s,{stem:role(s),track:MX.slots[s].track,bar0:MX.slots[s].bar0,n:MX.slots[s].n,k:MX.slots[s].k||1,off:MX.slots[s].off||0,ct:MX.slots[s].ct||undefined,sample:MX.slots[s].sample||undefined,semis:MX.slots[s].sample?MX.slots[s].semis||0:undefined,steps:MX.slots[s].sample?MX.slots[s].steps:undefined,every:MX.slots[s].sample?MX.slots[s].every||1:undefined,hold:MX.slots[s].sample&&MX.slots[s].hold||undefined,trim:MX.slots[s].sample&&MX.slots[s].trim||undefined,pr:MX.slots[s].pr&&MX.slots[s].pr.length?MX.slots[s].pr:undefined,cut:MX.slots[s].cut&&MX.slots[s].cut.length?MX.slots[s].cut:undefined,xf:MX.slots[s].cut&&MX.slots[s].cut.length&&MX.slots[s].xf||undefined,back:TR.back(MX.slots[s])||undefined,mute:MX.slots[s].mute||undefined,solo:MX.slots[s].solo||undefined}]))});  // (a one-shot or pad track's sample and hits: its notes count as harmony for the others; only what you hear counts: mute, solo; a splice is scored on its pieces)
  const barLenM=()=>240/MX.bpm,DT={'1/4':1/4,'1/8':1/8,'3/16':3/16,'1/16':1/16};
- // audio: source -> low shelf -> mid -> high shelf -> volume -> out, and volume -> send -> delay (with feedback) -> out
+ // audio: source -> low shelf -> mid -> high shelf (and its low-pass past -6 dB) -> harmonics -> volume -> out, and volume -> send -> delay (with feedback) -> out
  function chain(stem){const p=MX.slots[stem];if(p._c)return p._c;BLEND.out(MX,AC);p._c=BLEND.mkChain(AC,MX.master,MX.bus);if(window.BREATH)queueMicrotask(BREATH.kick);return p._c}  // (breath: its stage in before the part starts)
  function apply(stem){const p=MX.slots[stem];if(!p||!p._c)return;const solo=MX.order.some(s=>MX.slots[s]&&MX.slots[s].solo);
   BLEND.applyChain(p._c,BLEND.mixOf(p,role(stem),{on:!p.mute&&(!solo||p.solo),fx:MX.fx!==false,bar:barLenM(),DT,hc:p._hc,duck:(MX.duck||{})[stem]}),AC.currentTime)}
@@ -4844,7 +4999,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const reversed=buf=>{let r=REVERSED.get(buf);if(!r){r=AC.createBuffer(buf.numberOfChannels,buf.length,buf.sampleRate);for(let c=0;c<buf.numberOfChannels;c++)r.copyToChannel(buf.getChannelData(c).slice().reverse(),c);REVERSED.set(buf,r)}return r};
  // (frac: the share of the piece a hit plays, from its start: a step can play half or a quarter; r: the semitones of
  // the pitch area it plays in, on top: tape-style, or warped, its own render once that has come, until then faster)
- const osPlay=(p,dry=p.buf,warped=p.wbuf,frac=1,r=0,tape=false)=>{let q;const wr=r&&warped?p.wbufs?.[r]?.buf:null,ar=r&&!warped&&!tape?p.abufs?.[r]?.buf:null;
+ const osPlay=(p,dry=p.buf,warped=p.wbuf,frac=1,r=0,tape=false)=>{let q;const wr=r&&warped&&!tape?p.wbufs?.[r]?.buf:null,ar=r&&!warped&&!tape?p.abufs?.[r]?.buf:null;
   if(wr)q={buf:wr,from:0,len:wr.duration,rate:1,out:wr.duration};
   else if(ar){const rate=2**(TR.semis(p.off||0,p)/12);q={buf:ar,from:0,len:ar.duration,rate,out:ar.duration/rate}}  // (an area's own render of your piece: shifted, as long as before)
   else if(warped){const rate=2**(r/12);q={buf:warped,from:0,len:warped.duration,rate,out:warped.duration/rate}}
@@ -4852,13 +5007,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(p.back){q.from=Math.max(0,q.buf.duration-q.from-q.len);q.buf=reversed(q.buf)}  // (never below 0: rounding left it a hair negative for a piece ending at the sample's end, and starting there throws)
   if(frac<1){q.len*=frac;q.out*=frac}
   return q};
- // held: the hit lasts `hold` seconds (until the next hit), going round the sample's seamless loop if the library found
- // one, and fading out there; a sample without one plays to its end, or is cut at the next hit
- const osLoop=p=>{if(p.warp||p.back||!p.buf)return null;const i=typeof byPath!=='undefined'?byPath.get(p.sample):null;if(i==null||!window.CRATE.LOOPS[i])return null;
-  const l=p._holdLane&&p._holdLane.buf===p.buf?p._holdLane:(p._holdLane={i,hold:true,buf:p.buf});return window.CRATE.laneHold(l)};
+ // held: the hit lasts `hold` seconds (until the next hit), going round a loop in the piece it plays (trimmed, warped
+ // or reversed as it is), and fading out there: the sample's seamless loop if the library found one inside the piece
+ // (not for a warped or reversed one: their own is made), else a crossfaded loop of the piece's body, after its
+ // attack (CRATE.holdLoop, baked once). Only a piece too short to loop (under 60 ms) plays to its end and stops.
+ const osLoop=p=>{if(!p.buf)return null;const q=osPlay(p,p.buf,p.wbuf,1,0,true),i=!p.warp&&!p.back&&typeof byPath!=='undefined'?byPath.get(p.sample):null;
+  return window.CRATE.holdLoop(q.buf,q.from,q.len,i==null?null:window.CRATE.libLoop(i,q.buf))};
  // (o: a piece of a held hit split where a pitch area begins or ends: r its semitones, adv the seconds of the buffer
  // played before it, fi / fo its own fades in seconds)
- function osHit(id,p,when,frac=1,hold=0,o={}){const h=hold>0?osLoop(p):null,q=osPlay(p,p.buf,p.wbuf,frac,o.r||0,!!h);  // (held on its seamless loop: an area shifts it tape-style)
+ function osHit(id,p,when,frac=1,hold=0,o={}){const h=hold>0?osLoop(p):null,q=osPlay(p,p.buf,p.wbuf,frac,o.r||0,!!h);  // (held round its loop: an area shifts it tape-style)
   if(hold>0){if(h){q.buf=h.buf;q.loop=[h.a,h.b];q.out=hold;q.len=undefined}else q.out=Math.min(q.out,hold)}
   if(o.adv){if(q.loop){const [a,b]=q.loop;let f=q.from+o.adv;if(f>=b)f=a+(f-a)%(b-a);q.from=f}  // (round its seamless loop, where it has got to)
    else{const left=q.len-o.adv;if(left<=0.005)return null;q.from+=o.adv;q.len=left;q.out=Math.min(left/q.rate,hold>0?hold:Infinity)}}
@@ -5345,7 +5502,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="sub" data-mxtrimtxt="${stem}"></span><span style="flex:1"></span><span class="sub">drag to select · drag an edge to adjust · hold shift for fine</span><button class="tbtn" data-mxtrimopen="${stem}">done</button></div>
    <div class="mxtrimbar"><span class="mxlab">fade in</span><input type="range" min="0" max="400" step="5" value="${p.fin||0}" data-mxfade="${stem}:fin" style="width:120px"><output>${p.fin||0} ms</output>
     <span class="mxlab" style="margin-left:10px">fade out</span><input type="range" min="0" max="2000" step="10" value="${p.fout||0}" data-mxfade="${stem}:fout" style="width:160px"><output>${p.fout||0} ms</output>
-    <button class="tbtn mxtg${p.hold?' on':''}" data-mxhold="${stem}" style="margin-left:14px" title="hold: each hit lasts until the next one (with one hit, the whole cycle), going round the sample's seamless loop where it has one. This is what makes a pad track a pad">∞ hold</button>
+    <button class="tbtn mxtg${p.hold?' on':''}" data-mxhold="${stem}" style="margin-left:14px" title="hold: each hit lasts until the next one (with one hit, the whole cycle), going round the sample's seamless loop where the library found one, else round a crossfaded loop of the piece after its attack. This is what makes a pad track a pad">∞ hold</button>
     <button class="tbtn mxtg${p.back?' on':''}" data-mxback="${stem}" style="margin-left:14px" title="play the piece backwards">◀ reverse</button>
     <span class="mxlab" style="margin-left:16px" title="stretch the piece to an exact length at the mashup's tempo, keeping its pitch (your pitch offset then keeps the length too)">warp</span>
     <select data-mxwarp="${stem}" title="stretch the piece to an exact length at the mashup's tempo, keeping its pitch">${[[0,'off: its own length'],[1,'fit ¼ bar'],[2,'fit ½ bar'],[4,'fit 1 bar'],[8,'fit 2 bars']].map(([v,l])=>`<option value="${v}" ${(p.warp||0)===v?'selected':''}>${l}</option>`).join('')}${p.warp&&![1,2,4,8].includes(p.warp)?`<option value="${p.warp}" selected>fit ${p.warp} beats</option>`:''}</select>

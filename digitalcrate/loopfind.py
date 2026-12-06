@@ -2,6 +2,7 @@
 
     find_loop(y, sr)  -> dict(start, end, q, xf) in seconds (q: how seamless, 0..1; xf: crossfade to bake), or None
     bake(y, sr, lp)   -> the sample with the crossfade baked in, so a plain loop from start to end is seamless
+    seam_loop(y, sr)  -> dict(start, end, xf) for any piece: the mixer's ∞ hold, where the library has no loop
     run(all=False)    the library pass: every sustained sample (pads, textures, chords, vocal atmospheres)
 
 How: the loop stays inside the steady part of the sound (after the attack, before it fades), as long as possible.
@@ -128,8 +129,12 @@ def find_loop(y, sr, min_len=0.5):
 
 def bake(y, sr, lp):
     """Blend the loop's last xf seconds with what comes just before its start, so jumping end -> start is seamless."""
+    return bake_at(y, int(lp["start"] * sr), int(lp["end"] * sr), int((lp.get("xf") or 0) * sr))
+
+
+def bake_at(y, a, b, F):
+    """bake, in frames: the loop a..b, its last F frames blended with the F before a. -> a copy"""
     y = np.array(y, np.float32, copy=True)
-    a, b, F = int(lp["start"] * sr), int(lp["end"] * sr), int((lp.get("xf") or 0) * sr)
     if F <= 0 or a - F < 0:
         return y
     g = np.sin(np.linspace(0, np.pi / 2, F)) ** 2  # equal-power-ish
@@ -138,6 +143,70 @@ def bake(y, sr, lp):
     else:
         y[:, b - F:b] = y[:, b - F:b] * (1 - g) + y[:, a - F:a] * g
     return y
+
+
+def seam_loop(y, sr, lo=0, hi=None):
+    """A loop for a held sound the library has no seamless loop for (or has one outside the piece that plays): made
+    from the piece y[lo:hi] itself, cheaply, so the mixer's ∞ hold always sustains. The page does the same steps
+    (studio.js seamLoop), so a render holds a hit as the page does.
+
+    The attack plays once and the body loops: the loop starts after the attack (at least a quarter of the way in) and
+    ends before the sound fades below half its usual level; its end is snapped to a rising zero crossing, and its
+    start is the rising zero crossing in the first 35% of that body whose 20 ms before it most resembles the 20 ms
+    before the end (waveform and level: the two get blended), a longer loop winning a tie. The crossfade to bake is
+    a fifth of the loop, 30 to 150 ms (less when the piece is too short for that).
+    -> dict(start, end, xf) in seconds of y, or None (a piece under 60 ms: too short to loop)"""
+    y = np.asarray(y, np.float32)
+    if y.ndim > 1:
+        y = y.mean(0)
+    lo = max(0, int(lo))
+    hi = len(y) if hi is None else min(int(hi), len(y))
+    x = y[lo:hi].astype(np.float64)
+    L = len(x)
+    if L < 0.06 * sr:
+        return None
+    hop = max(1, int(0.01 * sr))
+    nf = L // hop
+    env = np.sqrt((x[:nf * hop].reshape(nf, hop) ** 2).mean(1) + 1e-12)
+    pk = int(np.argmax(env[:max(1, nf // 3)]))  # the attack
+    t0 = max((pk + 3) * hop, L // 4)
+    body = np.sort(env[t0 // hop:])
+    ref = body[len(body) // 2] if len(body) else 0.0
+    on = [f for f in range(t0 // hop, nf) if env[f] >= 0.5 * ref]
+    t1 = min(L, (on[-1] + 1) * hop) if on else L  # before it fades
+    if t1 - t0 < 0.04 * sr:
+        t0, t1 = int(0.4 * L), L
+    W = max(16, min(int(0.02 * sr), (t1 - t0) // 4))
+    b = t1
+    for i in range(t1 - 1, max(0, t1 - int(0.005 * sr)), -1):
+        if x[i - 1] < 0 <= x[i]:
+            b = i
+            break
+    span = t1 - t0
+    a0, a1 = max(t0, W), t0 + int(0.35 * span)
+    c = [a for a in range(max(1, a0), a1 + 1) if x[a - 1] < 0 <= x[a]]
+    if len(c) > 400:
+        c = [c[int(round(k * (len(c) - 1) / 399))] for k in range(400)]
+    if not c:
+        c = [int(round(a0 + k * (a1 - a0) / 63)) for k in range(64)]
+    tb = x[b - W:b]
+    tb_c = tb - tb.mean()
+    nb, rb = np.sqrt((tb_c ** 2).sum()) + 1e-9, np.sqrt((tb ** 2).mean())
+    best = None
+    for a in c:
+        if a - W < 0 or b - a < W:
+            continue
+        ta = x[a - W:a]
+        ta_c = ta - ta.mean()
+        s = float((ta_c * tb_c).sum() / ((np.sqrt((ta_c ** 2).sum()) + 1e-9) * nb)) \
+            - 0.8 * abs(np.log((np.sqrt((ta ** 2).mean()) + 1e-9) / (rb + 1e-9))) + 0.1 * (b - a) / span
+        if best is None or s > best[0]:
+            best = (s, a)
+    a = best[1] if best else t0
+    if b - a < 16:
+        return None
+    xf = min(0.15, max(0.03, 0.2 * (b - a) / sr), a / sr, (b - a) / 2 / sr)
+    return dict(start=(lo + a) / sr, end=(lo + b) / sr, xf=xf)
 
 
 def write_smpl(path, start, end, unity=60):

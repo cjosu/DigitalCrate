@@ -2,7 +2,8 @@
 
 The page (studio.js: BLEND.mkChain, applyChain, mixOf, reverb) wires a channel like this, and this follows it:
 
-    part -> low shelf 200 Hz -> bell 1 kHz (Q 0.8) -> high shelf 5 kHz -> fader -> out            (the dry sound)
+    part -> low shelf 200 Hz -> bell 1 kHz (Q 0.8) -> high shelf 5 kHz -> [low-pass x2] -> fader -> out   (the dry sound)
+                                                                          ^ the high knob past -6 dB (eq_lowpass_hz)
     after the fader -> delay amount -> [delay line -> 4.5 kHz low-pass] -> out                     (the echoes)
                                         ^---- feedback <----'   (the low-pass is inside the loop: echo k has
                                                                  passed it k times, at amount x feedback^(k-1))
@@ -57,10 +58,36 @@ def _resp(ba, z1):
     return (b[0] + b[1] * z1 + b[2] * z1 * z1) / (a[0] + a[1] * z1 + a[2] * z1 * z1)
 
 
+# The high knob's cut past EQ_LP_FROM dB also rolls the top off: two Butterworth low-passes after the shelf (24 dB an
+# octave), the cutoff gliding on a log scale from EQ_LP_TOP Hz at EQ_LP_FROM to EQ_LP_HZ at -12 (about a third of an
+# octave per half dB). A shelf alone only made a cut part quieter, not darker: 2-4 kHz sits between the bell and the
+# shelf. At -12 with the mid at -12 it is the variant picked by ear in a level-matched A/B (a vocal's energy above
+# 2 kHz 34 dB down against the EQ flat, where the shelf and bell alone took 3.5 dB).
+# At or above EQ_LP_OFF Hz the pair is left out (the page parks it at Nyquist, where Web Audio's low-pass is exactly 1),
+# so at -6 dB and above the EQ is what it was. studio.js (BLEND.EQ_LP, eqLowpassHz) has the same numbers.
+EQ_LP_FROM = -6.0     # dB on the high knob where the low-pass comes in
+EQ_LP_TOP = 20000.0   # Hz there
+EQ_LP_HZ = 1200.0     # Hz at -12 dB
+EQ_LP_OFF = 18000.0   # Hz: at or above, no low-pass
+EQ_LP_Q_DB = -3.0103  # Q 0.7071, no resonance (Web Audio's low-pass Q is in dB: the page's BL.Q)
+
+
+def eq_lowpass_hz(hi):
+    """The high knob's low-pass cutoff in Hz for hi dB, None when it is off (hi above EQ_LP_FROM, or the cutoff at or
+    above EQ_LP_OFF)."""
+    hi = max(-12.0, float(hi or 0))
+    if hi >= EQ_LP_FROM:
+        return None
+    hz = EQ_LP_TOP * (EQ_LP_HZ / EQ_LP_TOP) ** ((EQ_LP_FROM - hi) / (EQ_LP_FROM + 12))
+    return None if hz >= EQ_LP_OFF else hz
+
+
 def eq_filters(gains, sr):
-    """The channel EQ's three biquads for [low, mid, high] dB."""
+    """The channel EQ's biquads for [low, mid, high] dB: the three bands, then the high knob's low-pass pair when on."""
     lo, mid, hi = (float(g or 0) for g in (list(gains or []) + [0, 0, 0])[:3])
-    return [biquad("lowshelf", sr, 200, gain=lo), biquad("peaking", sr, 1000, q=0.8, gain=mid), biquad("highshelf", sr, 5000, gain=hi)]
+    out = [biquad("lowshelf", sr, 200, gain=lo), biquad("peaking", sr, 1000, q=0.8, gain=mid), biquad("highshelf", sr, 5000, gain=hi)]
+    hz = eq_lowpass_hz(hi)
+    return out + [biquad("lowpass", sr, hz, q=EQ_LP_Q_DB)] * 2 if hz and hz < sr / 2 else out   # (Web Audio: 1 at Nyquist)
 
 
 def delay_seconds(note, bpm):
@@ -134,8 +161,9 @@ def in_use(fx):
 #
 #   part -> x6 -> tanh(3x) between -1 and 1 (4x oversampled, 192 samples late) -> two 110 Hz high-passes -> x 0.35 x amount
 #   part -> two 100 Hz low-passes -> |x| -> two 50 Hz high-passes -> 240 Hz low-pass -> x 1.35 x amount      (octave)
-#   both taken before the EQ and added after it, before the fader; the fader is turned down by harm_comp so the
-#   part is as loud with them as without.
+#   both taken before the EQ and added back before it too (the EQ shapes them with the part: a cut, its low-pass
+#   with it, takes the clipper's treble off), so before the duck and the fader; the fader is turned down by
+#   harm_comp so the part is as loud with them as without (measured before the EQ, as the page measures it).
 #   duck: the drums after their fader -> 100 Hz low-pass -> |x| -> 20 Hz low-pass (critically damped) -> x13 ->
 #   held between 0 and 1; the bass's 120 Hz low shelf, after its EQ, is set to -(depth dB) x that, sample by sample.
 #   glue (drums and tops together) and the master's glue and limiter: Web Audio's DynamicsCompressorNode, with its
@@ -198,15 +226,15 @@ def harm_comp(x, wet, amount):
 
 
 def harmonics(x, sr, amount, kind="drive", eq=None):
-    """A part with its harmonics, as the channel plays it before the fader's own level: (EQ(part) + amount x path) x
+    """A part with its harmonics, as the channel plays it before the fader's own level: EQ(part + amount x path) x
     the level compensation. -> (the sound, the compensation)"""
     x = np.asarray(x, np.float64)
     wet = harm_path(x, sr, kind)
-    dry = x
-    for ba in (eq_filters(eq, sr) if eq and any(eq) else ()):
-        dry = _filt(ba, dry)
     c = harm_comp(x, wet, amount)
-    return c * (dry + max(0.0, min(1.0, float(amount or 0))) * wet), c
+    y = x + max(0.0, min(1.0, float(amount or 0))) * wet
+    for ba in (eq_filters(eq, sr) if eq and any(eq) else ()):
+        y = _filt(ba, y)
+    return c * y, c
 
 
 def duck_env(key, sr):

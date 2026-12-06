@@ -2378,13 +2378,45 @@ def _one_shot(page):
     page.click("#tabM")
     return page.evaluate("CRATE.MX.order.find(id=>CRATE.MX.roles[id]==='oneshot')")
 
+def test_eq_high_knob_low_pass_and_harmonics_through_the_eq(site, page):
+    """The hi knob past -6 dB also rolls the top off: the chain's low-pass pair follows it (parked at Nyquist down to
+    -6, 1.2 kHz at -12), and its tooltip says so. The harmonics go through the EQ with the part: a driven tone's
+    overtones above 2 kHz lose at least 15 dB at hi -12 (they used to skip the EQ)."""
+    _mixer(site, page)
+    nyq = page.evaluate("CRATE.MX.slots.vocals._c.hlp.context.sampleRate/2")
+    lp = "[CRATE.MX.slots.vocals._c.hlp.frequency.value,CRATE.MX.slots.vocals._c.hlp2.frequency.value]"
+    page.evaluate("CRATE.TR.set('vocals','g2',-12)")
+    page.wait_for_function(f"{lp}.every(f=>Math.abs(f-1200)<1)")
+    assert page.evaluate("CRATE.MX.slots.vocals._c.hi.gain.value") == pytest.approx(-12, abs=0.1)
+    page.evaluate("CRATE.TR.set('vocals','g2',-9)")
+    page.wait_for_function(f"{lp}.every(f=>Math.abs(f-BLEND.eqLowpassHz(-9,1e9))<1)")
+    assert page.evaluate("BLEND.eqLowpassHz(-9,1e9)") == pytest.approx(20000 * (1200 / 20000) ** 0.5, rel=1e-6)
+    page.evaluate("CRATE.TR.set('vocals','g2',-6)")
+    page.wait_for_function(f"{lp}.every(f=>Math.abs(f-{nyq})<1)")
+    assert page.evaluate("[BLEND.eqLowpassHz(0,22050),BLEND.eqLowpassHz(6,22050),BLEND.eqLowpassHz(-6,22050)]") == [22050] * 3
+    assert "low-pass" in page.get_attribute('[data-v="vocals:g2"]', "title")
+    page.evaluate("CRATE.TR.set('vocals','g2',0)")
+    top = page.evaluate("""async()=>{
+      const sr=44100,n=sr,out={};
+      for(const hi of [0,-12]){
+        const ctx=new OfflineAudioContext(1,n,sr),bus={in:ctx.createGain(),env:ctx.createGain()},c=BLEND.mkChain(ctx,ctx.destination,bus);
+        BLEND.applyChain(c,{gain:1,eq:[0,0,hi],send:0,delay:0.1,harm:1,hk:'drive',rev:0,key:false,duck:0},0);
+        const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=440;g.gain.value=0.3;o.connect(g);g.connect(c.in);o.start();
+        const y=(await ctx.startRendering()).getChannelData(0).slice(n/2),m=y.length;
+        let e=0;for(let k=Math.ceil(2000*m/sr);k<m/2;k+=7){let re=0,im=0;for(let i=0;i<m;i+=1){const a=2*Math.PI*k*i/m;re+=y[i]*Math.cos(a);im-=y[i]*Math.sin(a)}e+=re*re+im*im}
+        out[hi]=10*Math.log10(e);
+      }
+      return out}""")
+    assert top["0"] - top["-12"] >= 15
+
+
 def test_effects_are_numbers_under_every_track(site, page):
     _mixer(site, page)
     devs = lambda s: page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trfx .trdev')].map(d=>d.dataset.dev)")
-    assert devs("drums") == ["eq", "dly", "rev", "harm"]
-    assert devs("vocals") == ["eq", "dly", "rev", "harm", "clean"]                # (Clean: on vocals and other)
-    assert devs("bass") == ["eq", "dly", "rev", "harm", "even", "duck"]
-    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck"]) and devs("other")[:4] == ["eq", "dly", "rev", "harm"]
+    assert devs("drums") == ["eq", "dly", "rev", "breath", "harm"]
+    assert devs("vocals") == ["eq", "dly", "rev", "breath", "harm", "clean"]      # (Clean: on vocals and other)
+    assert devs("bass") == ["eq", "dly", "rev", "breath", "harm", "even", "duck"]
+    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath"]) and devs("other")[:5] == ["eq", "dly", "rev", "breath", "harm"]
     page.evaluate("CRATE.TR.set('bass','fb',60)")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.fb") == 0.6
     page.evaluate("CRATE.TR.set('bass','dly',50)")
@@ -2426,7 +2458,7 @@ def test_effects_are_numbers_under_every_track(site, page):
         r = _box(page, f'[data-mxrow="{s}"]')
         assert page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trfx .trdev')].every(d=>d.getBoundingClientRect().right<={r['r']}+1)")
     os = _one_shot(page)
-    assert devs(os) == ["eq", "dly", "rev", "harm", "trim"] and page.locator(f'[data-mxrow="{os}"] .trfx canvas[data-mxtrim="{os}"]').count() == 1
+    assert devs(os) == ["eq", "dly", "rev", "breath", "harm", "trim"] and page.locator(f'[data-mxrow="{os}"] .trfx canvas[data-mxtrim="{os}"]').count() == 1
 
 
 EMOJI = "[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]"
@@ -5600,6 +5632,58 @@ def test_a_held_hit_changes_pitch_where_an_area_begins(site, page):
     page.evaluate("CRATE.mxPlay(false)")
 
 
+def test_hold_sustains_without_a_library_loop(site, page):
+    """∞ hold on a sample the library found no seamless loop for: a held hit still lasts until the next one (here the
+    whole 4-bar cycle), going round a crossfaded loop of the piece it plays (inside your trim, after its attack), and
+    it still sounds near the end of the hold; reversed too. A sketchpad lane offers hold for such a sample as well."""
+    r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
+    assert "STEMS OK" in r.stdout, r.stderr[-2000:]
+    page.evaluate("localStorage.removeItem('dcStems')")
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&!!(window.CRATE&&CRATE.MX&&CRATE.mxRoll)", timeout=30000)
+    page.click("#tabM")
+    page.wait_for_selector("#mxall")
+    sid = _keys_shot(page)
+    i = page.evaluate(f"byPath.get(CRATE.MX.slots['{sid}'].sample)")
+    page.evaluate(f"delete CRATE.LOOPS[{i}]")                                # (no seamless loop in the library)
+    page.evaluate(f"""(()=>{{const p=CRATE.MX.slots['{sid}'];p.n=4;p.steps=[0];p.hold=true;p.every=1;p.trim=[0.1,0.25];p.pr=[];p.back=false;}})()""")
+    js = f"""async back=>{{const p=CRATE.MX.slots['{sid}'];p.back=back;p._next=null;const got=[],mk=AC.createBufferSource.bind(AC);
+      AC.createBufferSource=()=>{{const s=mk(),sa=s.start.bind(s),so=s.stop.bind(s),x={{}};got.push(x);
+        s.start=(w,...a)=>{{Object.assign(x,{{when:w,from:a[0]||0,buf:s.buffer,rate:s.playbackRate.value,loop:s.loop,ls:s.loopStart,le:s.loopEnd}});return sa(w,...a)}};
+        s.stop=w=>{{if(x.stop==null)x.stop=w;return so(w)}};return s}};
+      CRATE.mxPlay(false);CRATE.mxPlay(true);await new Promise(r=>setTimeout(r,500));AC.createBufferSource=mk;CRATE.mxPlay(false);
+      const h=got.find(x=>x.buf&&x.stop!=null&&x.when!=null);if(!h)return null;
+      const d=p.buf.duration,[a,b]=p.trim,hold=x=>x.stop-x.when;
+      // the hit as it was scheduled, rendered offline: its level over the last half second before the fade
+      const sr=h.buf.sampleRate,T=hold(h),ctx=new OfflineAudioContext(1,Math.ceil(T*sr),sr),s=ctx.createBufferSource();
+      s.buffer=h.buf;s.playbackRate.value=h.rate;s.loop=h.loop;s.loopStart=h.ls;s.loopEnd=h.le;s.connect(ctx.destination);s.start(0,h.from);
+      const y=(await ctx.startRendering()).getChannelData(0),rms=(t0,t1)=>{{let q=0,n=0;for(let k=Math.floor(t0*sr);k<Math.floor(t1*sr);k++){{q+=y[k]*y[k];n++}}return Math.sqrt(q/n)}};
+      return {{hold:T,loop:h.loop,ls:h.ls,le:h.le,from:h.from,piece:[back?(1-b)*d:a*d,back?(1-a)*d:b*d],dur:(b-a)*d/h.rate,
+        start:rms(0.02,0.3),end:rms(T-0.8,T-0.3)}}}}"""
+    for back in (False, True):
+        got = page.evaluate(js, back)
+        assert got, back
+        assert abs(got["hold"] - 4 * 2.4) < 0.1 and got["dur"] < 4 * 2.4 / 2, got       # held far past the piece's own end
+        lo, hi = got["piece"]
+        assert got["loop"] and lo + 0.02 < got["ls"] < got["le"] <= hi + 1e-3, got     # round a loop inside the piece, after its attack
+        assert got["end"] > 0.1 * got["start"] and got["end"] > 1e-3, got             # still sounding near the end
+    page.evaluate(f"CRATE.skAdd({i})")                                          # the sketchpad: hold offered, and it loops
+    page.wait_for_function("SK.lanes.length&&SK.lanes[SK.lanes.length-1].state==='ok'", timeout=120000)
+    page.evaluate("(()=>{const l=SK.lanes[SK.lanes.length-1];l.more=true;CRATE.drawSK()})()")
+    page.locator("[data-skhold]").last.click()
+    assert page.evaluate("(()=>{const l=SK.lanes[SK.lanes.length-1];const h=CRATE.laneHold(l);return l.hold&&!!h&&h.b>h.a&&!h.lib})()")
+    # the page chooses the seam as a render does (loopfind.seam_loop): the same loop on the same piece
+    from digitalcrate.loopfind import seam_loop
+    t = np.arange(int(1.7 * SR)) / SR
+    y = ((np.sin(2 * np.pi * 196 * t) * np.exp(-0.8 * t) + 0.05 * np.random.default_rng(3).standard_normal(len(t)))
+         * np.minimum(1, t / 0.02)).astype(np.float32)
+    got = page.evaluate("""y=>{const b=new AudioBuffer({length:y.length,sampleRate:%d,numberOfChannels:1});b.copyToChannel(Float32Array.from(y),0);
+      return [CRATE.seamLoop(b,0,b.duration),CRATE.seamLoop(b,0.1,1.1)]}""" % SR, y.tolist())
+    for g, (lo, hi) in zip(got, ((0, None), (int(0.1 * SR), int(1.2 * SR)))):
+        w = seam_loop(y, SR, lo, hi)
+        assert g["a"] == pytest.approx(w["start"], abs=1e-6) and g["b"] == pytest.approx(w["end"], abs=1e-6) and g["xf"] == pytest.approx(w["xf"], abs=1e-6)
+
+
 def test_the_mixer_port_matches_the_page(page):
     """digitalcrate.mixfx against the page's own audio graph, rendered offline in the browser: a channel made by
     BLEND.mkChain with harmonics (driven, then the octave), a bass ducked by a drums channel, and the master chain.
@@ -6368,26 +6452,38 @@ def test_a_splice_piece_is_dragged_by_its_waveform_too(site, page):
 # ---------------------------------------------------------------------------------------------------- breath
 
 def test_breath_page_and_server_agree(page):
-    """The page's conductor and dark hall (BREATH) are the server's (mix/breath.py), number for number: so the mixer,
-    the strip and the Live set breathe alike."""
+    """The page's knobs, conductor, settings and dark hall (BREATH) are the server's (mix/breath.py), number for number:
+    so the mixer, the strip and the Live set breathe alike. An older mix's breath maps to the same knobs on both."""
     from digitalcrate.mix import breath as B
-    cfg = dict(on=True, seed=7, depth=0.9, tracks=dict(other=dict(fx=["sub", "vowel"], depth=0.7)))
     tracks = [["vocals", "vocals"], ["other", "other"], ["bass", "bass"], ["p", "pad"]]
     clears = [[200.0, 30.0]]
-    got = page.evaluate("""([cfg,tracks,clears])=>{const r=BREATH.conduct(cfg,tracks,400,clears),o={};
-        for(const [id,c] of Object.entries(r.cur)){o[id]={};for(const [k,v] of Object.entries(c))o[id][k]=Array.from(v)}
-        const P=BREATH.paramsAt(r.cur.vocals,123.4);return {cur:o,P:{lp:P.lp_hz,wet:P.sub_wet,w:P.width},rng:[BREATH.rng(1,'vocals','desire')()]}}""",
-                        [cfg, tracks, clears])
-    t, cur = B.conduct(cfg, [tuple(x) for x in tracks], 400, [tuple(c) for c in clears])
-    assert set(got["cur"]) == set(cur)
-    for sid, c in cur.items():
-        assert set(got["cur"][sid]) == set(c)
-        for k, v in c.items():
-            assert np.abs(np.array(got["cur"][sid][k]) - v).max() < 1e-9, (sid, k)
-    P = B.params(cur["vocals"])
-    assert abs(got["P"]["lp"] - float(np.exp(np.interp(123.4, t, np.log(P["lp_hz"]))))) / got["P"]["lp"] < 0.02
-    assert abs(got["P"]["wet"] - np.interp(123.4, t, P["sub_wet"])) < 1e-9
+    knobs = dict(v=2, on=True, seed=7, depth=0.7, tracks=dict(vocals=dict(hall=0.5, dist=0.8, wall=0.6, width=0.6, shadow=0.4),
+                 other=dict(hall=0.3, vowel=0.7, breathe=True), bass=dict(hall=0.2), p=dict(width=0.5, breathe=False)))
+    older = dict(on=True, seed=7, depth=0.9, tracks=dict(other=dict(fx=["sub", "vowel"], depth=0.7)))
+    for cfg in (knobs, older):
+        got = page.evaluate("""([cfg,tracks,clears])=>{const r=BREATH.conduct(cfg,tracks,400,clears),o={},k={},P={};
+            for(const [id,c] of Object.entries(r.cur)){o[id]={};for(const [n,v] of Object.entries(c))o[id][n]=Array.from(v)}
+            for(const [id,role] of tracks){k[id]=BREATH.track(cfg,id,role);const p=BREATH.paramsAt(k[id],r.cur[id]||null,123.4,BREATH.swing(cfg));
+              P[id]={lp:p.lp_hz,wet:p.sub_wet,w:p.width,sh:p.shelf_db,g:p.g,shadow:p.shadow}}
+            return {cur:o,k,P,rng:[BREATH.rng(1,'vocals','desire')()]}}""", [cfg, tracks, clears])
+        t, cur = B.conduct(cfg, [tuple(x) for x in tracks], 400, [tuple(c) for c in clears])
+        assert set(got["cur"]) == set(cur)
+        for sid, c in cur.items():
+            assert set(got["cur"][sid]) == set(c)
+            for k, v in c.items():
+                assert np.abs(np.array(got["cur"][sid][k]) - v).max() < 1e-9, (sid, k)
+        for sid, role in tracks:
+            k = B.track(cfg, sid, role)
+            assert {n: round(v, 12) for n, v in got["k"][sid].items() if n != "fx"} == {n: round(v, 12) for n, v in k.items() if n != "fx"}
+            P = B.params(k, cur.get(sid), B.swing(cfg))
+            at = (lambda a: float(np.interp(123.4, t, np.broadcast_to(a, t.shape)))) if sid in cur else float
+            p = got["P"][sid]
+            assert abs(p["wet"] - at(P["sub_wet"])) < 1e-9 and abs(p["sh"] - at(P["shelf_db"])) < 1e-9 and abs(p["shadow"] - at(P["shadow"])) < 1e-9
+            lp = float(np.exp(np.interp(123.4, t, np.log(P["lp_hz"])))) if sid in cur and np.ndim(P["lp_hz"]) else float(P["lp_hz"])
+            assert abs(p["lp"] - lp) / p["lp"] < 0.02
+            assert abs(p["w"] - at(P["width"])) < 0.01
     assert got["rng"][0] == B._rng(1, "vocals", "desire")()
+    assert page.evaluate("JSON.stringify(BREATH.config(null))") == '{"v":2,"on":false,"depth":1,"seed":1,"clear":null,"tracks":{}}'
     ir = [np.array(x) for x in page.evaluate("(()=>{const d=BREATH.hallData(8000);return [Array.from(d[0].slice(0,4000)),Array.from(d[1].slice(-2000))]})()")]
     py = B.hall_ir(8000)
     assert np.abs(ir[0] - py[0, :4000]).max() < 1e-9 and np.abs(ir[1] - py[1, -2000:]).max() < 1e-9
@@ -6397,74 +6493,188 @@ BREATH_AUDIO = r"""async () => {
   const SR = 44100, N = 6 * SR, out = {};
   const sine = ctx => { const b = ctx.createBuffer(2, N, SR); for (let c = 0; c < 2; c++) { const d = b.getChannelData(c);
     for (let i = 0; i < N; i++) d[i] = 0.3 * Math.sin(2 * Math.PI * (c ? 330 : 220) * i / SR); } return b; };
-  const render = async (conv, plan) => {
+  const render = async plan => {
     const ctx = new OfflineAudioContext(2, N, SR), s = ctx.createBufferSource(); s.buffer = sine(ctx);
-    const st = BREATH.stage(ctx, conv); s.connect(st.in); st.out.connect(ctx.destination);
+    const st = BREATH.stage(ctx); s.connect(st.in); st.out.connect(ctx.destination);
     BREATH.setStage(st, null, 0, 0.001);
     plan(st);
-    s.start(0); const r = await ctx.startRendering(); return [r.getChannelData(0), r.getChannelData(1), s.buffer.getChannelData(0)];
+    s.start(0); const r = await ctx.startRendering(); out.hall = out.hall || !!st.cv; return [r.getChannelData(0), r.getChannelData(1), s.buffer.getChannelData(0)];
   };
-  // neutral: the sound as it is
-  let [l, r, x] = await render(true, () => {});
-  let m = 0; for (let i = 0; i < N; i++) m = Math.max(m, Math.abs(l[i] - x[i])); out.neutral = m;
-  // every effect moving from dry to full depth over 4 s, as the tick sets it (every 200 ms, gliding)
-  const q = { sub: 0, wall: 0, vowel: 0, space: 0, shadow: 0 };
-  [l, r, x] = await render(true, st => { for (let k = 0; k <= 30; k++) { const t = k * 0.2, v = Math.min(1, t / 4);
+  const rms = (d, a, b) => { let s = 0; for (let i = a; i < b; i++) s += d[i] * d[i]; return Math.sqrt(s / (b - a)); };
+  // neutral: the sound as it is, and no hall
+  let [l, r, x] = await render(() => {});
+  let m = 0; for (let i = 0; i < N; i++) m = Math.max(m, Math.abs(l[i] - x[i])); out.neutral = m; out.neutralHall = out.hall; out.hall = false;
+  // every knob at its deepest and breathing from dry to it over 4 s, as the tick sets it (every 200 ms, gliding)
+  const k = { hall: 1, dist: 1, wall: 1, width: 0.5, vowel: 1, shadow: 0, breathe: true };
+  [l, r, x] = await render(st => { for (let j = 0; j <= 30; j++) { const t = j * 0.2, v = Math.min(1, t / 4) * 0.6;
       const o = { sub: new Float64Array([v, v]), wall: new Float64Array([v, v]), vowel: new Float64Array([v, v]), space: new Float64Array([v, v]),
-        shadow: new Float64Array([0, 0]), vowel_pos: new Float64Array([1 + v, 1 + v]), y1: new Float64Array([1, 1]), y2: new Float64Array([0.8, 0.8]) };
-      BREATH.setStage(st, BREATH.paramsAt(o, 0), t, 0.25); } });
+        vowel_pos: new Float64Array([1 + v, 1 + v]), y1: new Float64Array([1, 1]), y2: new Float64Array([0.8, 0.8]) };
+      BREATH.setStage(st, BREATH.paramsAt(k, o, 0, 1), t, 0.25); } });
   // a click or zipper shows as a jump in the second difference; a 220 Hz sine has at most (2 pi 220 / SR)^2 x 0.3
   let worst = 0; for (let i = 2; i < N; i++) worst = Math.max(worst, Math.abs(l[i] - 2 * l[i - 1] + l[i - 2]));
   out.d2 = worst; out.d2ref = 0.3 * Math.pow(2 * Math.PI * 330 / SR, 2);
-  const rms = (d, a, b) => { let s = 0; for (let i = a; i < b; i++) s += d[i] * d[i]; return Math.sqrt(s / (b - a)); };
   out.start = rms(l, SR * 0.1, SR * 0.6); out.end = rms(l, SR * 5, SR * 6); out.endR = rms(r, SR * 5, SR * 6);
+  // settings that are not numbers, or out of every range, never reach a filter or a gain: the sound stays finite
+  [l, r, x] = await render(st => BREATH.setStage(st, { sub_wet: NaN, shelf_db: Infinity, level_db: -Infinity, lp_hz: -5, body_db: NaN,
+    f: [NaN, 1e9, -1], g: [Infinity, NaN, 1e6], width: NaN, balance: 7 }, 0, 0.01));
+  let bad = 0; for (let i = 0; i < N; i++) if (!Number.isFinite(l[i]) || !Number.isFinite(r[i])) bad++;
+  out.bad = bad; out.peak = Math.max(...[l, r].map(d => d.reduce((a, v) => Math.max(a, Math.abs(v)), 0)));
   return out;
 }"""
 
 
 def test_breath_stage_is_transparent_at_rest_and_glides(page):
-    """The breath stage, rendered offline: neutral it passes the sound untouched; moving every effect from dry to full
-    depth over 4 s it never clicks or steps (no jump in the waveform's curvature beyond what the tones and the hall
-    make), and at full depth it is quieter (no make-up) and off-center (the balance)."""
+    """The breath stage, rendered offline: neutral it passes the sound untouched (and has no hall); moving every knob
+    from dry to deep over 4 s it never clicks or steps (no jump in the waveform's curvature beyond what the tones and
+    the hall make), and deep it is quieter (no make-up) and off-center (the balance). Settings that are NaN, infinite
+    or out of range are clamped: nothing non-finite reaches the mix."""
     o = page.evaluate(BREATH_AUDIO)
-    assert o["neutral"] < 1e-4
+    assert o["neutral"] < 1e-4 and o["neutralHall"] is False and o["hall"] is True
     assert o["d2"] < 6 * o["d2ref"], o
     assert o["end"] < o["start"] and o["endR"] != o["end"]
+    assert o["bad"] == 0 and o["peak"] < 0.3 * 10 ** (48 / 20), o                   # (finite, and no more than the clamps allow)
 
 
-def test_breath_controls_save_and_breathe(site, page):
-    """Breath on the mix: off by default and not saved until touched; on, every playing track gets a stage that moves
-    with the clock (+1 min moves it on), the per-track menu chooses its effects, the shadow is a long smooth loop of the
-    part, and off again takes the stages back out."""
+# the mixer's output after its master chain (what you hear), as the master check records it: [time, rms, non-finite]
+BREATH_TAP = r"""() => { const MX = CRATE.MX, ctx = MX.master.context, src = MX.mast && MX.mast.on && MX.mast.chain ? MX.mast.chain.out : MX.master;
+  const sp = ctx.createScriptProcessor(2048, 2, 2), sink = ctx.createGain(); sink.gain.value = 0; window.__lv = [];
+  sp.onaudioprocess = e => { const a = e.inputBuffer.getChannelData(0), b = e.inputBuffer.getChannelData(1); let s = 0, bad = 0;
+    for (let i = 0; i < a.length; i++) { if (!Number.isFinite(a[i]) || !Number.isFinite(b[i])) bad++; else s += a[i] * a[i] + b[i] * b[i]; }
+    __lv.push([ctx.currentTime, Math.sqrt(s / (2 * a.length)), bad]); };
+  src.connect(sp); sp.connect(sink); sink.connect(ctx.destination); window.__tap = () => { try { src.disconnect(sp); } catch (e) { } sp.disconnect(); sink.disconnect(); }; }"""
+
+
+def _levels(page, a, b):
+    """The tapped output between AC times a and b: (median of 46 ms blocks' rms, quietest 0.5 s rms, non-finite)."""
+    lv = [x for x in page.evaluate("__lv") if a <= x[0] < b]
+    assert len(lv) > 5, (a, b, len(lv))
+    r = np.array([x[1] for x in lv])
+    w = max(1, int(0.5 / 0.046))
+    quiet = min(np.sqrt((r[i:i + w] ** 2).mean()) for i in range(0, max(1, len(r) - w + 1)))
+    return float(np.median(r)), float(quiet), sum(x[2] for x in lv)
+
+
+def test_breath_never_mutes_the_mix(site, page):
+    """The bug: Breath on muted the whole mix, and it stayed muted a while after Breath off. A mashup of song stems, a
+    one-shot and a drum rack with every breath knob set on every track: breathing on (deep, five minutes in) the
+    output after the master chain stays loud and finite; breathing off and the knobs reset, every stage is out within
+    two seconds and the level is back. Only a track with Hall up has a hall; a track with nothing set has no stage."""
+    _mixer(site, page)
+    _one_shot(page)
+    n0 = page.evaluate("CRATE.MX.order.length")
+    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&(p=>p&&p.pads&&p.pads.length&&p._ready&&p.pads.every(x=>x._buf))(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
+    rid = page.evaluate("CRATE.MX.order.at(-1)")
+    page.evaluate(f"CRATE.MX.slots['{rid}'].pads.forEach((x,j)=>x.steps=[2*j,8+j])")
+    page.wait_for_function("CRATE.MX.on&&CRATE.MX.mast&&CRATE.MX.mast.chain", timeout=10000)
+    ids = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id])")
+    page.evaluate(BREATH_TAP)
+    page.wait_for_timeout(2500)
+    t0 = page.evaluate("AC.currentTime")
+    base, _, bad = _levels(page, t0 - 2, t0)
+    assert base > 0.01 and bad == 0
+    assert page.evaluate("CRATE.MX.order.some(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c&&CRATE.MX.slots[id]._c._br)") is False
+    # every knob set on every track but "other" (nothing set there), then the mix breathing, five minutes in
+    page.evaluate("""ids=>{ids.filter(id=>id!=='other').forEach(id=>{for(const [n,v] of Object.entries({hall:0.6,dist:0.8,wall:0.7,width:0.5,vowel:0.6,shadow:0.5}))BREATH.put(id,n,v)})}""", ids)
+    page.evaluate("BREATH.skip=300")
+    page.click("#bron")
+    assert page.evaluate("CRATE.MX.breath.on") is True
+    page.wait_for_function("(ids=>ids.filter(id=>id!=='other').every(id=>(c=>c&&c._br&&c._br.cv)(CRATE.MX.slots[id]._c)))(%s)" % json.dumps(ids), timeout=10000)
+    assert page.evaluate("!CRATE.MX.slots.other._c._br")
+    page.wait_for_timeout(3000)
+    t1 = page.evaluate("AC.currentTime")
+    on, quiet, bad = _levels(page, t1 - 3, t1)
+    assert bad == 0 and quiet > 0.15 * base and on > 0.3 * base, (base, on, quiet)
+    assert any(max(P["q"].values() or [0]) > 0.05 for P in page.evaluate("BREATH.now.tracks").values())   # (it breathes)
+    # off, and the knobs back to neutral: out at once, the level back
+    page.click("#bron")
+    for id_ in ids:
+        page.evaluate("id=>{const b=CRATE.MX.breath;if(b.tracks)delete b.tracks[id];BREATH.kick()}", id_)
+    t2 = page.evaluate("AC.currentTime")
+    page.wait_for_function("CRATE.MX.order.every(id=>!(CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c&&CRATE.MX.slots[id]._c._br))", timeout=4000)
+    assert page.evaluate("AC.currentTime") - t2 < 2.5
+    page.wait_for_timeout(1500)
+    t3 = page.evaluate("AC.currentTime")
+    after, quiet, bad = _levels(page, t3 - 1.2, t3)
+    assert bad == 0 and after > 0.5 * base and quiet > 0.2 * base, (base, after, quiet)
+    page.evaluate("__tap();CRATE.mxPlay(false)")
+
+
+def test_breath_knobs_on_a_track(site, page):
+    """Breath on a track: a device on every row (nothing set: dark, no stage), its menu has the knobs as numbers like
+    reverb's (Hall, Distance, Wall with its cutoff, Width, Vowel, Shadow on a stem track), whether the track breathes
+    with the mix, and reset. A knob is heard held where it is set without the mix breathing, and saved; breathing on
+    the mix moves it below that; the mix's own breath is not saved until something of it is set."""
     _mixer(site, page)
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath") is None
-    assert page.locator("#brdepth").count() == 0 and page.locator('[data-mxbr]').count() == 0   # (an untouched mix: no breath on its rows)
+    assert page.locator('[data-mxbr="vocals"]').count() == 1 and page.get_attribute('[data-mxbr="vocals"]', "aria-pressed") == "false"
+    assert page.locator("#brdepth").count() == 0
+    page.click('[data-mxbr="vocals"]')
+    keys = page.evaluate("[...document.querySelectorAll('.brpop [data-v]')].map(e=>e.dataset.v.split(':')[1])")
+    assert keys == ["brhall", "brdist", "brwall", "brwidth", "brvowel", "brshadow"]
+    assert page.inner_text('[data-v="vocals:brwall"] output') == "off" and page.inner_text('[data-v="vocals:brwidth"] output') == "100 %"
+    page.evaluate("CRATE.TR.set('vocals','brhall',40)")
+    page.evaluate("CRATE.TR.set('vocals','brwall',60)")
+    assert page.inner_text('[data-v="vocals:brwall"] output') == "1.5 kHz" and page.inner_text('[data-v="vocals:brhall"] output') == "40 %"
+    saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath")
+    assert saved == {"v": 2, "on": False, "tracks": {"vocals": {"hall": 0.4, "wall": 0.6}}}
+    assert page.get_attribute('[data-mxbr="vocals"]', "aria-pressed") == "true"
+    # held: the stage at the knobs, its hall in, without the mix breathing
+    page.wait_for_function("(s=>s&&s.cv)(CRATE.MX.slots.vocals._c._br)")
+    P = page.evaluate("BREATH.now.tracks.vocals")
+    assert abs(P["sub_wet"] - 0.4) < 1e-9 and abs(P["lp_hz"] - 1500) < 1 and P["q"] == {}
+    assert page.evaluate("!CRATE.MX.slots.bass._c._br")                                # (nothing set on bass)
+    # a one-shot or a rack has no shadow (only stem parts have one)
+    sid = _one_shot(page)
+    page.click(f'[data-mxbr="{sid}"]')
+    assert page.locator(f'.brpop [data-v="{sid}:brshadow"]').count() == 0 and page.locator(f'.brpop [data-v="{sid}:brhall"]').count() == 1
+    # breathing: the mix's controls, then the knob moves below where it is set, from dry
     page.click("#bron")
-    assert page.evaluate("CRATE.MX.breath.on") is True and page.locator("#brdepth").count() == 1
-    assert page.locator('[data-mxbr="vocals"]').count() == 1
-    assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.on") is True
-    page.wait_for_function("CRATE.MX.slots.vocals._c._br&&CRATE.MX.slots.bass._c._br")       # anchors too (a little)
-    assert page.evaluate("CRATE.MX.slots.drums._c._br.conv") is True
+    assert page.locator("#brdepth").count() == 1 and page.evaluate("CRATE.MX.breath.on") is True
     for _ in range(4):
         page.click("#brskip")
-    page.wait_for_function("BREATH.now&&BREATH.now.t>240")
-    q = page.evaluate("BREATH.now.tracks.bass.q.sub")
-    assert 0 <= q <= 0.12 * 0.8 + 1e-6                                                  # an anchor recedes only a little
+    page.wait_for_function("BREATH.now&&BREATH.now.t>240&&BREATH.now.tracks.vocals&&'sub' in BREATH.now.tracks.vocals.q")
+    P = page.evaluate("BREATH.now.tracks.vocals")
+    assert 0 <= P["sub_wet"] <= 0.4 + 1e-9 and P["lp_hz"] >= 1500 - 1
+    # the track's breathe off: held at its knobs again
     page.click('[data-mxbr="vocals"]')
-    assert page.locator(".brpop input[type=checkbox]").count() == 5
-    assert page.is_checked('[data-brfx="vocals:wall"]') and not page.is_checked('[data-brfx="vocals:vowel"]')
-    page.uncheck('[data-brfx="vocals:wall"]')
-    assert page.evaluate("CRATE.MX.breath.tracks.vocals.fx") == ["sub", "space", "shadow"]
-    assert "Submerge, Space drift, Shadow" in page.get_attribute('[data-mxbr="vocals"]', "title")
+    page.click('[data-brbreathe="vocals"]')
+    assert page.evaluate("CRATE.MX.breath.tracks.vocals.breathe") is False
+    page.wait_for_function("BREATH.now.tracks.vocals&&Math.abs(BREATH.now.tracks.vocals.sub_wet-0.4)<1e-9")
+    # reset: nothing set, the stage out
     page.click('[data-brdef="vocals"]')
-    assert page.evaluate("CRATE.MX.breath.tracks.vocals") is None
+    assert page.evaluate("(CRATE.MX.breath.tracks||{}).vocals") is None
+    page.wait_for_function("!CRATE.MX.slots.vocals._c._br", timeout=5000)
     # the shadow: the vocals part stretched into a wash 8 to 50 times its length, from the server's cache
     d = page.evaluate("""(async()=>{const p=CRATE.MX.slots.vocals,b=await BREATH.shadowBuf({track:p.track,stem:'vocals',bar0:p.bar0,n:p.n,k:p.k||1,
         bpm:CRATE.MX.bpm,semis:CRATE.TR.semis(p.semis||0,p),legacy:!!p.legacyLoop});return [b.duration,p.buf.duration]})()""")
     assert 7.9 * d[1] < d[0] < 50.1 * d[1]
     page.click("#bron")
-    page.wait_for_function("!CRATE.MX.slots.vocals._c._br", timeout=15000)                 # back out once neutral
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.on") is False
+
+
+def test_an_older_mix_with_breath_loads_as_it_sounded(site, page):
+    """A mix saved before the knobs (breath: {on, seed, depth, tracks: {fx, depth}}) loads as it was saved and breathes
+    as it did (the same settings as the server's mapping, which matches the older conductor); its knobs show the depth
+    its effects reached, and the first change turns it into knobs without changing how it sounds."""
+    from digitalcrate.mix import breath as B
+    _mixer(site, page)
+    old = dict(on=True, seed=3, depth=0.8, tracks=dict(other=dict(fx=["sub", "vowel"], depth=0.7)))
+    page.evaluate("b=>{CRATE.MX.breath=b;CRATE.mxSave()}", old)
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.breath", timeout=30000)
+    assert page.evaluate("CRATE.MX.breath") == old
+    assert page.evaluate("BREATH.get('vocals','hall')") == B.track(old, "vocals", "vocals")["hall"]
+    assert page.evaluate("BREATH.get('other','vowel')") == B.track(old, "other", "other")["vowel"]
+    tracks = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]).map(id=>[id,CRATE.MX.roles[id]||id])")
+    before = page.evaluate("([ids])=>{const c=CRATE.MX.breath,r=BREATH.conduct(c,ids,400,[]);return Object.fromEntries(ids.map(([id,role])=>[id,BREATH.paramsAt(BREATH.track(c,id,role),r.cur[id]||null,250,BREATH.swing(c))]))}", [tracks])
+    page.evaluate("BREATH.put('drums','hall',BREATH.get('drums','hall'))")   # (a change, to the same: the knobs now)
+    b = page.evaluate("CRATE.MX.breath")
+    assert b["v"] == 2 and b["on"] is True and "depth" not in b and abs(b["tracks"]["vocals"]["hall"] - 0.48) < 1e-12
+    after = page.evaluate("([ids])=>{const c=CRATE.MX.breath,r=BREATH.conduct(c,ids,400,[]);return Object.fromEntries(ids.map(([id,role])=>[id,BREATH.paramsAt(BREATH.track(c,id,role),r.cur[id]||null,250,BREATH.swing(c))]))}", [tracks])
+    for id_, P in before.items():
+        for k in ("sub_wet", "shelf_db", "level_db", "lp_hz", "width", "balance", "shadow"):
+            assert abs(P[k] - after[id_][k]) < 1e-9 * max(1, abs(P[k])), (id_, k)
 
 
 def test_breath_follows_the_strip_run(site, page):
@@ -6544,3 +6754,7 @@ def test_master_check_records_the_mashup(site, page):
     assert "loudness" in keys and "end" not in keys and "start" not in keys
     assert "recorded" in page.inner_text('#mcout [data-mckey="delivery"]')
     page.evaluate("CRATE.mxPlay(false)")
+
+
+
+

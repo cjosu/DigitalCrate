@@ -254,9 +254,15 @@ def eq8(bands, on=True):
 
 
 def mixer_eq(gains, on=True):
-    """The mixer's EQ: low shelf 200 Hz, bell 1 kHz (Q 0.8), high shelf 5 kHz."""
+    """The mixer's EQ: low shelf 200 Hz, bell 1 kHz (Q 0.8), high shelf 5 kHz; past -6 dB on the high knob also its
+    low-pass (mixfx.eq_lowpass_hz: two Butterworth stages, 24 dB an octave) as bands 4 and 5, each a 12 dB high cut at
+    Q 0.7071 (EQ Eight's cuts are 12 or 48 dB: two 12s are the mixer's pair), left off when the mixer's is. The EQ is
+    set as the track first plays (no automation), so the cutoff is fixed with it. Not measured in Live: a bounce
+    should confirm it."""
+    from . import mixfx
     lo, mid, hi = (max(-15.0, min(15.0, float(g))) for g in gains)
-    return eq8([(2, 200, lo, 0.7071), (3, 1000, mid, 0.8), (5, 5000, hi, 0.7071)], on)
+    hz = mixfx.eq_lowpass_hz(hi)
+    return eq8([(2, 200, lo, 0.7071), (3, 1000, mid, 0.8), (5, 5000, hi, 0.7071)] + ([(6, hz, 0.0, 0.7071)] * 2 if hz else []), on)
 
 
 def delay_wet(amount):
@@ -606,9 +612,9 @@ DEFAULT_EXTRAS = ("harmonics", "glue", "master")   # what the export writes unle
 MASTER_LEVEL = 0.9          # the mixer's own level before its master chain (mixfx.MASTER_LEVEL)
 
 
-def harmonics_rack(kind, amount, shaper=None, eq=None, level=None, gain=1.0):
-    """The mixer's harmonics as a rack of two chains: "Dry" (the part, with the mixer's EQ on it when eq is given:
-    the harmonics are taken before the EQ) and "Harmonics" or "Octave" (the shaper between its filters) at the
+def harmonics_rack(kind, amount, shaper=None, level=None, gain=1.0):
+    """The mixer's harmonics as a rack of two chains: "Dry" (the part as it comes in: the mixer adds the harmonics back
+    before its EQ, so the EQ goes after the rack) and "Harmonics" or "Octave" (the shaper between its filters) at the
     mixer's own gain for that path x amount x level.
     shaper: the device standing in for the mixer's shaper, and level: what it needs on top to sit as loud as the
     mixer's (both from EXTRAS unless given: the calibration set gives its own); gain: a level for the whole rack
@@ -620,7 +626,7 @@ def harmonics_rack(kind, amount, shaper=None, eq=None, level=None, gain=1.0):
         shaper = roar(K["type"], K["amount"]) if kind == "oct" else saturator(K["type"], K["drive"])
     level = K["level"] if level is None else level
     wet = ([harm_filters("oct", "pre", pad)] if kind == "oct" else []) + [shaper, harm_filters(kind, "post", pad)]
-    return rack([("Dry", [mixer_eq(eq)] if eq and any(eq) else [], float(gain)),
+    return rack([("Dry", [], float(gain)),
                  ("Octave" if kind == "oct" else "Harmonics", wet, HARM_GAIN[kind] * float(amount) * float(level) * float(gain))],
                 name="Harmonics")
 
@@ -1192,15 +1198,20 @@ def blend_targets(devs, blend):
 
 def breath_devices(br, dest):
     """A track's breath (mix/breath.py automation(); docs/plans/breath.md) as Live's devices, in the page's order:
-    "Breath EQ" (EQ Eight: the vowel's three bells, the wall's 350 Hz body and 12 dB high cut at Q 0.6, Submerge's
-    1 kHz high shelf: only the bands its effects use), "Submerge" (Hybrid Reverb playing the dark hall, br["ir"], in
-    convolution-only routing), then "Breath" (Utility: the level, width and balance, and the make-up for what the
+    "Breath EQ" (EQ Eight: the vowel's three bells, the wall's 350 Hz body and 12 dB high cut at Q 0.6, Distance's
+    1 kHz high shelf: only the bands its knobs use), "Submerge" (Hybrid Reverb playing the dark hall, br["ir"], in
+    convolution-only routing: Hall), then "Breath" (Utility: the level, width and balance, and the make-up for what the
     reverb's Dry/Wet takes off the dry: the page's dry/wet is equal power, Hybrid's measured curve is not, see HR_WET).
-    br: {fx: [effects], ir: the hall's WAV, and lanes [(beat, value)]: sub_wet, shelf_db, level_db, lp_hz, body_db,
-    f1..f3, g1..g3, width, balance}. -> (devices, targets(devices) -> [(automation target id, events)] once inserted)"""
+    Each is set to where its lane starts; only a lane that moves (the mix breathing) is automated.
+    br: {fx: [the curves its knobs ride], ir: the hall's WAV, and lanes [(beat, value)]: sub_wet, shelf_db, level_db,
+    lp_hz, body_db, f1..f3, g1..g3, width, balance}. -> (devices, targets(devices) -> [(automation target id, events)]
+    once inserted)"""
     import math
     fx = br["fx"]
     first = lambda k: br[k][0][1]
+    moves = lambda k: max(v for _, v in br[k]) - min(v for _, v in br[k]) > 1e-9
+    hall = any(v > 1e-9 for _, v in br["sub_wet"])
+    shelf = any(abs(v) > 1e-9 for _, v in br["shelf_db"])
     bands, lanes = [], []   # lanes: (band index, "Freq" | "Gain", lane name, convert)
     if "vowel" in fx:
         for j in range(3):
@@ -1212,7 +1223,7 @@ def breath_devices(br, dest):
         hz = lambda v: max(30.0, min(22000.0, float(v)))
         lanes.append((len(bands), "Freq", "lp_hz", hz))
         bands.append((6, hz(first("lp_hz")), 0.0, 0.6))
-    if "sub" in fx:
+    if shelf:
         lanes.append((len(bands), "Gain", "shelf_db", float))
         bands.append((5, 1000.0, first("shelf_db"), 0.7071))
     devs = []
@@ -1228,12 +1239,12 @@ def breath_devices(br, dest):
         k, dry = reverb_wet(math.tan(th), ir_level(br["ir"]))
         return k, math.cos(th) / dry if dry > 1e-6 else 1.0
     rv = None
-    if "sub" in fx:
+    if hall:
         rv = convolver(br["ir"], dest, 0.0)
         _set(rv, "UserName", "Submerge")
         _par(rv, "DryWet", knob(first("sub_wet"))[0])
         devs.append(rv)
-    wet = br.get("sub_wet") if "sub" in fx else None
+    wet = br.get("sub_wet") if hall else None
     times = sorted({t for t, _ in br["level_db"]} | {t for t, _ in (wet or ())})
     at = lambda ev, t: float(np.interp(t, [a for a, _ in ev], [b for _, b in ev]))
     gain = [(t, 10 ** (at(br["level_db"], t) / 20) * (knob(at(wet, t))[1] if wet else 1.0)) for t in times]
@@ -1246,13 +1257,15 @@ def breath_devices(br, dest):
         out = []
         if bands:
             for j, what, name, conv in lanes:
-                out.append((ds[0].find(f"Bands.{j}/ParameterA/{what}/AutomationTarget").get("Id"), [(t, conv(v)) for t, v in br[name]]))
-        if rv is not None:
+                if moves(name):
+                    out.append((ds[0].find(f"Bands.{j}/ParameterA/{what}/AutomationTarget").get("Id"), [(t, conv(v)) for t, v in br[name]]))
+        if rv is not None and moves("sub_wet"):
             out.append((rv.find("DryWet/AutomationTarget").get("Id"), [(t, knob(v)[0]) for t, v in wet]))
-        out.append((u.find("Gain/AutomationTarget").get("Id"), gain))
-        if "space" in fx:
-            out.append((u.find("StereoWidth/AutomationTarget").get("Id"), br["width"]))
-            out.append((u.find("Balance/AutomationTarget").get("Id"), br["balance"]))
+        if max(g for _, g in gain) - min(g for _, g in gain) > 1e-9:
+            out.append((u.find("Gain/AutomationTarget").get("Id"), gain))
+        for lane, par in (("width", "StereoWidth"), ("balance", "Balance")):
+            if moves(lane):
+                out.append((u.find(f"{par}/AutomationTarget").get("Id"), br[lane]))
         return [(tid, ev if ev and ev[0][0] <= -1e6 else [(-63072000, ev[0][1])] + list(ev)) for tid, ev in out]
     return devs, targets
 
@@ -1290,7 +1303,7 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     A track's breath: as breath_devices takes it (the breath EQ, Submerge and a Utility, after the blend and fades,
     before the effects above, their parameters automated); shadow_gain: [(beat, gain)] for a "Shadow" Utility first.
     Beyond those (the calibration set, and the export's extras): a track's harm: {kind, amount, gain} (the harmonics
-    rack, with the EQ inside it); a track's devices: device elements put after them,
+    rack, before the EQ); a track's devices: device elements put after them,
     or functions of `ids` (a {track index: its Id in the set} dict) returning one, for a device that listens to
     another track; a track's group: the index into groups of the group track it plays into. groups: [{label,
     devices}], each written before its first member. main: {devices, volume} for the Main track. A clip's fade:
@@ -1389,11 +1402,10 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         devs.extend(brdevs)   # (breath before the mixer's own effects, as the page has it before the EQ)
         dl, rv = tr.get("delay"), tr.get("reverb")
         both = series_makeup(dl, rv) if dl and rv else None   # (both: side by side in a rack, the caller's make-up taken back out)
-        if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
+        if tr.get("harm"):  # before the EQ: the mixer adds its harmonics back before the EQ, which shapes both
             h = tr["harm"]
-            devs.append(harmonics_rack(h["kind"], h["amount"], eq=tr.get("eq") if tr.get("eq_on", True) else None,
-                                       gain=h.get("gain", 1.0) / (both or 1)))
-        elif tr.get("eq") is not None:
+            devs.append(harmonics_rack(h["kind"], h["amount"], gain=h.get("gain", 1.0) / (both or 1)))
+        if tr.get("eq") is not None:
             devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
         if both:
             devs.append(delay_reverb_rack(dl, rv, dest, 1.0 if tr.get("harm") else 1 / both))

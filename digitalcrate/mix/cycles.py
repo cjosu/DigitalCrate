@@ -7,6 +7,8 @@ from .render import clean_cut, clean_pr, half_bar, parse_cut, _pr_at, src_bars
 from .keys import (AVOID, CHORD, _chroma, CLASH, key_semis, LOOSE, OUT, parse_key, _parts, SCALE, _SCALE, _semis,
                    target_key, _tone_masks)
 
+HOLD_FROM = 0.3  # a held hit goes round about the later part of its piece from here on (loopfind.seam_loop's loop start)
+
 
 def stem_target(state, n, slot=None, lib=None, con=None):
     """How a stem part's fit is scored here (reco.live, stemfit) -> ("old",) or ("new", A, cents, W): A (n, 12) is what
@@ -202,11 +204,13 @@ def _cycle_lines(state, skip=None, lib=None, con=None):
             r = _pr_at(pr, s)  # (a hit plays at the pitch of the area it starts in, tape-style)
             rate = 2 ** ((int(p.get("off") or 0) + float(p.get("ct") or 0) / 100 + r) / 12)  # (played faster when raised)
             end = dur = max(1, int(round(Q * (b - a) * ln / rate)))
-            if p.get("hold"):  # held: cut at the next hit
+            if p.get("hold"):  # held: until the next hit, going round the later part of the piece (its loop) past its end
                 nxt = [x for x in steps if x > s]
-                end = min(dur, (((nxt[0] if nxt else steps[0] + 16 * pn * ev) - s) * Q) // 16 or 1)
+                end = (((nxt[0] if nxt else steps[0] + 16 * pn * ev) - s) * Q) // 16 or 1
+            d0 = int(HOLD_FROM * dur)
             for d in range(end):
-                bar = at(a * ln + (d + 0.5) / Q * rate)
+                dd = d if d < dur else d0 + (d - d0) % max(1, dur - d0)
+                bar = at(a * ln + (dd + 0.5) / Q * rate)
                 if bar is not None and bar < len(M):
                     tones[(s * Q // 16 + d) % P] |= {(int(i) + sh(r)) % 12 for i in np.where(M[bar])[0]}
         lines.append((P, tones, _gain(p)))

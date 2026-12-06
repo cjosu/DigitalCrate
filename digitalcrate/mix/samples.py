@@ -217,7 +217,8 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
 
 # ---------------------------------------------------------------- pad tracks
 # A pad track holds a library pad (a held chord, strings, a vocal bed) under the cycle: the same machinery as a one-shot
-# slot, with "hold" on: a hit sustains until the next one, on the sample's seamless loop where it has one.
+# slot, with "hold" on: a hit sustains until the next one, on the sample's seamless loop where it has one, else
+# on a crossfaded loop of the piece (loopfind.seam_loop).
 
 VOX_CATS = ("Vocals", "Vocal Atmospheres")  # what a vocal one-shot track is dealt
 PAD_CATS = ("Pads & Atmospheres", "Strings & Orchestral", "Vocal Atmospheres")

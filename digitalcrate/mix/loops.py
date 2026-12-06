@@ -12,40 +12,46 @@ from .render import clean_pr, half_bar, parse_cut, _pr_at, render
 
 
 def _loop_points(path):
-    """A sample's (dur, loop_start, loop_end) from the library, or None."""
+    """A sample's (dur, loop_start, loop_end, loop_xf) from the library, or None."""
     try:
         con = core.connect()
         try:
-            r = con.execute("SELECT dur, loop_start, loop_end FROM samples WHERE path=?", (path,)).fetchone()
+            r = con.execute("SELECT dur, loop_start, loop_end, loop_xf FROM samples WHERE path=?", (path,)).fetchone()
         finally:
             con.close()
-        return (r["dur"], r["loop_start"], r["loop_end"]) if r else None
+        return (r["dur"], r["loop_start"], r["loop_end"], r["loop_xf"]) if r else None
     except Exception:
         return None
 
 
-def _sustain(y, frames, path, pts=None):
-    """A hit held for `frames`: the sample, going round its seamless loop (where the library found one) until then.
-    pts: its _loop_points, when already looked up."""
-    if y.shape[1] >= frames:
-        return y[:, :frames]
-    try:
-        dur, a, b = pts if pts is not None else _loop_points(path)
-        k = y.shape[1] / (float(dur) * C.SR)  # the sample was re-pitched to the key: its loop points move with it
-        a, b = int(a * C.SR * k), min(y.shape[1], int(b * C.SR * k))
-        if b - a < 2000:
-            raise ValueError
-    except Exception:
-        return np.pad(y, ((0, 0), (0, frames - y.shape[1])))
-    x = min(int(0.05 * C.SR), (b - a) // 4)  # each time round, 50 ms of crossfade
-    ramp = np.linspace(0, 1, x, dtype=np.float32)
-    out, have = [y[:, :b].copy()], b
-    while have < frames:
-        prev = out[-1]
-        prev[:, -x:] = prev[:, -x:] * ramp[::-1] + y[:, a:a + x] * ramp
-        out.append(y[:, a + x:b].copy())
-        have += b - a - x
+def _sustain(y, frames, lp):
+    """A hit held for `frames`: the piece, going round its loop until then. lp: (start, end, crossfade) in frames of y
+    (held_loop), the crossfade baked in as the page bakes it, so the first time through has it too; and, as the page
+    loops it, the piece jumps back at the loop's end even when the hold is shorter than the piece. Without a loop (a
+    piece too short to loop): the piece, then silence."""
+    from ..loopfind import bake_at
+    if not lp:
+        return y[:, :frames] if y.shape[1] >= frames else np.pad(y, ((0, 0), (0, frames - y.shape[1])))
+    a, b, F = lp
+    yb = bake_at(y, a, b, F)
+    out = [yb[:, :b]] + [yb[:, a:b]] * max(0, -(-(frames - b) // (b - a)))
     return np.concatenate(out, axis=1)[:, :frames]
+
+
+def held_loop(y, sample, full=None, i0=0, k=1.0):
+    """Where a held hit of the piece y goes round: (start, end, crossfade) in frames of y. The library's seamless loop
+    when it lies inside the piece (full: the frames of the whole sample, shifted to the key, before the trim at i0;
+    k: how much your pitch offset stretched the piece; None for a warped or reversed piece: their own loop is made),
+    else one made from the piece (loopfind.seam_loop), as the page chooses (studio.js holdLoop). None: too short."""
+    from ..loopfind import seam_loop
+    pts = _loop_points(sample) if full else None
+    if pts and pts[0] and pts[1] is not None and pts[2] is not None:
+        s = full / (float(pts[0]) * C.SR)  # (the sample was re-pitched to the key: its loop points move with it)
+        a, b = (pts[1] * C.SR * s - i0) * k, (min(full, pts[2] * C.SR * s) - i0) * k
+        if a >= 0 and b <= y.shape[1] and b - a >= 0.05 * C.SR:
+            return int(round(a)), int(round(b)), int(round(float(pts[3] or 0) * C.SR * s * k))
+    lp = seam_loop(y, C.SR)
+    return (int(round(lp["start"] * C.SR)), int(round(lp["end"] * C.SR)), int(round(lp["xf"] * C.SR))) if lp else None
 
 
 def shot_source(sample, key, bpm):
@@ -414,12 +420,16 @@ def oneshot_loop(p, bpm, key, out, areas=True):
     if sr != C.SR:
         from scipy.signal import resample_poly
         y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+    full, i0, k_ = y.shape[1], 0, 1.0  # (where the library's loop points land in the piece: held_loop)
     if not warped:
         t = p.get("trim") or [0, 1]
         if t[1] - t[0] > 0.005:
-            y = y[:, int(t[0] * y.shape[1]):int(t[1] * y.shape[1])]
+            i0 = int(t[0] * full)
+            y = y[:, i0:int(t[1] * full)]
         if semis:
+            n0 = y.shape[1]
             y = repitch(y, semis)  # as the mixer plays it: pitch and length together
+            k_ = y.shape[1] / max(1, n0)
     if p.get("back"):
         y = y[:, ::-1]  # played backwards
 
@@ -463,9 +473,11 @@ def oneshot_loop(p, bpm, key, out, areas=True):
     lp_ = []
 
     def pts():
-        """The sample's loop points, looked up once (a held hit at every step asks)."""
+        """Where a held hit goes round (held_loop), found once (a held hit at every step asks): the library's
+        seamless loop, unless the piece is warped or reversed or trimmed off it, else one made from the piece."""
         if not lp_:
-            lp_.append(_loop_points(p["sample"]) or (None, None, None))
+            own = warped or p.get("back")
+            lp_.append(held_loop(y, p["sample"], None if own else full, i0, k_))
         return lp_[0]
     sub = 4 if any(a_ != int(a_) or b_ != int(b_) for a_, b_, _ in pr) else 1  # (an area on quarter steps: looked for that finely)
     u = step / sub
@@ -518,7 +530,7 @@ def oneshot_loop(p, bpm, key, out, areas=True):
 
     for st in steps_:
         a = int(round(st * step))
-        if p.get("hold") and not warped and not p.get("back"):  # held until the next hit (or once round, with one hit)
+        if p.get("hold"):  # held until the next hit (or once round, with one hit), going round its loop
             later = [s2 for s2 in steps_ if s2 > st]
             g = (later[0] if later else n * 16 if every > 1 else steps_[0] + n * 16) - st  # (a track that rests every other time round: to the end of its turn)
             gap = g * step
@@ -529,15 +541,19 @@ def oneshot_loop(p, bpm, key, out, areas=True):
                     runs[-1][0] += 1
                 else:
                     runs.append([1, r])
-            if len(runs) < 2:
+            if len(runs) < 2:  # (in an area: tape-style, round its loop, as the mixer plays a held hit)
                 r = runs[0][1] if runs else 0
-                y1 = hit(1.0, _sustain(at(r), int(gap), p["sample"], pts()))
+                y1 = _sustain(y, int(gap * 2 ** (r / 12)) + 64, pts())
+                if r:
+                    y1 = repitch(y1, r)
+                y1 = y1[:, :int(gap)] if y1.shape[1] >= int(gap) else np.pad(y1, ((0, 0), (0, int(gap) - y1.shape[1])))
+                y1 = hit(1.0, y1)
             else:
-                full = _sustain(y, int(sum(c * u * 2 ** (r / 12) for c, r in runs)) + 64, p["sample"], pts())
+                held = _sustain(y, int(sum(c * u * 2 ** (r / 12) for c, r in runs)) + 64, pts())
                 xf_, pos, parts = int(0.012 * C.SR), 0.0, []
                 for c, r in runs:
                     take = c * u * 2 ** (r / 12)
-                    piece = full[:, int(pos):int(pos + take) + int(xf_ * 2 ** (r / 12))]
+                    piece = held[:, int(pos):int(pos + take) + int(xf_ * 2 ** (r / 12))]
                     piece = repitch(piece, r) if r else piece.copy()
                     want = int(round(c * u)) + xf_
                     piece = piece[:, :want] if piece.shape[1] >= want else np.pad(piece, ((0, 0), (0, want - piece.shape[1])))

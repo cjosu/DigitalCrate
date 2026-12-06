@@ -265,6 +265,62 @@ def test_sustain_loop_is_seamless_and_survives_export(tmp_path):
     assert sf.read(str(f))[0].shape[0] == len(y)  # still an ordinary WAV
 
 
+def test_seam_loop_holds_any_piece():
+    """∞ hold without a library loop: seam_loop makes one from the piece itself, after its attack and before it fades,
+    inside the part asked for, with a 30-150 ms crossfade; baked, going round it jumps no more than the sound moves.
+    Too short a piece: no loop."""
+    from digitalcrate.loopfind import seam_loop, bake_at
+    t = np.arange(int(1.5 * SR)) / SR
+    y = (np.sin(2 * np.pi * 220 * t) * np.exp(-1.2 * t) * np.minimum(1, t / 0.01)).astype(np.float32)   # a struck note
+    y[:400] += np.random.default_rng(1).standard_normal(400).astype(np.float32) * 0.5                   # its click
+    lp = seam_loop(y, SR)
+    assert lp and 0.375 <= lp["start"] < lp["end"] <= 1.5 and lp["end"] - lp["start"] >= 0.3
+    assert 0.03 <= lp["xf"] <= 0.15
+    a, b, F = int(round(lp["start"] * SR)), int(round(lp["end"] * SR)), int(round(lp["xf"] * SR))
+    yb = bake_at(y, a, b, F)
+    assert np.allclose(yb[:b - F], y[:b - F]) and np.allclose(yb[b:], y[b:])   # only the loop's last xf changes
+    went = np.concatenate([yb[:b], yb[a:b], yb[a:b]])
+    jump = np.abs(np.diff(went))
+    assert jump[b - 3:b + 3].max() < 3 * np.abs(np.diff(y[a:b])).max()        # no click where it goes round
+    part = seam_loop(y, SR, int(0.2 * SR), int(0.8 * SR))                       # a trimmed piece: inside it
+    assert part and 0.2 <= part["start"] - part["xf"] and part["end"] <= 0.8
+    assert seam_loop(y[:int(0.05 * SR)], SR) is None
+    s = seam_loop(np.stack([y, y]), SR)                                         # stereo: by its mono mix
+    assert s == lp
+
+
+def test_a_held_one_shot_sustains_without_a_library_loop(tmp_path, monkeypatch):
+    """A held hit of a sample with no seamless loop in the library still sounds at the end of its hold: round a loop
+    made from the piece (trimmed, reversed too), as the mixer holds it; not held, it stops at its own end. The
+    library's loop is used only when it lies inside the piece played."""
+    import soundfile as sf
+    from digitalcrate import conform, stems
+    from digitalcrate.mix import loops
+    t = np.arange(int(0.6 * SR)) / SR
+    y = (0.5 * np.sin(2 * np.pi * 220 * t) * np.exp(-2 * t) * np.minimum(1, t / 0.005)).astype(np.float32)
+    sample = tmp_path / "note.wav"
+    sf.write(sample, np.stack([y, y]).T, SR, subtype="FLOAT")
+    monkeypatch.setattr(conform, "render", lambda path, key=None: (sample, None))
+    monkeypatch.setattr(loops, "_loop_points", lambda path: None)
+    read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0][:, 0]
+    rms = lambda v, s0, s1: float(np.sqrt(np.mean(v[int(s0 * SR):int(s1 * SR)] ** 2)))
+    part = dict(sample=sample.name, steps=[0], n=1, hold=True)                 # one hit: the whole bar, 2.4 s at 100 bpm
+    for name, extra in (("held", {}), ("trim", dict(trim=[0.1, 0.8])), ("back", dict(back=True))):
+        assert stems.oneshot_loop(dict(part, **extra), 100, None, tmp_path / f"{name}.wav") == 4
+        h = read(tmp_path / f"{name}.wav")
+        assert rms(h, 2.0, 2.3) > 0.01, name                                    # still sounding near the end
+    stems.oneshot_loop(dict(part, hold=False), 100, None, tmp_path / "once.wav")
+    assert rms(read(tmp_path / "once.wav"), 2.0, 2.3) < 1e-4                  # not held: once, then silence
+    # the library's loop, inside the piece: used; trimmed off it: one made from the piece
+    full = y.shape[0]
+    monkeypatch.setattr(loops, "_loop_points", lambda path: (0.6, 0.2, 0.5, 0.02))
+    assert loops.held_loop(y[None], "x", full) == (round(0.2 * SR), round(0.5 * SR), round(0.02 * SR))
+    i0 = int(0.25 * SR)                                                         # trimmed to start after the loop's start
+    got = loops.held_loop(y[None, i0:], "x", full, i0)
+    assert got and got[0] >= 0 and got[1] <= full - i0 and got[0] != round(0.2 * SR) - i0
+    assert loops.held_loop(y[None, :100], "x", full) is None                   # too short to loop
+
+
 def test_neighborhood_attention_matches_a_direct_reference():
     """The plain-PyTorch NATTEN functions (for All-In-One's song sections), against a slow obvious version."""
     import torch
@@ -1118,6 +1174,71 @@ def test_mixer_effects_port_against_known_answers():
     assert abs(20 * np.log10(abs((q[0][0] + q[0][1] * w + q[0][2] * w * w) / (q[1][0] + q[1][1] * w + q[1][2] * w * w))) + 3.01) < 0.01
 
 
+def test_eq_high_knob_rolls_off_the_top_past_minus_6():
+    """The high knob's cut: down to -6 dB the 5 kHz shelf alone, as it always was; past that also two Butterworth
+    low-passes, the cutoff from 20 kHz down to 1.2 kHz at -12 on a log scale. At hi -12 bright noise loses at least
+    15 dB above 2 kHz; with the mid at -12 too it is the variant picked by ear (bell, shelf, two 1.2 kHz low-passes).
+    The harmonics go through the EQ with the part, so the cut takes the clipper's treble off as well."""
+    from digitalcrate import mixfx
+    sr, bpm, n = 44100, 100, 44100
+    old = lambda g: [mixfx.biquad("lowshelf", sr, 200, gain=g[0]), mixfx.biquad("peaking", sr, 1000, q=0.8, gain=g[1]),
+                     mixfx.biquad("highshelf", sr, 5000, gain=g[2])]
+    for g in ([2, -3, -6], [0, -12, -5.5], [1, 0, 4], [0, 0, 12], [-12, 12, 0]):
+        new = mixfx.eq_filters(g, sr)
+        assert len(new) == 3 and all(np.array_equal(a, b) for x, y in zip(new, old(g)) for a, b in zip(x, y))
+    hz = [mixfx.eq_lowpass_hz(g) for g in np.arange(-6.5, -12.01, -0.5)]
+    assert mixfx.eq_lowpass_hz(-6) is None and mixfx.eq_lowpass_hz(0) is None and mixfx.eq_lowpass_hz(12) is None
+    assert abs(hz[-1] - 1200) < 1e-6 and all(a > b for a, b in zip(hz, hz[1:])) and 15000 < hz[0] < 18000
+    steps = np.log2(np.array(hz[:-1]) / np.array(hz[1:]))                    # a third of an octave a step, every step
+    assert np.allclose(steps, steps[0]) and abs(steps[0] - np.log2(20000 / 1200) / 12) < 1e-9
+    lp = mixfx.biquad("lowpass", sr, 1200, q=-3.0103)
+    want = old([0, -12, -12]) + [lp, lp]
+    got = mixfx.eq_filters([0, -12, -12], sr)
+    assert len(got) == 5 and all(np.allclose(a, b) for x, y in zip(got, want) for a, b in zip(x, y))
+    x = np.random.default_rng(7).standard_normal((2, n)) * 0.1               # bright: white noise
+    top = lambda v: 10 * np.log10((np.abs(np.fft.rfft(v[0])) ** 2)[np.fft.rfftfreq(n, 1 / sr) > 2000].sum())
+    flat = mixfx.channel(x, sr, bpm, dict(eq=[0, 0, 0]))
+    assert top(flat) - top(mixfx.channel(x, sr, bpm, dict(eq=[0, 0, -12]))) >= 15
+    assert top(flat) - top(mixfx.channel(x, sr, bpm, dict(eq=[0, 0, -6]))) < 6      # (the shelf alone: quieter, not darker)
+    t = np.arange(n) / sr
+    tone = 0.3 * np.sin(2 * np.pi * 440 * t)                                 # driven: its overtones go far up
+    harm = lambda eq: mixfx.harmonics(tone, sr, 1.0, eq=eq)
+    (y0, c0), (y1, c1) = harm(None), harm([0, 0, -12])
+    assert c0 == c1                                                          # (the compensation: measured before the EQ)
+
+    def eqd(v):
+        for ba in mixfx.eq_filters([0, 0, -12], sr):
+            v = mixfx._filt(ba, v)
+        return v
+    w0, w1 = y0 / c0 - tone, y1 / c1 - eqd(tone)                             # the harmonics alone
+    assert np.allclose(w1, eqd(mixfx.harm_path(tone, sr)))
+    above = lambda v: 10 * np.log10((np.abs(np.fft.rfft(v[n // 2:])) ** 2)[np.fft.rfftfreq(n - n // 2, 1 / sr) > 2000].sum())
+    assert above(w0) - above(w1) >= 15
+
+
+def test_mixer_eq_in_live_has_the_high_knobs_low_pass():
+    """EQ Eight for the mixer's EQ: the three bands, and past -6 dB on the high knob bands 4 and 5 as 12 dB high cuts
+    at Q 0.7071 (two in a row: the mixer's 24 dB pair) at its cutoff; left off above that."""
+    from digitalcrate import als, mixfx
+    try:
+        als.devices_ok()
+    except FileNotFoundError:
+        pytest.skip("needs Ableton Live 12 Suite installed, with its presets")
+    band = lambda d, i, k: d.find(f"Bands.{i}/ParameterA/{k}/Manual").get("Value")
+    for g in ([0, 0, 0], [3, -2, -6], [0, 0, 12]):
+        d = als.mixer_eq(g)
+        assert [band(d, i, "IsOn") for i in range(8)] == ["true"] * 3 + ["false"] * 5
+    for hi in (-9.0, -12.0):
+        d = als.mixer_eq([0, -12, hi])
+        assert [band(d, i, "IsOn") for i in range(8)] == ["true"] * 5 + ["false"] * 3
+        hz = mixfx.eq_lowpass_hz(hi)
+        for i in (3, 4):
+            assert band(d, i, "Mode") == "6" and abs(float(band(d, i, "Freq")) - hz) < 1e-3
+            assert float(band(d, i, "Q")) == pytest.approx(0.7071) and float(band(d, i, "Gain")) == 0
+        assert float(band(d, 2, "Gain")) == hi and band(d, 2, "Mode") == "5"
+    assert abs(float(band(als.mixer_eq([0, 0, -12]), 3, "Freq")) - 1200) < 1e-3
+
+
 def test_mixer_effects_wrap_round_the_loop():
     """A loop through the channel is what you'd hear once it has gone round long enough: the same as playing it many
     times through the effects one sample at a time (done here the long way) and keeping the last time round; twice as
@@ -1562,8 +1683,8 @@ def test_live_calibration_2_set_is_written(tmp_path, monkeypatch):
 
 def test_mashup_export_extras(tmp_path, monkeypatch, stems_scratch):
     """The rest of the mixer as Live devices. By default harmonics, glue and master (the duck only when asked for);
-    extras=False leaves them all out. A track with harmonics gets a rack (its EQ on the dry chain, the shaper and
-    filters on the other at the mixer's gain for that path, both turned down by the part's level compensation times
+    extras=False leaves them all out. A track with harmonics gets a rack before its EQ (the dry chain empty, the shaper
+    and filters on the other at the mixer's gain for that path, both turned down by the part's level compensation times
     the delay's make-up, which then isn't in the clip's gain); with the duck the bass gets a compressor keyed from the
     drums track; drums and tops play into a group track with a compressor, the tops moved up beside the drums; Main
     gets the master chain and its fader at 0.9."""
@@ -1600,14 +1721,14 @@ def test_mashup_export_extras(tmp_path, monkeypatch, stems_scratch):
     assert drums.find("TrackGroupId").get("Value") == tops.find("TrackGroupId").get("Value") == grp.get("Id")
     assert other.find("TrackGroupId").get("Value") == "-1" and [d.tag for d in grp.find("DeviceChain/DeviceChain/Devices")] == ["Compressor2"]
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
-    assert [d.tag for d in devs(other)] == ["AudioEffectGroupDevice", "Delay"] and [d.tag for d in devs(bass)] == ["AudioEffectGroupDevice", "Compressor2"]
+    assert [d.tag for d in devs(other)] == ["AudioEffectGroupDevice", "Eq8", "Delay"] and [d.tag for d in devs(bass)] == ["AudioEffectGroupDevice", "Compressor2"]
     rk = devs(other)[0]
     chains = [(b.find("Name/EffectiveName").get("Value"), [d.tag for d in b.find("DeviceChain")[0].find("Devices")],
                float(b.find("MixerDevice/Volume/Manual").get("Value"))) for b in rk.find("Branches")]
     import soundfile as sf
     x, sr = sf.read(next(other.iter("AudioClip")).find("SampleRef/FileRef/Path").get("Value"), dtype="float64", always_2d=True)
     comp = mixfx.harm_comp(x.T, mixfx.harm_path(x.T, sr, "drive"), 0.5)
-    assert [c[:2] for c in chains] == [("Dry", ["Eq8"]), ("Harmonics", ["Saturator", "Eq8"])]
+    assert [c[:2] for c in chains] == [("Dry", []), ("Harmonics", ["Saturator", "Eq8"])]
     assert abs(chains[0][2] - comp * 1.25) < 1e-4 and abs(chains[1][2] - 0.35 * 0.5 * comp * 1.25) < 1e-4
     assert all(float(b.find("MixerDevice/Panorama/Manual").get("Value")) == 0 for b in rk.find("Branches"))
     sat = rk.find("Branches")[1].find("DeviceChain")[0].find("Devices")[0]

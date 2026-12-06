@@ -77,8 +77,9 @@ Up to 8 lanes, in the project key and tempo. Open a kit in it or add samples wit
 - **Timing:** amber lines are the project's bars and beats; white ticks are the clip's attacks. Rhythmic clips can
   **⟷ match tempo**; **↺ re-align** puts a selection's first attack on the beat; ⌥-drag slides a lane.
 - **Per lane:** trim, on/off, solo, fades, repeat every N bars, keep its own key, and a relative fader (all start at 0 dB).
-- **∞ hold** (in a lane's ⋯) sustains a pad on its loop for the whole repeat length, so a 3-second pad becomes a
-  4-bar bed.
+- **∞ hold** (in a lane's ⋯) sustains the lane for the whole repeat length, so a 3-second pad becomes a 4-bar bed.
+  It goes round the sample's seamless loop when the library found one inside the part you use, else round a
+  crossfaded loop of that part: the attack plays once and the body after it loops.
 - **Tempo:** − / +, type it, or tap.
 - **Arrangement:** type sections (`AABA`) and their length, then tick the sections each lane plays in.
 - **Undo:** ↶ ↷ (⌘Z / ⌘⇧Z). **save •** turns amber with unsaved changes (⌘S). The sketch survives a refresh.
@@ -201,7 +202,9 @@ Hover over the song for the full name and why that part was picked.
 ### Mixing and effects
 
 - **Effects** are the same kind of numbers as Pitch and follow as you drag. **EQ** has lo, mid and hi bands at
-  200 Hz, 1 kHz and 5 kHz. **Delay** has time in notes, feedback and amount. **Reverb** sends to the mixer's room,
+  200 Hz, 1 kHz and 5 kHz. Past -6 dB, hi also rolls off the top like a steep low-pass, from out of hearing at -6
+  down to about 1.2 kHz at -12, so a full cut sounds darker, not just quieter. Harmonics go through the EQ with
+  the part, so a cut takes their top off too. **Delay** has time in notes, feedback and amount. **Reverb** sends to the mixer's room,
   plate or hall, with the type and decay at the top. The dots on EQ, Delay and Reverb turn them on or off and keep
   their settings. **FX** switches those effects and harmonics together.
 - **Harmonics** (stem tracks) keeps the level steady as you add overtones, and a pure sub-bass starts at 100%.
@@ -228,30 +231,44 @@ Hover over the song for the full name and why that part was picked.
 
 ### Breath
 
-**Breath** (top bar) lets a few tracks drift slowly away and back: a voice sinks into a long dark hall, passes
-behind a wall, narrows and wanders in the stereo field, and a stretched shadow of it swells underneath. Each effect
-moves between dry and partly wet over a minute or more, never faster than 2% a second. The design is in
-[docs/plans/breath.md](plans/breath.md).
+**Breath** is a set of slow, obscuring effects on each track, set by hand like its reverb or delay. Click a track's
+**Breath** device for its knobs; each is a number you drag, type or double-click to reset, and all of them start
+neutral, so a track sounds as it is until you set one:
 
-- It starts **off**. Switched on, one conductor decides when each track breathes, so only one track is deep at a
-  time (rarely two). Voices go deepest; Other, pads and one-shots less; Tops a little. Bass, drums and drum racks
-  stay as anchors and only recede slightly with everything else.
-- **Depth** sets how far it goes (80% to begin with: a voice's deepest wall is about 1.5 to 2 kHz, Submerge about
-  half wet). The die gives other weather: the same effects at other times. Nothing is random while it plays, so the
-  same settings breathe the same way every time and in the Live set.
+| Knob | What it does | Range |
+| --- | --- | --- |
+| **Hall** | how much of the track sits under a long dark hall: consonants smear and it goes far back | 0 to 100% of the sound |
+| **Distance** | further away: the highs above 1 kHz down and the level a little | 100% is -9 dB of highs and -2.5 dB of level |
+| **Wall** | a gentle low-pass, as if through a wall; it shows where the cutoff is | off, then down to 1.5 kHz at 60%, never below 1.1 kHz |
+| **Width** | narrower toward mono | 100% is the track as it is, 0% is mono |
+| **Vowel** | soft formant peaks of a vowel | 100% is +4.5, +3.5 and +2.5 dB |
+| **Shadow** | a copy of the part stretched into a wordless wash, under it (stem tracks only) | 100% is the wash 6 dB under the part |
+
+The Breath device is lit when a knob is set. Vowel can bring a voice's vibrato forward, so use it with care. For the
+shadow, the server stretches the part into a smooth wash the first time (a few seconds) and keeps it. **reset** puts
+every knob back. The design is in [docs/plans/breath.md](plans/breath.md).
+
+**Breathe** (top bar) is optional. It starts off, and off, the knobs stay where you set them. Switched on, one
+conductor moves every track's knobs slowly between dry and where you set them, never past them, a few tracks at a
+time:
+
+- Only one track is deep at a time (rarely two). Voices go deepest; Other, pads and one-shots less; Tops a little.
+  Bass, drums and drum racks are anchors: they follow how deep the whole mix is breathing. A knob moves at most
+  2% of its setting a second.
+- **Depth** sets how far below your settings it goes: 100% (to begin with) down to dry, 50% down to half. The die
+  gives other weather: the same knobs breathing at other times. Nothing is random while it plays, so the same
+  settings breathe the same way every time and in the Live set.
 - It starts dry each time you press play and comes in over the first minute. **+1 min** moves it on, to hear it
-  without waiting. The readout says what is breathing now.
-- Once breath is on, each track's **Breath** device shows how deep it is now (its tooltip names its effects). Click it to choose them (**Submerge**,
-  **Through a wall**, **Vowel drift**, **Space drift**, **Shadow**) and the track's depth; **default** goes back to
-  what that kind of track gets. Vowel drift is off by default: on a voice with vibrato it can bring the vibrato
-  forward. Shadow is for stem tracks; the server stretches the part into a smooth wash the first time (a few
-  seconds) and keeps it.
-- In the **play strip**, breath follows the run as auto plays it, and moving the master moves it too. With two or
-  more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
+  without waiting. The readout says what is breathing now, and each track's Breath device has a meter.
+- A track's **Breathes** switch (in its Breath menu) takes it out of the breathing: its knobs stay where they are.
+- In the **play strip**, breathing follows the run as auto plays it, and moving the master moves it too. With two
+  or more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
   snapshot and through its hold. With none chosen it clears at the last snapshot, so the strip ends as dry as it
   began. Snapshots don't store breath: it belongs to the whole mix.
-- **FX** off switches breath off too. There is no make-up gain: where tracks breathe deep, the mix is a little
+- **FX** off leaves breath out too. There is no make-up gain: where tracks breathe deep, the mix is a little
   quieter rather than lifting what is left.
+- A mix saved with the older Breath (one switch for every track) opens and sounds as it did: its tracks' knobs
+  show how deep each effect went, and Breathe is on if Breath was.
 
 ### The dice and fits
 
@@ -297,12 +314,13 @@ moves between dry and partly wet over a minute or more, never faster than 2% a s
   - The **Harmonics** switch adds overtones to low one-shots.
 - **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
   pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key. It starts as one hit that
-  lasts the whole cycle, going round the sample's seamless loop where the library found one, with a soft fade in and
-  out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
+  lasts the whole cycle, going round a loop, with a soft fade in and out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
   re-attack the pad, and trim, fades and effects apply. A held hit lasts until the next one, so the sample sounds
-  longer than its own length (it goes round its loop); with **every 2nd** or **4th** the last hit holds to the end
-  of its turn and the track rests the other times round. Turn **∞ hold** off to hear the sample once at its own
-  length.
+  longer than its own length; with **every 2nd** or **4th** the last hit holds to the end of its turn and the
+  track rests the other times round. Hold always sustains, on any one-shot, trimmed, warped or reversed: it goes
+  round the sample's seamless loop when the library found one inside the piece you play, else round a crossfaded
+  loop of the piece (the attack plays once, then the body after it loops). Renders and the Live set hold it the same
+  way. Turn **∞ hold** off to hear the sample once at its own length.
 
 ### Drum rack tracks
 
@@ -520,10 +538,10 @@ and through Glue with Drums and Tops.
   and leaves the old ones in the parts folder.
 - **Effects** come along one of two ways (the **?** beside the choice explains them).
   - **effects as Live devices** (the default) sets Live's own devices to match, fitted to the mixer by measuring
-    them in Live. On each track that uses them: an EQ Eight, a Delay, and a Hybrid Reverb playing the mixer's own
+    them in Live. On each track that uses them: an EQ Eight (hi's low-pass as two 12 dB high cuts), a Delay, and a Hybrid Reverb playing the mixer's own
     impulse response with the mixer's filters in it, its own EQ off. A track with both delay and reverb sits them
     side by side in a Delay & Reverb rack (Dry, Delay and Reverb chains, as the mixer runs them). Harmonics become a
-    rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). With **GLUE** on, Drums
+    rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave), before the EQ. With **GLUE** on, Drums
     and Tops go into a group track with a Compressor; with **MASTER** on, the Main track gets an EQ Eight and two
     Compressors, its fader at -0.9 dB. You can change all of it in Live. It is close, not identical (the echoes are
     a little duller around 4 to 5 kHz; the compressors keep their own pace), and the devices are set as each track
@@ -532,11 +550,12 @@ and through Glue with Drums and Tops.
     echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
     harmonics, glue or master.
   - **dry**, or FX switched off, leaves them out. The ducks and the blends between snapshots are not exported.
-- **Breath** comes along with **effects as Live devices** in **as the strip plays** and in the arrangement: each
-  breathing track gets a Breath EQ (EQ Eight), Submerge (Hybrid Reverb playing the dark hall) and a Breath Utility
-  (level, width, balance), all automated over the run, and a track with a shadow gets a **Shadow** track beside it.
-  Scenes have no timeline, so a scenes-only set has no breath; nor do effects rendered or dry. Not yet checked
-  against a bounce in Live.
+- **Breath** comes along with **effects as Live devices**: each track with a breath knob set gets a Breath EQ
+  (EQ Eight), Submerge (Hybrid Reverb playing the dark hall, for Hall) and a Breath Utility (level, width,
+  balance), set where the knobs are. While the mix breathes, in **as the strip plays** and in the arrangement,
+  they are automated over the run, and a track with a shadow gets a **Shadow** track beside it. Scenes have no
+  timeline: a scenes-only set has the knobs held, and no breath at all while the mix breathes. Effects rendered or
+  dry leave breath out. Not yet checked against a bounce in Live.
 - **Fades** become a Utility first on the track and, on each of its clips, an envelope on the Utility's Gain (Clip
   View, Envelopes, Utility, Gain) that fades in and out every time the clip loops, so you can change them in Live.
   With **effects rendered** they are in the audio instead.

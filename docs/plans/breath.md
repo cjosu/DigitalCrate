@@ -1,23 +1,29 @@
 # Plan: Breath, slow obscuring effects in Mashup
 
-Status: built (browser, strip, server shadow, Live export in the strip and arrangement layouts); not yet listened to
-in the app, and the Live mapping not yet checked by a bounce. It builds on the mixer's effects and the play strip
+Status: built (browser, strip, server shadow, Live export); the effects are per-track knobs, and breathing is an
+option for the whole mix. Not yet listened to in the app, and the Live mapping not yet checked by a bounce. It builds on the mixer's effects and the play strip
 ([blend.md](blend.md)) and on the Live export ([mashup-ableton.md](mashup-ableton.md)).
 
 ## The idea
 
-Some tracks of a mashup drift very slowly away and come back: a voice sinks into a dark hall, passes behind a wall,
-narrows and wanders in the stereo field, and a smooth stretched shadow of it swells underneath. Each effect moves
-between fully dry and partly wet over minutes, never faster than 2% of its range a second.
+Slow obscuring effects on a mashup's tracks: a voice under a dark hall, further away, behind a wall, narrower, with
+soft vowel peaks, or with a smooth stretched shadow of it underneath. Each is a knob on the track, set by hand like
+its reverb or delay, neutral until you set it.
 
-The hard part is not the effects but restraint. One conductor for the whole mix decides when each track breathes, so
-only one or two things are deep at any moment, the voices rather than the low anchors, and the mix is dry where you
-want it heard bare.
+Then, optionally, the mix **breathes**: the tracks drift very slowly away and come back, each knob moving between
+dry and where you set it over minutes, never faster than 2% of its setting a second. The hard part is not the effects
+but restraint. One conductor for the whole mix decides when each track breathes, so only one or two things are deep
+at any moment, the voices rather than the low anchors, and the mix is dry where you want it heard bare.
+
+At first Breath was one switch for the whole mix that turned every track's effects on by its kind. It is now the
+knobs, so each effect is something you set rather than something switched on wholesale; the conductor modulates your
+settings instead of replacing them.
 
 It comes from an offline prototype on one long mashup. What worked there, by ear, and what it changed here:
 
-- A dark convolution hall with a soft 90 ms onset hides consonants without any spectral processing. Kept as Submerge.
-- A high shelf and a small level drop linked to the hall reads as "further away". Kept, linked one to one.
+- A dark convolution hall with a soft 90 ms onset hides consonants without any spectral processing. Kept as Hall.
+- A high shelf and a small level drop linked to the hall reads as "further away". Kept as Distance, a knob of its
+  own that breathes with Hall.
 - Slow sums of incommensurate sines (periods of one to four minutes) give motion that never repeats. Kept.
 - The deeper variant was preferred, but a loudness make-up gain lifted an untouched drone, whose own wobble then
   came forward. **There is no make-up gain here**: the mix gets slightly quieter where tracks breathe deep. Anchors
@@ -26,68 +32,80 @@ It comes from an offline prototype on one long mashup. What worked there, by ear
 
 ## What you see
 
-**On the mix (the top bar):** `Breath off` / `Breath on`. When on: a depth slider (80% to begin with), a die for
-other weather (a new seed: the same effects breathing at other times), the snapshot letters to clear at (only with two
-or more snapshots; none chosen means the last one), `+1 min` (moves the mixer's breath clock on a minute, to hear it
-without waiting; not saved) and a readout of what is breathing now (`vocals 42% · other 18%`, or `dry`).
+**On each track:** a `Breath` device in its effects row, beside Reverb, lit when a knob is set, with a meter of how far
+it breathes now. Clicking it opens its knobs, each a number like the track's reverb (drag, type, double-click to
+reset), all neutral to begin with:
 
-**On each track** (once breath is on for the mix; until then the rows are exactly as before): a small `Breath`
-device at the end of its effects row, lit when the track has effects, with a meter of how deep it is now (its
-tooltip names the effects). Clicking it opens a menu with the five effects as checkboxes, a depth slider for
-the track (100%) and `default`, which goes back to what that kind of track gets. That is all: no rates, no shapes.
+| Knob | Range | At 100% | Neutral |
+| --- | --- | --- | --- |
+| Hall | 0..100% | the whole sound under the hall (equal power: dry `cos`, hall `sin`) | 0% |
+| Distance | 0..100% | the 1 kHz high shelf at -9 dB, the level -2.5 dB | 0% |
+| Wall | 0..100%, shown as the cutoff | the low-pass's curve at 1: 1.5 kHz at 60%, 1.1 kHz from about 66% on (past that a touch more body and less level) | off |
+| Width | 0..100% | the track as it is (0%: mono) | 100% |
+| Vowel | 0..100% | bells +4.5, +3.5, +2.5 dB at the vowel's formants ("a" when held) | 0% |
+| Shadow | 0..100% (stem tracks) | the shadow at -6 dB under the part | 0% |
 
-| Kind of track | By default | Weight in the budget |
-| --- | --- | --- |
-| Vocals | Submerge, wall, space, shadow | 1.0 |
-| Vocal one-shot | Submerge, wall, space | 0.85 |
-| Other, pad, one-shot | Submerge, space | 0.6 |
-| Tops | Submerge | 0.4 |
-| Bass, drums, drum rack (the anchors) | Submerge, a little (12% of a voice's), following the whole mix | outside the budget |
+Then `Breathes` (whether this track breathes when the mix does; on by default) and `reset` (every knob neutral).
 
-Vowel drift is never on by default. A resonant peak turns a voice's own vibrato into a level wobble (FM to AM), which
-would bring forward exactly what should recede. It is there for a track you choose it for.
+Hall and Distance are two knobs for what the prototype linked one to one: a hall without darkening is useful by
+hand. While the mix breathes they ride one curve, so they still recede together.
+
+**On the mix (the top bar):** `Breathe off` / `Breathe on`. When on: a depth slider (100% to begin with: how far
+below your settings it breathes, 100% down to dry), a die for other weather (a new seed: the same knobs breathing
+at other times), the snapshot letters to clear at (only with two or more snapshots; none chosen means the last one),
+`+1 min` (moves the mixer's breath clock on a minute, to hear it without waiting; not saved) and a readout of what is
+breathing now (`vocals 42% · other 18%`, `dry`, or `no knobs set`).
+
+| Kind of track | Weight in the budget |
+| --- | --- |
+| Vocals | 1.0 |
+| Vocal one-shot | 0.85 |
+| Other, pad, one-shot | 0.6 |
+| Tops | 0.4 |
+| Bass, drums, drum rack (the anchors) | outside the budget: they follow the whole mix |
 
 ## The conductor
 
 Everything is a function of one clock in seconds and the mix's settings: `on`, `depth`, `seed`, `clear`, and per
-track `fx` and `depth`. Nothing is random at play time, so the page, the strip and the Live set agree. The page
-(`BREATH.conduct` in studio.js) and the server (`mix/breath.py conduct`) are the same arithmetic, number for number;
-a browser test compares them.
+track its knobs and `breathe`. Nothing is random at play time, so the page, the strip and the Live set agree. The
+page (`BREATH.conduct` and `BREATH.paramsAt` in studio.js) and the server (`mix/breath.py` `conduct` and `params`)
+are the same arithmetic, number for number; a browser test compares them.
 
-On a 1 s grid, for each track:
+A track breathes when the mix does, its `breathe` is on and a knob is set. Its curves are the ones its set knobs
+ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On a 1 s grid, for each track:
 
 1. **Desire.** Three slow sines (periods 90 to 280 s, the slowest loudest), seeded by the mix's seed and the slot id,
    then `smoothstep((x + 0.3) / 0.9)`: dry about a third of the time, fully wanting now and then. Times the kind's
    weight.
-2. **Budget.** The desires of all tracks are summed; if the sum passes 1.25 (one track fully deep plus a quarter),
-   every one is scaled down by the same factor. With the curves' contrast this keeps it to one deep track most of
-   the time, rarely two, never three (checked over many seeds).
+2. **Budget.** The desires of all breathing tracks are summed; if the sum passes 1.25 (one track fully deep plus a
+   quarter), every one is scaled down by the same factor. With the curves' contrast this keeps it to one deep track
+   most of the time, rarely two, never three (checked over many seeds).
 3. **Envelope.** Dry for the first 8 s, then a 60 s S-curve in. Before each clear point it goes down to dry over 45 s,
    stays dry for that snapshot's hold, and comes back over 60 s.
-4. **Each effect's share.** Each of the track's effects has its own two slow sines (90 to 240 s) with the slowest's
+4. **Each curve's share.** Each of the track's curves has its own two slow sines (90 to 240 s) with the slowest's
    phase spread evenly between them (`2πj/n`), so a track's effects take turns rather than all moving together:
    `0.15 + 0.85 × smoothstep(...)`.
-5. **Rate limit.** Each effect's curve is slew-limited to 0.02 a second, starting at 0, then scaled by the mix's
-   depth and the track's.
+5. **Rate limit.** Each curve `b` (0..1) is slew-limited to 0.02 a second, starting at 0.
 
-An anchor (bass, drums, a rack) has no desire of its own: it follows how deep the whole mix is breathing
-(`min(1, budgeted sum / 1.25)`), at 12% of a voice's depth, outside the budget. At the default depth that is at most
-about 6% Submerge wet and 0.9 dB of shelf: it recedes slightly with everything else and stays an anchor. Turning it
-off is one checkbox on the track.
+An anchor (bass, drums, a rack) has no desire of its own: its curve is how deep the whole mix is breathing
+(`min(1, budgeted sum / 1.25)`), outside the budget, slewed at 0.02 / 0.12 a second (as the older anchor share of
+12% was slewed at 0.02).
 
-The settings each curve `q` (0..1) drives:
+Each knob then sits at `knob × (1 - depth × (1 - b))`: at your setting when `b` is 1, at `1 - depth` of it when `b`
+is 0. Held (the mix not breathing, or the track's `breathe` off) it is the knob, the vowel at "a" and no wander. What
+the knobs set, with `m` the curve's factor (1 held):
 
-| Effect | At q | Full depth (q = 1) |
-| --- | --- | --- |
-| Submerge | equal-power dry/wet `0.6 q`; 1 kHz high shelf `-9 q` dB; level `-2.5 q` dB | 60% wet, -9 dB shelf |
-| Through a wall | 12 dB/oct low-pass, Q 0.6, falling evenly in octaves from 30 kHz (parked) to 1.5 kHz at q = 0.6, never below 1.1 kHz; 350 Hz bell `+1 q` dB; level `-1 q` dB | 1.1 kHz |
-| Vowel drift | three bells, Q 2, `+4.5 q`, `+3.5 q`, `+2.5 q` dB, at the formants of a vowel drifting u o a e i (its own 200 to 400 s sines) | |
-| Space drift | width `1 - 0.5 q (0.6 + 0.4 y1)`, balance `0.35 q y2` (y1, y2: their own 70 to 200 s sines) | width 50%, balance ±0.35 |
-| Shadow | its gain `0.5 q` | -6 dB under the part |
+| Knob | Settings |
+| --- | --- |
+| Hall `h` | equal-power dry/wet `h m` |
+| Distance `d` | 1 kHz high shelf `-9 d m` dB; level `-2.5 d m` dB |
+| Wall `w` | 12 dB/oct low-pass, Q 0.6, at `max(1.1 kHz, 30 kHz × (1.5/30)^(w m / 0.6))` (30 kHz is parked: above hearing); 350 Hz bell `+1 w m` dB; level `-1 w m` dB |
+| Vowel `v` | three bells, Q 2, `+4.5`, `+3.5`, `+2.5 × v m` dB, at the formants of a vowel drifting u o a e i (its own 200 to 400 s sines; "a" held) |
+| Width `W` | with `n = 2 (1 - W) m`: width `1 - 0.5 n (0.6 + 0.4 y1)`, balance `0.35 n y2` (y1, y2: their own 70 to 200 s sines; held, y1 = 1 and y2 = 0, so the width is `W`) |
+| Shadow `s` | its gain `0.5 s m` |
 
 The wall's mapping is the use case it was tuned for: a lead vocal chop that slowly drifts behind a wall, as if into
-a forest. At the default depth a voice's deepest is about 1.5 to 2 kHz, reached on swells of a minute or more;
-everything stays above 1.1 kHz, so it never turns to mud.
+a forest. Everything stays above 1.1 kHz, so it never turns to mud.
 
 ### Which clock
 
@@ -105,23 +123,28 @@ the slots it has now. Clear points name snapshots because those are the moments 
 
 ## The effects in the browser
 
-A chain (BLEND.mkChain) has a `core` node after its input; breath inserts a stage between the two when a track has
-effects, and takes it out four seconds after it has gone back to neutral. Order:
+A chain (BLEND.mkChain) has a `core` node after its input; breath inserts a stage between the two when a track has a
+knob set (and the mixer's effects are on), and takes it out 1.5 s after it has gone back to neutral (a knob reset,
+the mixer dry). A track with nothing set has no stage at all. Order:
 
-1. High shelf 1 kHz (Submerge's distance), peaking 350 Hz (the wall's body), low-pass (the wall), three peaking
+1. High shelf 1 kHz (Distance), peaking 350 Hz (the wall's body), low-pass (the wall), three peaking
    filters (the vowel). All native biquads.
-2. Submerge: the dry `cos(wet × π/2)` and a ConvolverNode with the dark hall `sin(wet × π/2)`, summed. One convolver
-   per breathing track with Submerge (one shared hall bus would bypass the track's own EQ and delay, as Live won't).
+2. Hall: the dry `cos(wet × π/2)` and a ConvolverNode with the dark hall `sin(wet × π/2)`, summed. The convolver is
+   there only while the track's Hall is up, and goes 1.5 s after it has glided to none; at most one is made a tick,
+   and until it is there the dry stays whole. One per track (one shared hall bus would bypass the track's own EQ and
+   delay, as Live won't).
 3. Space: a 2 × 2 gain matrix (mid/side width, then balance as `min(1, 1 ∓ balance)` per side).
 4. Level.
 
 Then the track's own EQ, harmonics, ducks, fader and sends, as before. The shadow plays into the chain's input (in
 the strip, into the blend's input, so it fades with its part).
 
-Every parameter is set with `setTargetAtTime` (time constant 0.25 s; 1.2 s after a jump) from a 200 ms tick, never
-stepped. The parameters that move are gains (no zipper possible) and biquad frequencies and gains moving at most a
-few percent a second, which Web Audio recomputes per block without audible steps at these rates. The hall is fixed
-(no modulation), so its tail cannot warble.
+Every parameter is set with `setTargetAtTime` (time constant 0.25 s; 1.2 s after a jump or a change to the mix's
+breathing) from a 200 ms tick, never stepped, and only when its target moves: a held knob is not automated once it is
+there. Every value is clamped to a finite range first (gains ±24 dB, the level -60 to +12 dB, frequencies 20 Hz to
+just under Nyquist, dry/wet, width and balance to theirs), so no setting can reach the mix as NaN or Infinity. The
+filters stay a-rate: once a block, a fast-gliding cutoff leaves a faint zipper. The hall is fixed (no modulation), so
+its tail cannot warble.
 
 **The dark hall** (`BREATH.hallIR` and `mix/breath.hall_ir`, the same recipe and the same numbers): Gaussian-ish noise
 (four LCG uniforms summed, as the mixer's own reverb) in four bands, split by one-pole low-passes at 250 Hz, 1 kHz
@@ -145,16 +168,36 @@ The server renders only the shadow. The mixer has no server bounce, and the Live
 renders each clip once, so a curve over the whole run cannot be in it: with effects rendered or dry, breath is left
 out and the result says so.
 
+## When Breath went on, the mix went quiet
+
+Reported: switching the older Breath on muted the whole mix, and it stayed muted for a while after switching it off.
+In the test browser (headless Chromium and Brave, 44.1, 48 and 96 kHz, a mix of stems, one-shots and a rack) the
+output after the master chain stayed loud and finite throughout, so the cause was not pinned down by measurement.
+What the older design did that fits the report: switching on put a stage with its own 6.5 s stereo convolver on
+every track at once (every kind had Submerge, anchors too), building the hall and every convolver in one tick (about
+0.2 s of the page's time on this machine), and re-told every filter of every stage its target five times a second
+whether or not it moved; switching off kept all of it running for four more seconds before taking it out. On a real
+output device, a render that falls behind is heard as silence, and it lasted exactly as long as the stages did.
+
+Now none of that happens wholesale: a stage exists only on a track with a knob set, its hall only while Hall is up
+(one made a tick), a held knob is not automated, everything is clamped finite, and a stage leaves 1.5 s after going
+neutral. A browser test checks that the output stays loud and finite with every knob set on every kind of track
+while the mix breathes, and that it is back, with every stage out, within two seconds of breathing off and the
+knobs reset.
+
 ## In Live
 
-With effects "live" and the **strip** layout (also **arrangement** and **both**, the snapshots end to end on the same
-clock), every breathing track gets, after its Blend (and fades) and before the mixer's own effects:
+With effects "live", every track with a knob set gets, after its Blend (and fades) and before the mixer's own
+effects, these devices set where its knobs are (held, they are plain settings). While the mix breathes, in the
+**strip** layout (also **arrangement** and **both**, the snapshots end to end on the same clock), the lanes that move
+are automated over the run. The **session** layout has the knobs held, and no breath at all while the mix breathes
+(scenes have no timeline, and held at the knobs it would sound nowhere as it does in the mixer):
 
 | Device | Set | Automated |
 | --- | --- | --- |
-| EQ Eight "Breath EQ" | bands as the effects need: vowel bells (mode 3, Q 2), the body bell 350 Hz (Q 0.8), the wall's high cut 12 dB (mode 6, Q 0.6), the 1 kHz high shelf (mode 5, Q 0.71) | each band's Freq and Gain that moves (the wall's cutoff clamped to 22 kHz) |
-| Hybrid Reverb "Submerge" | convolution only, the dark hall as `Submerge hall.wav` in the parts, its EQ off | Dry/Wet |
-| Utility "Breath" | | Gain (the level times the reverb's make-up), Stereo Width, Balance |
+| EQ Eight "Breath EQ" | bands as the knobs need: vowel bells (mode 3, Q 2), the body bell 350 Hz (Q 0.8), the wall's high cut 12 dB (mode 6, Q 0.6), Distance's 1 kHz high shelf (mode 5, Q 0.71) | each band's Freq and Gain that moves (the wall's cutoff clamped to 22 kHz) |
+| Hybrid Reverb "Submerge" (Hall) | convolution only, the dark hall as `Submerge hall.wav` in the parts, its EQ off | Dry/Wet, when it moves |
+| Utility "Breath" | Gain, Stereo Width, Balance | each that moves: Gain (the level times the reverb's make-up), Stereo Width, Balance |
 
 Submerge's Dry/Wet: the page's dry/wet is equal power; Hybrid's measured curve plays the dry at `cos(π/2 s)` and the
 hall at `0.708 sin(π/2 s)` with `s = sin²(knob π/2)` (als.HR_WET). So the knob is set for the wanted hall-to-dry ratio
@@ -190,20 +233,28 @@ The mapping is then corrected from the numbers, not by ear.
 In the mixer's saved state, beside `snaps` and `trans`:
 
 ```
-breath: { on, depth (0..1, 0.8), seed (1), clear: [letters] | absent (the last snapshot),
-          tracks: { slot: { fx: [effects] | absent (the kind's default), depth (0..1, 1) } } }
+breath: { v: 2, on (breathing), depth (0..1, 1), seed (1), clear: [letters] | absent (the last snapshot),
+          tracks: { slot: { hall, dist, wall, width, vowel, shadow (0..1, absent: neutral), breathe: false | absent } } }
 ```
 
-It is saved only once breath was ever touched, so an older mix, or one that never breathed, saves and compares
-(the unsaved-changes signature) exactly as before. Off by default.
+It is saved only once something of it is set, so a mix that never used it saves and compares (the unsaved-changes
+signature) exactly as before. A knob back at neutral is dropped, and a track with nothing set too.
+
+**An older mix** (`breath` without `v`: `{on, depth, seed, clear, tracks: {slot: {fx, depth}}}`) loads as it was
+saved and sounds as it did: `mix/breath.track` and `BREATH.track` map it to knobs, the same on the page and the
+server. Off, it had no effects, so its knobs are neutral. On, each effect its kind had (or its track chose) sits at the
+depth it reached, `q = depth × the track's depth` (an anchor's `× 0.12`): Hall `0.6 q`, Distance `q`, Wall `q`, Width
+`1 - 0.5 q`, Vowel `q`, Shadow `q`; breathing on, at 100% depth; its effect list kept, so the conductor shares out
+the budget as it did. The settings over time are then the older conductor's to rounding (a test checks them against
+numbers it computed). The first change to it on the page writes it as knobs (`v: 2`).
 
 ## Words on the screen
 
 | Where | Text |
 | --- | --- |
-| top bar | `Breath off` / `Breath on`, the depth slider, 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `vocals 42%`) |
-| track | `Breath` (its tooltip: the effects, or `none`) |
-| track menu | `Submerge`, `Through a wall`, `Vowel drift`, `Space drift`, `Shadow`, `depth`, `default` |
+| top bar | `Breathe off` / `Breathe on`, the depth slider, 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `no knobs set`, `vocals 42%`) |
+| track | `Breath` (its tooltip: the knobs set, or `nothing set`) |
+| track menu | `Hall`, `Distance`, `Wall`, `Width`, `Vowel`, `Shadow`, `Breathes`, `reset` |
 
 ## Left for later
 

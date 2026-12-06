@@ -1,4 +1,5 @@
-"""Breath (docs/plans/breath.md): the conductor's curves, Submerge's hall, the shadow, and the Live export's devices."""
+"""Breath (docs/plans/breath.md): a track's knobs, the conductor's curves that breathe them, an older mix's breath
+mapped to knobs, Hall's dark hall, the shadow, and the Live export's devices."""
 import numpy as np
 import pytest
 
@@ -8,13 +9,18 @@ TRACKS = [("vocals", "vocals"), ("s2", "vox"), ("other", "other"), ("bass", "bas
           ("p", "pad")]
 
 
-def _deep(cur, at=0.4):
-    """How many tracks are deeper than `at` (any of their effects) at each second."""
-    return sum((np.maximum.reduce([c[f] for f in B.FX if f in c]) > at).astype(int) for c in cur.values())
+# every track with every knob at its deepest, breathing
+ALL = dict(v=2, on=True, seed=3, tracks={sid: dict(hall=1, dist=1, wall=1, width=0.5, vowel=1, shadow=1) for sid, _ in TRACKS})
+
+
+def _deep(cur, at=0.4, skip=B.ANCHORS):
+    """How many tracks (not anchors) breathe deeper than `at` (any of their curves) at each second."""
+    roles = dict(TRACKS)
+    return sum((np.maximum.reduce([c[f] for f in B.FX if f in c]) > at).astype(int) for s, c in cur.items() if roles[s] not in skip)
 
 
 def test_curves_are_deterministic_and_seeded():
-    cfg = dict(on=True, seed=3)
+    cfg = ALL
     t, a = B.conduct(cfg, TRACKS, 900)
     _, b = B.conduct(cfg, TRACKS, 900)
     _, c = B.conduct(dict(cfg, seed=4), TRACKS, 900)
@@ -26,26 +32,29 @@ def test_curves_are_deterministic_and_seeded():
 
 
 def test_curves_start_dry_move_slowly_and_stay_in_range():
+    roles = dict(TRACKS)
     for seed in range(1, 9):
-        t, cur = B.conduct(dict(on=True, seed=seed, depth=1), TRACKS, 1800)
+        t, cur = B.conduct(dict(ALL, seed=seed), TRACKS, 1800)
+        assert set(cur) == set(roles)
         for s, c in cur.items():
+            rate = B.RATE * B.DT / (B.ANCHOR if roles[s] in B.ANCHORS else 1)   # (an anchor: as an older mix's share of it)
             for f in B.FX:
-                if f not in c:
-                    continue
                 x = c[f]
                 assert x[: int(B.INTRO_DRY)].max() == 0                       # dry at the start
                 assert x.min() >= 0 and x.max() <= 1
-                assert np.abs(np.diff(x)).max() <= B.RATE * B.DT + 1e-12     # never faster than 2% a second
+                assert np.abs(np.diff(x)).max() <= rate + 1e-12               # never faster than 2% a second
 
 
-def test_few_tracks_are_deep_at_once_and_anchors_barely_move():
+def test_few_tracks_are_deep_at_once_and_anchors_follow_the_mix():
     for seed in range(1, 9):
-        t, cur = B.conduct(dict(on=True, seed=seed, depth=1), TRACKS, 1800)
+        t, cur = B.conduct(dict(on=True, seed=seed, depth=1), TRACKS, 1800)   # (each kind's effects, as an older mix)
         n = _deep(cur)
         assert n.max() <= 2 and (n >= 2).mean() < 0.15                    # the budget: seldom two deep, never three
         assert (n == 0).mean() > 0.3                                       # and much of the time nothing is
-        for a in ("bass", "drums"):
-            assert set(cur[a]) - {"vowel_pos", "y1", "y2"} == {"sub"} and cur[a]["sub"].max() <= B.ANCHOR + 1e-9
+        for a in ("bass", "drums"):                                        # an anchor: its curves all one, the whole mix's
+            assert B.track(dict(ALL), a, a)["hall"] == 1 and B.track(dict(on=True, depth=1), a, a)["hall"] == B.SUB_WET * B.ANCHOR
+            t, c2 = B.conduct(dict(ALL, seed=seed), TRACKS, 1800)
+            assert all(np.array_equal(c2[a]["sub"], c2[a][f]) for f in B.FX)
         assert cur["vocals"]["sub"].max() > 0.3                            # the voices are the ones that go deep
         # effects on one track take turns: not all deep together
         v = cur["vocals"]
@@ -53,32 +62,48 @@ def test_few_tracks_are_deep_at_once_and_anchors_barely_move():
         assert together.max() < 0.75 * max(v[f].max() for f in ("sub", "wall", "space", "shadow"))
 
 
-def test_clear_points_and_track_choices():
+def test_clear_points_and_which_tracks_breathe():
     clears = [(300.0, 40.0)]
-    t, cur = B.conduct(dict(on=True, seed=2, depth=1), TRACKS, 600, clears)
+    t, cur = B.conduct(dict(ALL, seed=2), TRACKS, 600, clears)
     for c in cur.values():
         for f in B.FX:
             if f in c:
                 assert c[f][300:340].max() == 0                            # dry from the clear point through its stretch
-    cfg = dict(on=True, seed=2, tracks=dict(vocals=dict(fx=["vowel"], depth=0.5), other=dict(fx=[])))
+    # a track breathes the knobs it has set, and not at all with nothing set or its breathe off
+    cfg = dict(v=2, on=True, seed=2, tracks=dict(vocals=dict(vowel=0.5, width=0.7), other=dict(hall=0.3, breathe=False)))
     t, cur = B.conduct(cfg, TRACKS, 600)
-    assert "other" not in cur and set(cur["vocals"]) == {"vowel", "vowel_pos", "y1", "y2"}
-    assert cur["vocals"]["vowel"].max() <= 0.5 * B.DEPTH + 1e-9
-    assert B.config(None) == dict(on=False, depth=B.DEPTH, seed=1, clear=None, tracks={})
+    assert set(cur) == {"vocals"} and set(cur["vocals"]) == {"vowel", "space", "vowel_pos", "y1", "y2"}
+    assert B.conduct(dict(cfg, on=False), TRACKS, 600)[1] == {}          # the mix not breathing: knobs held
+    assert B.config(None) == dict(v=2, on=False, depth=B.SWING, seed=1, clear=None, tracks={})
+    # a knob that is not a number is neutral; out of range, clamped
+    k = B.track(dict(v=2, tracks=dict(x=dict(hall="a lot", wall=float("nan"), width=-3, vowel=9))), "x", "other")
+    assert (k["hall"], k["wall"], k["width"], k["vowel"], k["breathe"]) == (0, 0, 0, 1, True)
     # clear points of a run: the last snapshot by default, or the letters chosen
     assert B.clear_points({}, [0, 48, 96], 32, 120, ["A", "B", "C"]) == [(48.0, 16.0)]
     assert B.clear_points(dict(clear=["B"]), [0, 48, 96], 32, 120, ["A", "B", "C"]) == [(24.0, 16.0)]
     assert B.clear_points(dict(clear=[]), [0, 48], 32, 120, ["A", "B"]) == []
 
 
-def test_params_map_the_curves_gently():
-    z = np.zeros(3)
-    P = B.params(dict(sub=np.array([0, 0.5, 1.0]), wall=np.array([0, 0.55, 1.0]), vowel=z, space=z, shadow=z,
-                      vowel_pos=np.array([0, 2, 4.0]), y1=z, y2=z))
-    assert P["sub_wet"][0] == 0 and P["shelf_db"][0] == 0 and P["level_db"][0] == 0
-    assert P["lp_hz"][0] >= 20000 and 1500 < P["lp_hz"][1] < 2300 and P["lp_hz"][2] == B.WALL_FLOOR   # behind a wall, never mud
-    assert np.allclose(P["f"][1], B.VOWELS[2]) and np.allclose(P["f"][2], B.VOWELS[4])
-    assert P["width"][0] == 1 and P["balance"][0] == 0
+def test_knobs_held_and_breathing():
+    """Held, the knobs are the settings (the sound as it is when none is set); breathing moves them between (1 - depth)
+    of the knobs and the knobs, never past them."""
+    k0 = B.track({}, "x", "vocals")
+    P = B.params(k0)
+    assert (P["sub_wet"], P["shelf_db"], P["level_db"], P["body_db"], P["width"], P["balance"], P["shadow"]) == (0, 0, 0, 0, 1, 0, 0)
+    assert P["lp_hz"] >= 20000 and not P["g"].any()
+    k = B.track(dict(v=2, tracks=dict(x=dict(hall=0.4, dist=1, wall=0.6, width=0.7, vowel=0.5, shadow=0.8))), "x", "vocals")
+    P = B.params(k)
+    assert abs(P["sub_wet"] - 0.4) < 1e-12 and P["shelf_db"] == B.SUB_SHELF and abs(P["lp_hz"] - B.WALL_HZ) < 1e-6
+    assert abs(P["level_db"] - (B.SUB_LEVEL + 0.6 * B.WALL_LEVEL)) < 1e-12 and abs(P["width"] - 0.7) < 1e-12 and P["balance"] == 0
+    assert np.allclose(P["f"], B.VOWELS[2]) and np.allclose(P["g"], [0.5 * d for d in B.VOWEL_DB]) and P["shadow"] == 0.4
+    z, one = np.zeros(3), np.ones(3)
+    cur = dict(sub=np.array([0, 0.5, 1.0]), wall=np.array([0, 0.5, 1.0]), vowel=z, space=one, shadow=z,
+               vowel_pos=np.array([0, 2, 4.0]), y1=one, y2=z)
+    for depth in (1.0, 0.5):
+        M = B.params(k, cur, depth)
+        assert np.allclose(M["sub_wet"], 0.4 * (1 - depth * (1 - cur["sub"])))     # from (1 - depth) of it to the knob
+        assert M["lp_hz"][0] >= (20000 if depth == 1 else B.WALL_HZ) and abs(M["lp_hz"][2] - B.WALL_HZ) < 1e-6
+    assert np.allclose(M["f"][1], B.VOWELS[2]) and np.allclose(M["f"][2], B.VOWELS[4])
 
 
 def test_hall_is_dark_long_and_soft():
@@ -120,13 +145,47 @@ def test_automation_lanes_follow_the_curves():
     a = B.automation(cfg, sections, starts, end, dry, bpm, list("ABC"))
     assert set(a) == {"vocals", "bass"} and a["bass"]["fx"] == ["sub"]
     t, cur = B.conduct(cfg, [("vocals", "vocals"), ("bass", "bass")], end * 60 / bpm + B.DT, [(48.0, 8.0)])
-    P = B.params(cur["vocals"])
+    P = B.params(B.track(cfg, "vocals", "vocals"), cur["vocals"], B.swing(cfg))
     for beat, v in a["vocals"]["sub_wet"]:
         assert abs(v - np.interp(beat * 60 / bpm, t, P["sub_wet"])) < 1e-9
     assert a["vocals"]["sub_wet"][0] == (0.0, 0.0) and a["vocals"]["sub_wet"][-1][0] == end
     sw = dict(a["vocals"]["sub_wet"])
     assert all(v == 0 for b_, v in sw.items() if 96 <= b_ <= 112)          # the last snapshot clear (the default)
-    assert B.automation(dict(on=False), sections, starts, end, dry, bpm, list("ABC")) == {}
+    assert B.automation(dict(on=False), sections, starts, end, dry, bpm, list("ABC")) == {}   # (an older mix, off: nothing)
+    # knobs set, the mix not breathing (or a track's breathe off): held, a lane its first and last point
+    knobs = dict(v=2, on=False, tracks=dict(vocals=dict(hall=0.3, wall=0.6), bass=dict(width=0.8)))
+    a = B.automation(knobs, sections, starts, end, dry, bpm, list("ABC"))
+    assert set(a) == {"vocals", "bass"} and a["vocals"]["fx"] == ["sub", "wall"] and a["bass"]["fx"] == ["space"]
+    assert a["vocals"]["sub_wet"] == [(0.0, 0.3), (end, 0.3)] and abs(a["vocals"]["lp_hz"][0][1] - B.WALL_HZ) < 1e-6
+    assert a["bass"]["width"] == [(0.0, 0.8), (end, 0.8)] and a["bass"]["shelf_db"] == [(0.0, 0.0), (end, 0.0)]
+    knobs["on"] = True
+    knobs["tracks"]["bass"]["breathe"] = False
+    a = B.automation(knobs, sections, starts, end, dry, bpm, list("ABC"))
+    assert len(a["vocals"]["sub_wet"]) > 10 and max(v for _, v in a["vocals"]["sub_wet"]) <= 0.3 + 1e-12
+    assert a["bass"]["width"] == [(0.0, 0.8), (end, 0.8)]
+
+
+def test_an_older_mix_sounds_as_it_did():
+    """A mix saved before the knobs (breath: {on, depth, seed, tracks: {fx, depth}}) maps to knobs at the depth each
+    effect reached, breathing: the settings over time are the older conductor's, number for number (these values
+    were computed by it)."""
+    cfg = dict(on=True, seed=3, tracks=dict(other=dict(fx=["sub", "vowel"], depth=0.7)))
+    assert B.config(cfg)["v"] == 1 and B.swing(cfg) == 1.0
+    k = B.track(cfg, "vocals", "vocals")
+    assert k["fx"] == ["sub", "wall", "space", "shadow"] and abs(k["hall"] - 0.6 * 0.8) < 1e-12 and abs(k["width"] - 0.6) < 1e-12
+    assert abs(B.track(cfg, "other", "other")["vowel"] - 0.8 * 0.7) < 1e-12
+    assert abs(B.track(cfg, "bass", "bass")["dist"] - 0.8 * B.ANCHOR) < 1e-12
+    t, cur = B.conduct(cfg, TRACKS, 600)
+    P = B.params(B.track(cfg, "bass", "bass"), cur["bass"], B.swing(cfg))
+    for i, want in ((150, (0.056195877, -0.842938153, -0.234149487)), (400, (0.032684127, -0.490261907, -0.136183863))):
+        assert np.allclose([P["sub_wet"][i], P["shelf_db"][i], P["level_db"][i]], want, atol=2e-9)
+    P = B.params(B.track(cfg, "vocals", "vocals"), cur["vocals"], 1.0)
+    assert np.allclose([P[n][272] for n in ("sub_wet", "lp_hz", "width", "balance", "shadow")],
+                       (0.266573874, 18498.278488572, 0.94276999, 0.037820519, 0.206858112), rtol=1e-8, atol=2e-9)
+    P = B.params(B.track(cfg, "other", "other"), cur["other"], 1.0)
+    assert np.allclose(P["g"][251], (1.070974447, 0.832980125, 0.594985804), atol=2e-9) and abs(P["sub_wet"][251] - 0.151479024) < 2e-9
+    # off, an older mix had no effects: it has none now
+    assert B.moving(B.track(dict(on=False, seed=3), "vocals", "vocals")) == []
 
 
 def test_page_and_server_share_one_recipe():
@@ -143,7 +202,8 @@ def test_mashup_export_breathes_in_the_strip_layout(tmp_path, monkeypatch, stems
     session layout says why it has none."""
     from test_units import _mash_env, _live_set
     stems, part, (A, B_, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
-    br = dict(on=True, seed=2, depth=1, tracks=dict(other=dict(fx=["sub", "wall", "vowel", "space", "shadow"])))
+    br = dict(v=2, on=True, seed=2, tracks={s: dict(hall=0.6, dist=1) for s in ("drums", "bass", "vocals", "tops")})
+    br["tracks"]["other"] = dict(hall=0.6, dist=1, wall=1, vowel=1, width=0.5, shadow=1)
     dest = tmp_path / "ableton" / "Mashups" / "Unit breath"
     r = stems.export("Unit breath", 100, "C", [A, B_, C], reveal=False, layout="strip", hold=16, trans=[], breath=br)
     assert r["breath"]["tracks"] >= 3 and r["breath"]["shadows"] == 1
@@ -171,4 +231,27 @@ def test_mashup_export_breathes_in_the_strip_layout(tmp_path, monkeypatch, stems
     targets = [e.get("Id") for e in ls.iter() if e.tag.endswith("AutomationTarget") and e.get("Id")]
     assert len(targets) == len(set(targets))
     r = stems.export("Unit breath", 100, "C", [A, B_, C], reveal=False, layout="session", breath=br)
-    assert "scenes" in r["breath"]["note"]
+    assert "scenes" in r["breath"]["note"] and r["breath"]["tracks"] == 0
+
+
+def test_mashup_export_holds_the_knobs(tmp_path, monkeypatch, stems_scratch):
+    """Knobs set and the mix not breathing: the devices are set where the knobs are, nothing automated; in scenes too."""
+    from test_units import _mash_env, _live_set
+    stems, part, (A, B_, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    br = dict(v=2, on=False, tracks=dict(other=dict(hall=0.3, wall=0.6, width=0.8)))
+    for layout in ("session", "strip"):
+        dest = tmp_path / "ableton" / "Mashups" / f"Unit held {layout}"
+        r = stems.export(f"Unit held {layout}", 100, "C", [A, B_, C], reveal=False, layout=layout, hold=16, trans=[], breath=br)
+        assert r["breath"]["tracks"] == 1 and r["breath"]["shadows"] == 0 and "note" not in r["breath"]
+        ls = _live_set(dest / r["als"])
+        other = next(t for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Other"))
+        devs = other.find("DeviceChain/DeviceChain/Devices")
+        names = [d.find("UserName").get("Value") if d.find("UserName") is not None else "" for d in devs]
+        assert "Breath EQ" in names and "Submerge" in names and "Breath" in names
+        dev = dict(zip(names, devs))
+        assert float(dev["Submerge"].find("DryWet/Manual").get("Value")) > 0.05
+        assert abs(float(dev["Breath"].find("StereoWidth/Manual").get("Value")) - 0.8) < 1e-6
+        assert abs(float(dev["Breath EQ"].find("Bands.1/ParameterA/Freq/Manual").get("Value")) - 1500) < 1
+        ids = {d.find(f"{k}/AutomationTarget").get("Id") for d, k in ((dev["Submerge"], "DryWet"), (dev["Breath"], "StereoWidth"), (dev["Breath"], "Gain"))}
+        env = {e.find("EnvelopeTarget/PointeeId").get("Value") for e in other.find("AutomationEnvelopes/Envelopes")}
+        assert not ids & env                                                 # held: no breath automation
