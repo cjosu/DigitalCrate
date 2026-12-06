@@ -10,7 +10,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
 - [Browse](#browse) · [Sketchpad](#sketchpad) · [Drum lane](#drum-lane) · [Chords](#chords) · [Pads](#pads) ·
   [Drum Racks from songs](#drum-racks-from-songs)
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
-  [mixing and effects](#mixing-and-effects) · [the dice and fits](#the-dice-and-fits) ·
+  [mixing and effects](#mixing-and-effects) · [breath](#breath) · [the dice and fits](#the-dice-and-fits) ·
   [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
@@ -226,6 +226,33 @@ Hover over the song for the full name and why that part was picked.
   and limiting. The readout shows the compressor's gain reduction during playback. The switch is on for new
   mixes and is kept with the mix.
 
+### Breath
+
+**Breath** (top bar) lets a few tracks drift slowly away and back: a voice sinks into a long dark hall, passes
+behind a wall, narrows and wanders in the stereo field, and a stretched shadow of it swells underneath. Each effect
+moves between dry and partly wet over a minute or more, never faster than 2% a second. The design is in
+[docs/plans/breath.md](plans/breath.md).
+
+- It starts **off**. Switched on, one conductor decides when each track breathes, so only one track is deep at a
+  time (rarely two). Voices go deepest; Other, pads and one-shots less; Tops a little. Bass, drums and drum racks
+  stay as anchors and only recede slightly with everything else.
+- **Depth** sets how far it goes (80% to begin with: a voice's deepest wall is about 1.5 to 2 kHz, Submerge about
+  half wet). The die gives other weather: the same effects at other times. Nothing is random while it plays, so the
+  same settings breathe the same way every time and in the Live set.
+- It starts dry each time you press play and comes in over the first minute. **+1 min** moves it on, to hear it
+  without waiting. The readout says what is breathing now.
+- Once breath is on, each track's **Breath** device shows how deep it is now (its tooltip names its effects). Click it to choose them (**Submerge**,
+  **Through a wall**, **Vowel drift**, **Space drift**, **Shadow**) and the track's depth; **default** goes back to
+  what that kind of track gets. Vowel drift is off by default: on a voice with vibrato it can bring the vibrato
+  forward. Shadow is for stem tracks; the server stretches the part into a smooth wash the first time (a few
+  seconds) and keeps it.
+- In the **play strip**, breath follows the run as auto plays it, and moving the master moves it too. With two or
+  more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
+  snapshot and through its hold. With none chosen it clears at the last snapshot, so the strip ends as dry as it
+  began. Snapshots don't store breath: it belongs to the whole mix.
+- **FX** off switches breath off too. There is no make-up gain: where tracks breathe deep, the mix is a little
+  quieter rather than lifting what is left.
+
 ### The dice and fits
 
 - **The die** picks each track's next part and renders it ahead of time, and the mixer tries to avoid songs it is
@@ -425,6 +452,8 @@ and through Glue with Drums and Tops.
 - **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it
   back; while playing, what plays carries on and the snapshot comes in on the next bar line, from its top. **↻**
   replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too.
+- Each snapshot after A names the kinds of track that differ from the one before it, each kind once with a count
+  (*rack · vox 2 · one-shot 14 · pad*), or *same*. Hover over it for what came in, went out and changed.
 - The snapshot you are on keeps your work: what you change is written into it when you move on (to another snapshot,
   the play strip, a save or an export), or at once with **↻**. **📸** makes the changes a new snapshot instead and
   leaves the one you were on as it was. Clicking the snapshot you are on again drops the changes (with an undo).
@@ -503,6 +532,11 @@ and through Glue with Drums and Tops.
     echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
     harmonics, glue or master.
   - **dry**, or FX switched off, leaves them out. The ducks and the blends between snapshots are not exported.
+- **Breath** comes along with **effects as Live devices** in **as the strip plays** and in the arrangement: each
+  breathing track gets a Breath EQ (EQ Eight), Submerge (Hybrid Reverb playing the dark hall) and a Breath Utility
+  (level, width, balance), all automated over the run, and a track with a shadow gets a **Shadow** track beside it.
+  Scenes have no timeline, so a scenes-only set has no breath; nor do effects rendered or dry. Not yet checked
+  against a bounce in Live.
 - **Fades** become a Utility first on the track and, on each of its clips, an envelope on the Utility's Gain (Clip
   View, Envelopes, Utility, Gain) that fades in and out every time the clip loops, so you can change them in Live.
   With **effects rendered** they are in the audio instead.

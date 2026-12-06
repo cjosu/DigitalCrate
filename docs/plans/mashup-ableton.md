@@ -7,6 +7,10 @@ left off: Live's devices don't match it well enough. The vocal and drum dips and
 not carried. Step 3 is built for drum rack tracks (a Drum Rack with MIDI clips, written but not yet opened in Live);
 one-shot and pad tracks are still audio loops.
 
+Breath (slow obscuring effects over the whole run) is exported in the strip and arrangement layouts with effects as
+Live devices: a breath EQ, Submerge and a Utility per breathing track, automated, and a Shadow track beside a track
+with a shadow. See [the breath plan](breath.md).
+
 ## How a mashup maps onto a Live set
 
 The export has four layouts (`layout` in `api/stems/export`): **session** (the default), **arrangement**, **both**,

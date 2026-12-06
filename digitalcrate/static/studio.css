@@ -110,7 +110,10 @@ input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2
 /* stem mixer snapshots: the strip above the slots (docs/plans/blend.md) */
 .snbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;background:#11141a}
 .snlab{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute);font-weight:600}
-.snchip{display:inline-flex;gap:6px;align-items:center;padding:3px 9px 3px 4px;font-size:12px}
+.snchips{display:flex;flex-wrap:wrap;gap:6px 4px;align-items:center;flex:0 1 auto;min-width:0}
+.sncell{display:inline-flex;gap:4px;align-items:center;max-width:100%}
+.snchip{display:inline-flex;gap:8px;align-items:center;padding:3px 9px 3px 4px;font-size:12px;white-space:nowrap;max-width:100%;overflow:hidden}
+.snk{display:inline-flex;gap:4px;align-items:center}.snk i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--mute);font-size:11px}.snchip.on .snk i{color:var(--ink)}
 .snchip b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:5px;background:var(--panel);border:1px solid var(--line);font:600 11px ui-monospace,Menlo,monospace}
 .snchip.loose{border-style:dashed;color:var(--ink)}.snchip.on{background:none;color:var(--ink);border-color:var(--acc)}.snchip.on b{background:var(--acc);color:#000;border-color:var(--acc)}
 .sndot{width:7px;height:7px;border-radius:50%;background:var(--c)}.snsep{color:var(--mute)}
@@ -312,3 +315,10 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .lypop{position:fixed;z-index:70;width:280px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:6px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .lypop>div:first-child{display:flex;gap:6px;align-items:center}.lypop [data-lypopx]{margin-left:auto}
 .trmenu label>span{white-space:nowrap}
+/* breath (docs/plans/breath.md): the mix's control in the top bar, a small device and menu per track */
+.mxbr{display:inline-flex;gap:5px;align-items:center}.mxbr input[type=range]{width:64px}.mxbr #bron.on{border-color:var(--acc);color:var(--acc)}
+.mxbr output{font:11px ui-monospace,Menlo,monospace;color:var(--mute);min-width:60px}.brclear{display:inline-flex;gap:2px}.brclear .tbtn{padding:1px 5px}
+.brdev{position:relative;flex:none}
+.brmeter{display:inline-block;width:18px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--acc) calc(var(--v,0)*100%),var(--line) 0)}
+.brpop{position:absolute;z-index:60;top:100%;right:0;margin-top:4px;width:200px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:4px;font-size:12px;white-space:normal;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.brpop label{display:flex;gap:6px;align-items:center}.brpop .brd input{width:80px}.brpop output{font:11px ui-monospace,Menlo,monospace}

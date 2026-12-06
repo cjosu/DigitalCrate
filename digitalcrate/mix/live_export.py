@@ -187,7 +187,7 @@ def _export_mutes(sections):
 
 
 def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi",
-           hold=None, trans=None):
+           hold=None, trans=None, breath=None):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -246,6 +246,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     racks["baked"] names those racks and racks["note"] says why. "audio": the pattern rendered as a looping audio clip
     (rack_loop), the safe choice. With effects "rendered", or a Live without what the MIDI form needs, racks are audio
     and the result's racks["note"] says why; a Live without a groove to build on writes "groove" as "midi".
+
+    breath: the mix's breath (mix/breath.py, docs/plans/breath.md), with effects "live" in the strip, arrangement and
+    both layouts: each breathing track gets its breath devices (breath EQ, Submerge, a Utility) with their automation
+    over the run, and a slot with a shadow a "Shadow" track beside it (its stretched wash as clips where its parts
+    play, the shadow's curve times the part's blend on a Utility's gain). Scenes have no timeline: none there. The
+    result's breath: {tracks, shadows, note}.
 
     sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
     from ..als import write_mashup
@@ -364,6 +370,30 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         parts = dest / "Parts"
     parts.mkdir(parents=True, exist_ok=True)
     bars = max(1, int(bars))
+    from . import breath as BRm
+    br_cfg, br_auto, br_note, br_ir = BRm.config(breath), {}, None, None
+    if br_cfg["on"]:
+        if layout == "session":
+            br_note = "left out: scenes have no timeline (export the arrangement or as the strip plays)"
+        elif mode != "live":
+            br_note = f"left out: effects {mode}"
+        else:
+            try:
+                from .. import als as _als_b
+                _als_b.device("Utility"); _als_b.device("EQ Eight"); _als_b.device("Hybrid Reverb")
+            except (FileNotFoundError, KeyError, OSError) as e:
+                br_note = f"left out: {e}"
+            else:
+                labels = [sec.get("label") or "ABCDEFGH"[k % 8] for k, sec in enumerate(sections)]
+                if plan:
+                    br_auto = BRm.automation(br_cfg, sections, plan["starts"], plan["end"], plan["hold"] * 4, bpm, labels)
+                else:
+                    br_auto = BRm.automation(br_cfg, sections, [k * bars * 4 for k in range(len(sections))],
+                                             len(sections) * bars * 4, bars * 4, bpm, labels)
+                if any("sub" in a["fx"] for a in br_auto.values()):
+                    import soundfile as sf
+                    br_ir = parts / "Submerge hall.wav"
+                    sf.write(str(br_ir), BRm.hall_ir(C.SR).T, C.SR, subtype="FLOAT")
     tracks, order = {}, []
     locators, n_clips, n_areas, n_fades = [], 0, 0, 0
     from ..als import fade_events
@@ -516,6 +546,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             if plan:   # (where the strip plays it, its loop in phase with the run's bar 1, as the strip's clock runs)
                 sp = plan["spans"][si, sid]
                 tr["clips"][-1].update(start=sp["start"], end=sp["end"], offset=sp["start"] % beats, span=sp)
+            if "shadow" in (br_auto.get(sid) or {}).get("fx", ()) and p.get("track") is not None and f is not None \
+                    and role not in ("oneshot", "vox", "pad", "rack") and int(p["track"]) in lib:
+                import soundfile as sf
+                sh = BRm.shadow_render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
+                                       xf=p.get("xf") or 0, pr=ar or None)
+                g_ = parts / (_safe(f"Shadow - {m['artist']} - {m['title']}")[:64] + f" {sh.stem[-24:]}.wav")
+                _copy_fresh(sh, g_)
+                c_ = tr["clips"][-1]
+                sb = sf.info(str(g_)).duration * float(bpm) / 60
+                tr.setdefault("shadows", []).append(dict(file=g_, start=c_["start"], end=c_["end"], beats=sb, gain=1.0,
+                                                         label="shadow", scene=si, offset=c_["start"] % sb, fade=False,
+                                                         edge_fades=False, pitch=[]))
             if clip_fades:
                 tr["clips"][-1]["fades"] = clip_fades
                 tr["fades"] = True
@@ -569,6 +611,31 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             notes_.append("effects rendered into the parts: their tails end with each clip")
         if notes_:
             st_out["note"] = "; ".join(notes_)
+    br_out = None
+    if br_auto:   # every breathing track's devices and automation; a shadow track after a track with shadows
+        br_out = dict(tracks=0, shadows=0)
+        for tk in list(order):
+            a = br_auto.get(tk.split("~")[0])
+            if not a:
+                continue
+            tracks[tk]["breath"] = dict(a, ir=br_ir)
+            br_out["tracks"] += 1
+            sh = tracks[tk].pop("shadows", None)
+            if not sh:
+                continue
+            ev = a["shadow"]
+            if tracks[tk].get("blend"):
+                ev = _ev_product(ev, tracks[tk]["blend"]["gain"])
+            sk = f"{tk}~sh"
+            tracks[sk] = dict(label=f"Shadow · {tracks[tk]['label']}"[:80], category=tracks[tk].get("category"), volume=tracks[tk]["volume"],
+                              db=tracks[tk]["db"], drums=False, clips=sh, names=set(), mute=tracks[tk].get("mute"), solo=False,
+                              lane=0, breath=dict(a, ir=br_ir), shadow_gain=ev)
+            order.insert(order.index(tk) + 1, sk)
+            br_out["shadows"] += 1
+    elif br_note is None and br_cfg["on"]:
+        br_note = "no track breathes"
+    for tk in order:
+        tracks[tk].pop("shadows", None)
     out_tracks = []
     for sid in order:
         tr = tracks[sid]
@@ -627,6 +694,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
     if st_out:
         res["strip"] = st_out
+    if br_out or br_note:
+        res["breath"] = dict(br_out or dict(tracks=0, shadows=0), **({"note": br_note} if br_note else {}))
     if n_fades:   # (how many clips fade, and how: a Utility's envelope you can change in Live, or in the audio)
         res["fades"] = dict(clips=n_fades, form="rendered" if mode == "rendered" or fade_note.get("ok") is False else "envelope",
                             **({"note": fade_note["note"]} if fade_note.get("note") else {}))
@@ -642,6 +711,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             rk_note = f"{rk_note}; {why}" if rk_note else why
         res["racks"] = dict(form=racks, tracks=n_rk, **(rk_out if racks != "audio" else {}), **({"note": rk_note} if rk_note else {}))
     return res
+
+
+def _ev_product(a, b):
+    """Two automation lanes [(beat, value)] multiplied, at every breakpoint of either (each linear between its own)."""
+    ta, va = [t for t, _ in a], [v for _, v in a]
+    tb, vb = [t for t, _ in b], [v for _, v in b]
+    times = sorted(set(ta) | set(tb))
+    return [(t, float(np.interp(t, ta, va) * np.interp(t, tb, vb))) for t in times]
 
 
 def export_default(name):

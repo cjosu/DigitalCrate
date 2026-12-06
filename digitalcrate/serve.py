@@ -795,6 +795,16 @@ class Handler(SimpleHTTPRequestHandler):
                                   cut=cut, xf=xf, pr=SM.parse_pr(pr) if isinstance(pr, str) else pr, back=req.get("back") is True)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
                                            whole=req["stem"] == "drums" and not with_tops))
+                if what == "shadow":  # a part stretched into a slow wash (mix/breath.py): the same arguments as render
+                    cut, xf = req.get("cut"), req.get("xf") or 0
+                    if isinstance(cut, str):
+                        text, _, x = cut.partition("~")
+                        cut, xf = SM.parse_cut(text), int(x or 0)
+                    pr = req.get("pr")
+                    f = SM.shadow_render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
+                                         req.get("k") or 1, legacy=req.get("legacy") is True, cond=req.get("cond"), cut=cut, xf=xf,
+                                         pr=SM.parse_pr(pr) if isinstance(pr, str) else pr)
+                    return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "peaks":
                     picture = SM.peaks(req["track"], req["stem"])
                     picture["url"] = str(picture.pop("path").relative_to(C.LIB_ROOT))
@@ -812,7 +822,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                 to=req.get("to") or None, extras=req.get("extras"),
                                                 glue=req.get("glue", True) is not False, master=req.get("master", True) is not False,
                                                 racks=req.get("racks") if req.get("racks") in ("audio", "groove") else "midi",
-                                                hold=req.get("hold"), trans=req.get("trans") if isinstance(req.get("trans"), list) else None))
+                                                hold=req.get("hold"), trans=req.get("trans") if isinstance(req.get("trans"), list) else None,
+                                                breath=req.get("breath") if isinstance(req.get("breath"), dict) else None))
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))

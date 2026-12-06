@@ -1190,6 +1190,73 @@ def blend_targets(devs, blend):
     return out
 
 
+def breath_devices(br, dest):
+    """A track's breath (mix/breath.py automation(); docs/plans/breath.md) as Live's devices, in the page's order:
+    "Breath EQ" (EQ Eight: the vowel's three bells, the wall's 350 Hz body and 12 dB high cut at Q 0.6, Submerge's
+    1 kHz high shelf: only the bands its effects use), "Submerge" (Hybrid Reverb playing the dark hall, br["ir"], in
+    convolution-only routing), then "Breath" (Utility: the level, width and balance, and the make-up for what the
+    reverb's Dry/Wet takes off the dry: the page's dry/wet is equal power, Hybrid's measured curve is not, see HR_WET).
+    br: {fx: [effects], ir: the hall's WAV, and lanes [(beat, value)]: sub_wet, shelf_db, level_db, lp_hz, body_db,
+    f1..f3, g1..g3, width, balance}. -> (devices, targets(devices) -> [(automation target id, events)] once inserted)"""
+    import math
+    fx = br["fx"]
+    first = lambda k: br[k][0][1]
+    bands, lanes = [], []   # lanes: (band index, "Freq" | "Gain", lane name, convert)
+    if "vowel" in fx:
+        for j in range(3):
+            lanes += [(len(bands), "Freq", f"f{j + 1}", float), (len(bands), "Gain", f"g{j + 1}", float)]
+            bands.append((3, first(f"f{j + 1}"), first(f"g{j + 1}"), 2.0))
+    if "wall" in fx:
+        lanes.append((len(bands), "Gain", "body_db", float))
+        bands.append((3, 350.0, first("body_db"), 0.8))
+        hz = lambda v: max(30.0, min(22000.0, float(v)))
+        lanes.append((len(bands), "Freq", "lp_hz", hz))
+        bands.append((6, hz(first("lp_hz")), 0.0, 0.6))
+    if "sub" in fx:
+        lanes.append((len(bands), "Gain", "shelf_db", float))
+        bands.append((5, 1000.0, first("shelf_db"), 0.7071))
+    devs = []
+    if bands:
+        e = eq8(bands)
+        _set(e, "UserName", "Breath EQ")
+        devs.append(e)
+
+    def knob(w):   # Submerge's equal-power wet -> (Dry/Wet, the make-up after it)
+        th = max(0.0, min(1.0, float(w))) * math.pi / 2
+        if th < 1e-6:
+            return 0.0, 1.0
+        k, dry = reverb_wet(math.tan(th), ir_level(br["ir"]))
+        return k, math.cos(th) / dry if dry > 1e-6 else 1.0
+    rv = None
+    if "sub" in fx:
+        rv = convolver(br["ir"], dest, 0.0)
+        _set(rv, "UserName", "Submerge")
+        _par(rv, "DryWet", knob(first("sub_wet"))[0])
+        devs.append(rv)
+    wet = br.get("sub_wet") if "sub" in fx else None
+    times = sorted({t for t, _ in br["level_db"]} | {t for t, _ in (wet or ())})
+    at = lambda ev, t: float(np.interp(t, [a for a, _ in ev], [b for _, b in ev]))
+    gain = [(t, 10 ** (at(br["level_db"], t) / 20) * (knob(at(wet, t))[1] if wet else 1.0)) for t in times]
+    u = utility(gain[0][1])
+    _set(u, "UserName", "Breath")
+    _par(u, "StereoWidth", first("width")); _par(u, "Balance", first("balance"))
+    devs.append(u)
+
+    def targets(ds):
+        out = []
+        if bands:
+            for j, what, name, conv in lanes:
+                out.append((ds[0].find(f"Bands.{j}/ParameterA/{what}/AutomationTarget").get("Id"), [(t, conv(v)) for t, v in br[name]]))
+        if rv is not None:
+            out.append((rv.find("DryWet/AutomationTarget").get("Id"), [(t, knob(v)[0]) for t, v in wet]))
+        out.append((u.find("Gain/AutomationTarget").get("Id"), gain))
+        if "space" in fx:
+            out.append((u.find("StereoWidth/AutomationTarget").get("Id"), br["width"]))
+            out.append((u.find("Balance/AutomationTarget").get("Id"), br["balance"]))
+        return [(tid, ev if ev and ev[0][0] <= -1e6 else [(-63072000, ev[0][1])] + list(ev)) for tid, ev in out]
+    return devs, targets
+
+
 def _automate(track, targets):
     """Arrangement automation on a track: targets [(automation target id, [(beat, value)])], the first event at
     Live's far-before-the-start time holding the starting value, as Live writes an envelope."""
@@ -1220,6 +1287,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
     caller makes up what the devices in series would leave of the dry (series_makeup) in the clips' gain, or with harm
     in its gain; for such a rack that make-up is taken back out (on the rack's chains, or on harm's gain, which keeps
     the harmonics rack's Dry chain under its +6 dB top). The returns and every send stay as Live's template has them.
+    A track's breath: as breath_devices takes it (the breath EQ, Submerge and a Utility, after the blend and fades,
+    before the effects above, their parameters automated); shadow_gain: [(beat, gain)] for a "Shadow" Utility first.
     Beyond those (the calibration set, and the export's extras): a track's harm: {kind, amount, gain} (the harmonics
     rack, with the EQ inside it); a track's devices: device elements put after them,
     or functions of `ids` (a {track index: its Id in the set} dict) returning one, for a device that listens to
@@ -1302,6 +1371,11 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         bdevs = blend_devices(bl) if bl else []   # (the strip's blend: first, before the effects; after a Drum Rack)
         if rk is None:
             devs.extend(bdevs)
+        sdev = None
+        if tr.get("shadow_gain"):   # (a shadow track: its gain, the shadow's curve times its part's blend, first)
+            sdev = utility(tr["shadow_gain"][0][1])
+            _set(sdev, "UserName", "Shadow")
+            devs.append(sdev)
         if tr.get("fades") and rk is None:   # (a stem track's fade in and out: a Utility its clips' envelopes move)
             fader = utility(1.0)
             devs.append(fader)
@@ -1311,6 +1385,8 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
             if rk.get("gain") is not None:
                 util = utility(rk["gain"])
                 devs.append(util)
+        brdevs, brtargets = breath_devices(tr["breath"], dest) if tr.get("breath") else ([], None)
+        devs.extend(brdevs)   # (breath before the mixer's own effects, as the page has it before the EQ)
         dl, rv = tr.get("delay"), tr.get("reverb")
         both = series_makeup(dl, rv) if dl and rv else None   # (both: side by side in a rack, the caller's make-up taken back out)
         if tr.get("harm"):  # the harmonics rack holds the EQ on its dry chain: the mixer takes the harmonics before the EQ
@@ -1329,6 +1405,11 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
         nxt = _insert(t, devs, nxt)
         if bl:
             _automate(t, blend_targets(bdevs, bl))
+        if brtargets:
+            _automate(t, brtargets(brdevs))
+        if sdev is not None:
+            ev = tr["shadow_gain"]
+            _automate(t, [(sdev.find("Gain/AutomationTarget").get("Id"), ev if ev[0][0] <= -1e6 else [(-63072000, ev[0][1])] + list(ev))])
         tpose = dc.find("MainSequencer/TranspositionModulationTarget")
         level = util.find("Gain/AutomationTarget").get("Id") if util is not None else None
         fgain = fader.find("Gain/AutomationTarget").get("Id") if fader is not None else None
