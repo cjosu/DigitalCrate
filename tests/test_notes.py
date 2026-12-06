@@ -506,12 +506,12 @@ def test_a_pitch_area_offers_every_shift_best_fit_first(mashup, monkeypatch):
     assert got["chord"] == "C" and got["deg"] == "I" and got["kind"] == "chord" and got["key"] == "C" and got["now"] == 0
     opts = got["options"]
     assert sorted(o["semis"] for o in opts) == list(range(-12, 13)) and all(o["chord"] and o["deg"] for o in opts)
-    fits = [o["fit"] for o in opts]
-    assert fits == sorted(fits, reverse=True)
     by = {o["semis"]: o for o in opts}
+    assert by[12]["fit"] == by[0]["fit"] == by[-12]["fit"]                # an octave fits as well (shown as the fit)
+    assert opts.index(by[0]) < opts.index(by[-12]) < opts.index(by[12])   # but ranked behind: far shifts, down first
     alt = [o["semis"] for o in opts if o["semis"]]
     assert alt[0] == 5 and (by[5]["chord"], by[5]["deg"]) == ("F", "IV") and (by[1]["chord"], by[1]["deg"]) == ("Db", "bII")
-    assert by[1]["fit"] < by[2]["fit"] and by[1]["fit"] < by[-5]["fit"] < by[5]["fit"] and by[12]["fit"] < by[0]["fit"]
+    assert by[1]["fit"] < by[2]["fit"] and by[1]["fit"] < by[-5]["fit"] < by[5]["fit"]
     assert opts.index(by[5]) <= 1                                       # first, or second after the pad as it is
     got = stems.pitch_options(at(1), "pad1", 16, 32)
     assert got["bars"] == [2] and got["chord"] == "Dm" and len(got["options"]) == 25
@@ -550,7 +550,7 @@ def test_a_pitch_area_on_a_stem_part(mashup, monkeypatch):
     assert order[0] == (5, "Dm", "ii") and {(0, "Am", "vi"), (-5, "Em", "iii"), (1, "Bbm", "bvii")} <= set(order)
     assert len(order) == 25
     fits = [o["fit"] for o in got["options"]]
-    assert fits == sorted(fits, reverse=True) and fits[0] > fits[-1]
+    assert fits[0] == max(fits) and fits[0] > fits[-1]
     i = stems.info(state(pr=[[0, 16, 5]]))["slots"]
     assert i["other"]["pr"] == [dict(a=0, b=16, semis=5, chord="Dm", deg="ii")] and "pr" not in i["bass"]
     _chords(monkeypatch, stems, lib, 1, ["Am", "F"])
@@ -646,7 +646,7 @@ def test_a_melody_is_scored_note_by_note(mashup, tmp_path, monkeypatch):
     shot = lambda i: dict(stem="oneshot", sample=paths[i], key=None, cat="Vocals", semis=0, off=0, steps=[0], n=2, every=1)
     at = lambda i: dict(STATE, key="C", slots=dict(STATE["slots"], os1=shot(i)))
     good = stems.pitch_options(at(0), "os1", 0, 32)
-    assert good["options"][0]["semis"] == 0 and good["options"][0]["fit"] > 0.8
+    assert good["options"][0]["semis"] == 0 and good["options"][0]["fit"] > 0.7
     fits = stems.shift_fits(at(0), "os1", [0, 1, 5])
     bad = stems.shift_fits(at(1), "os1", [0])
     assert fits[0] > 0.5 and bad[0] < fits[0] - 0.35 and fits[1] < 0 and fits[5] < fits[0] - 0.3

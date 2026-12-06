@@ -104,7 +104,9 @@ def pitch_options(state, slot, a, b):
             fits = dict(zip(cand, _area_fits(con, state, slot, p, n, cand, bars, target)))
     rank = _ranked(fits, cand)
     full = FIT_FULL if shifted else 1.0  # (the stem fit and the bars' summed fit are 0..1 already)
-    opts = [dict(semis=d, fit=round(min(1.0, max(0.0, rank[d] / full)), 3) if d in rank else None,
+    # (ranked with the near shifts and the track's own pitch a little ahead, but shown as the fit itself: an octave up
+    # fits as well as where it is)
+    opts = [dict(semis=d, fit=round(min(1.0, max(0.0, fits[d] / full)), 3) if d in rank else None,
                  **_area_label(got, d, target)) for d in cand]
     opts.sort(key=lambda o: (-rank.get(o["semis"], 0.5), abs(o["semis"]), o["semis"] > 0))
     here = _area_label(got, now, target)
