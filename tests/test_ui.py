@@ -6610,6 +6610,10 @@ def test_breath_knobs_on_a_track(site, page):
     assert page.locator('[data-mxbr="vocals"]').count() == 1 and page.get_attribute('[data-mxbr="vocals"]', "aria-pressed") == "false"
     assert page.locator("#brdepth").count() == 0
     page.click('[data-mxbr="vocals"]')
+    # the open menu is on top of the rows below it (the element at its middle is the menu) and shown unfaded
+    assert page.evaluate("""(()=>{const m=document.querySelector('.brpop'),r=m.getBoundingClientRect(),
+      e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!e&&m.contains(e)})()""")
+    assert page.evaluate("getComputedStyle(document.querySelector('.brdev:has(.brpop)')).opacity") == "1"
     keys = page.evaluate("[...document.querySelectorAll('.brpop [data-v]')].map(e=>e.dataset.v.split(':')[1])")
     assert keys == ["brhall", "brdist", "brwall", "brwidth", "brvowel", "brshadow"]
     assert page.inner_text('[data-v="vocals:brwall"] output') == "off" and page.inner_text('[data-v="vocals:brwidth"] output') == "100 %"

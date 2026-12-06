@@ -324,6 +324,10 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .brpop{position:absolute;z-index:60;top:100%;right:0;margin-top:4px;width:200px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:4px;font-size:12px;white-space:normal;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .brpop .trdev{border:0;padding:0}.brpop .trnum{flex:1;justify-content:space-between}.brpop .trdev.mxoff{opacity:.7}
 .brrow{display:flex;gap:6px;align-items:center;justify-content:space-between;margin-top:2px}
+/* (open: its row above the rows below it, and the device neither faded nor a stacking trap for the menu; the button
+   shown open, as trim and pitch are) */
+.trk:has(.brpop){z-index:5}.brdev:has(.brpop){opacity:1;z-index:61;border-color:var(--acc)}
+.brbtn[aria-expanded=true]{background:var(--acc);color:#000;border-radius:3px}
 /* Master check (studio.js: the Master check block) */
 .mcbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;width:min(940px,94vw);max-height:92vh;overflow:auto;position:relative;display:grid;gap:10px}
 .mchead{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.mchead h3{margin:0;font-size:15px}.mchead .sub{flex:1}#mcx{border:0;font-size:18px;line-height:1;padding:0 6px;color:var(--mute)}#mcx:hover{color:var(--ink)}
