@@ -15,7 +15,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
 - [Search](#search) · [Editing](#editing) · [Taste](#taste) · [Scout](#scout) · [Organizing](#organizing) ·
-  [Mining](#mining-and-sources) · [Export](#export) · [Keyboard and MIDI](#keyboard-and-midi)
+  [Mining](#mining-and-sources) · [Export](#export) · [Master check](#master-check) · [Keyboard and MIDI](#keyboard-and-midi)
 - [How it works](#how-it-works) · [Command line](#command-line) · [Library on disk](#the-library-on-disk) ·
   [Configuration](#configuration)
 
@@ -716,6 +716,40 @@ MIDI for tonal samples and a Drum Rack (drum hits start on the hit; the first 92
 get it baked in, stored in the WAV (the `smpl` chunk most samplers read), and a Simpler preset (`.adv`) next to them
 that holds on the loop while a key is down. From the CLI:
 `digitalcrate export --favorites --rack --key Fm --bpm 124`.
+
+## Master check
+
+**Master check** (top bar; also on the Mashup tab) measures a finished mix and says, in plain words, whether it is
+ready to release and what to do if not. It doesn't change the audio: it tells you which devices to put on Live's Main
+track.
+
+- **What to check:** drop a bounce on the panel, choose the file, or paste its path (WAV, AIFF, FLAC; an MP3 works
+  but its peaks are a little off). On the Mashup tab, **record and check** plays the mashup and records 30 s to 2 min
+  of the mixer's output (after MASTER when it is on); that is a sketch of the finished track, so check the Live
+  bounce before release.
+- **The answer first:** one line such as "Ready to release with +2.0 dB of gain", or what to fix. Below it, a card
+  per topic, each with its number, a verdict (**Fine**, **Worth a look**, **Fix**), why it matters and what to do;
+  **How to do it in Live** opens the steps.
+- **What it measures:**
+  - *Loudness* (integrated, LUFS, as streaming services measure it). Spotify and YouTube play music at about
+    -14 LUFS, Apple Music at -16. A quiet mix with room under its peaks is told how much gain to add with no limiter;
+    a quiet, dynamic piece whose peaks are already high is told to stay as it is rather than be limited up to -14.
+    A loud master is told it will be turned down, so nothing is gained by pushing it.
+  - *True peak* (dBTP, between the samples): -1 dBTP or lower, so encoding to MP3 or AAC doesn't clip.
+  - *Clipping:* flat tops in the waveform, which a limiter can't undo.
+  - *Dynamics:* the loudness range (LU) and how far the peaks stand above the average. Very even but not squashed
+    means "add no compression".
+  - *Low end in mono* (below 120 Hz) and the *stereo* width overall, for phones, small speakers, clubs and vinyl.
+  - *DC offset*, *tone* (described, not judged, without a reference), *the start* and *the ending* (a cut-off end,
+    too little or too much silence, the length of the fade) and *delivery* (format and bit depth).
+- **Charts:** short-term loudness over the whole track, with -14 and your average marked; and the band balance, the
+  share of the energy in each octave. Hover either for the values.
+- **On the Main track in Live:** the devices in order (Utility for Bass Mono or DC, an optional EQ Eight, Utility for
+  the gain, a Limiter at -1 dB with True Peak on), then bounce and check the bounce here.
+- **References (optional):** add released tracks you'd like yours to sit beside, by path or by dropping them on the
+  reference box. Their loudness, peaks, range, width and band shares appear in a table next to yours, their balance
+  in the chart, and a few cards compare the two. They are only measured: never copied, never kept, and a dropped one
+  is forgotten when the page closes. The advice still aims at the streaming targets, not at a reference's loudness.
 
 ## Keyboard and MIDI
 

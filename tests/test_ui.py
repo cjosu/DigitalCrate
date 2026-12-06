@@ -6481,3 +6481,66 @@ def test_breath_follows_the_strip_run(site, page):
     hold, bars = page.evaluate("[CRATE.MX.autoHold||8,CRATE.MX.trans[0].bars]")
     assert abs(page.evaluate("BREATH.now.t") - (hold * 4 + bars * 2) * 60 / 100) < 0.01
     assert page.evaluate("Object.keys(BREATH.now.tracks).length") >= 1
+
+
+# ---------------------------------------------------------------------------------------------------- master check
+
+def test_master_check_a_bounce_and_a_reference(page, tmp_path):
+    """Master check: a bounce on disk is measured and explained (summary first, a card per topic with its verdict,
+    the loudness and balance charts, the Live steps); a reference adds a side-by-side table. Nothing is kept."""
+    t = np.arange(int(12 * SR)) / SR
+    y = 0.08 * np.sin(2 * np.pi * 220 * t) * (1 + 0.3 * np.sin(2 * np.pi * 0.25 * t))
+    y[-int(3 * SR):] *= np.linspace(1, 0, int(3 * SR))
+    mix = np.stack([y, y]).astype(np.float32)
+    mix = np.concatenate([mix, np.zeros((2, 2 * SR), np.float32)], axis=1)
+    f, ref = tmp_path / "my mix.wav", tmp_path / "a reference.wav"
+    sf.write(f, mix.T, SR, subtype="PCM_24")
+    rng = np.random.default_rng(1).standard_normal(int(10 * SR)).astype(np.float32) * 0.1
+    sf.write(ref, np.stack([rng, rng]).T, SR)
+    page.click("#mcbtn")
+    assert page.is_visible("#mcwrap")
+    page.fill("#mcpath", str(f))
+    page.click("#mcgo")
+    page.wait_for_selector("#mcout .mcsum", timeout=60000)
+    assert "Ready to release" in page.inner_text("#mcout .mcsum")
+    keys = page.evaluate("[...document.querySelectorAll('#mcout .mccard')].map(c=>c.dataset.mckey)")
+    for k in ("loudness", "peak", "dyn", "low", "dc", "end", "delivery"):
+        assert k in keys
+    loud = page.locator('#mcout [data-mckey="loudness"]')
+    assert "LUFS" in loud.locator(".mcval").inner_text() and loud.locator(".mcv").inner_text() in ("Fine", "Worth a look", "Fix")
+    assert page.locator("#mcloud svg path").count() == 1 and page.locator("#mcbal svg circle").count() == 10
+    assert page.locator("#mcout .mcchain li").last.inner_text().startswith("Limiter")
+    live = loud.locator("details.mclive")
+    if live.count():
+        live.locator("summary").click()
+        assert "Utility" in live.locator("ol").inner_text()
+    # hover the loudness chart: a crosshair and a tooltip
+    page.locator("#mcloud svg").hover()
+    assert page.is_visible("#mctip") and "LUFS" in page.inner_text("#mctip")
+    # a reference: measured beside it
+    page.fill("#mcrefpath", str(ref))
+    page.click("#mcrefadd")
+    page.wait_for_selector("#mcout .mctab", timeout=60000)
+    assert page.locator("#mcout .mctab thead th").count() == 3
+    assert "a reference.wav" in page.inner_text("#mcout .mctab")
+    assert page.locator("#mcbal svg circle").count() == 20
+    assert page.locator('#mcout [data-mckey="ref_tone"]').count() == 1
+    page.click('[data-mcrefx="0"]')
+    page.wait_for_function("!document.querySelector('#mcout .mctab')", timeout=60000)
+    page.keyboard.press("Escape")
+    assert not page.is_visible("#mcwrap")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a reference.wav", "my mix.wav"]
+
+
+def test_master_check_records_the_mashup(site, page):
+    """The Mashup as it plays: a few seconds of the mixer's output are recorded and checked (no ending or start
+    cards: a recording has no edges)."""
+    _mixer(site, page)
+    page.click("#mcbtn")
+    assert page.is_visible("#mcmixrow")
+    page.evaluate("CRATE.master.record(4)")
+    page.wait_for_selector("#mcout .mcsum", timeout=60000)
+    keys = page.evaluate("[...document.querySelectorAll('#mcout .mccard')].map(c=>c.dataset.mckey)")
+    assert "loudness" in keys and "end" not in keys and "start" not in keys
+    assert "recorded" in page.inner_text('#mcout [data-mckey="delivery"]')
+    page.evaluate("CRATE.mxPlay(false)")

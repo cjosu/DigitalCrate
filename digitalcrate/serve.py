@@ -954,6 +954,9 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.path == "/api/mytrack":
                 from .mytrack import match
                 return self._json(match(req.get("file") or None, req.get("name"), req.get("b64")))
+            elif self.path == "/api/master":  # Master check (master.py): a mix measured for mastering, references beside it
+                from .master import run as master_check
+                return self._json(master_check(req))
             elif self.path == "/api/refsearch":
                 from .search import reference_search
                 return self._json(reference_search(req["target"]))

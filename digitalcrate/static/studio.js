@@ -6477,3 +6477,118 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  document.addEventListener('input',e=>{if(e.target&&e.target.type==='range')paint(e.target)},true);
  ['change','click','dblclick','keyup'].forEach(t=>document.addEventListener(t,soon,true));
  new MutationObserver(soon).observe(document.body,{childList:true,subtree:true});all()}
+// ---------- Master check (master.py): a finished mix measured for mastering, in plain words. A bounce on disk (a path or
+// dropped), or the Mashup as it plays (recorded from the mixer's output); reference tracks are only measured, never kept.
+{const MC={refs:[],busy:false,rec:null,last:null};
+ const V={fine:['Fine','fine'],look:['Worth a look','look'],fix:['Fix','fix']};
+ const lsGet=(k,d)=>{try{return JSON.parse(localStorage.getItem(k)||'null')??d}catch(e){return d}},lsSet=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+ MC.refs=lsGet('dcMasterRefs',[]).filter(r=>r&&r.file);  // (paths only: a dropped reference is forgotten with the page)
+ const mmss=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+ const read=f=>new Promise((ok,no)=>{const rd=new FileReader();rd.onload=()=>ok(rd.result);rd.onerror=()=>no(rd.error);rd.readAsDataURL(f)});
+ $('expbtn').insertAdjacentHTML('afterend',`<button id="mcbtn" title="Master check: is a finished mix ready to release? Loudness, peaks, dynamics, low end, the ending, with what to do in Live">Master check</button>`);
+ document.body.insertAdjacentHTML('beforeend',`<div id="mcwrap" class="modal" hidden><div class="mcbox" role="dialog" aria-modal="true" aria-labelledby="mctitle">
+  <div class="mchead"><h3 id="mctitle">Master check</h3><span class="sub">Measures a finished mix and says what, if anything, to do before release.</span><button id="mcx" title="close (Esc)" aria-label="close">×</button></div>
+  <div class="mcin"><div>
+    <div id="mcdrop" class="mydrop mcdrop">drop your bounce here <span class="sub">or</span> <input id="mcfile" type="file" accept="audio/*"></div>
+    <div class="edrow"><input id="mcpath" placeholder="/path/to/bounce.wav" value="${esc(lsGet('dcMasterPath',''))}"><button id="mcgo" class="pill">check</button></div>
+    <div class="edrow" id="mcmixrow"><span class="sub">or the Mashup as it plays:</span><select id="mcsecs" title="how long to record the mixer's output"><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option></select><button id="mcrec" title="plays the mashup and records the mixer's output, then checks it">record and check</button></div></div>
+   <div class="mcrefs"><div class="sub">Reference tracks (optional): released music you'd like yours to sit beside. Shown side by side; only measured, never copied or kept.</div>
+    <div id="mcreflist" class="mcreflist"></div>
+    <div class="edrow"><input id="mcrefpath" placeholder="/path/to/reference.wav, or drop it here"><button id="mcrefadd">add</button></div></div></div>
+  <div id="mcmsg" class="sub" aria-live="polite"></div><div id="mcout"></div><div id="mctip" class="mctip" hidden></div></div></div>`);
+ const open=()=>{if(!SERVED){toast('needs the local server');return}$('mcwrap').hidden=false;refsDraw();mixRow();if(MC.last)draw(MC.last)};
+ const close=()=>{$('mcwrap').hidden=true};
+ $('mcbtn').onclick=open;$('mcx').onclick=close;
+ $('mcwrap').addEventListener('click',e=>{if(e.target.id==='mcwrap')close()});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('mcwrap').hidden){e.stopPropagation();close()}},true);
+ const mixRow=()=>{const MX=window.CRATE.MX,on=!!(MX&&MX.order.some(id=>MX.slots[id]));$('mcmixrow').hidden=!on&&!MC.rec};
+ function refsDraw(){$('mcreflist').innerHTML=MC.refs.map((r,k)=>`<span class="mcref"><i class="mcsw" style="--c:${REFC[k%REFC.length]}"></i>${esc(r.name||r.file)}<button data-mcrefx="${k}" title="remove" aria-label="remove reference">×</button></span>`).join('');
+  lsSet('dcMasterRefs',MC.refs.filter(r=>r.file).map(r=>({file:r.file,name:r.name})))}
+ $('mcreflist').addEventListener('click',e=>{const b=e.target.closest('[data-mcrefx]');if(!b)return;MC.refs.splice(+b.dataset.mcrefx,1);refsDraw();if(MC.main)go(MC.main)});
+ const addRef=r=>{if(MC.refs.length>=4){toast('four references at most');return}MC.refs.push(r);refsDraw();if(MC.main)go(MC.main)};
+ $('mcrefadd').onclick=()=>{const t=$('mcrefpath').value.trim();if(!t)return;$('mcrefpath').value='';addRef({file:t,name:t.split('/').pop()})};
+ $('mcrefpath').onkeydown=e=>{if(e.key==='Enter')$('mcrefadd').click()};
+ const refDrop=$('mcrefpath');refDrop.ondragover=e=>{e.preventDefault()};
+ refDrop.ondrop=async e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)addRef({b64:await read(f),name:f.name})};
+ // the mix to check: {file} | {b64,name} | {wav,name} (recorded)
+ async function go(main,recorded){if(MC.busy)return;MC.busy=true;MC.main=main;MC.recorded=!!recorded;$('mcgo').disabled=true;
+  $('mcmsg').textContent=`measuring ${main.name||main.file}${MC.refs.length?` and ${MC.refs.length} reference${MC.refs.length>1?'s':''}`:''}… (a few seconds for a long track)`;
+  try{const r=await window.CRATE.api('api/master',{main,refs:MC.refs,recorded:!!recorded});MC.last=r;$('mcmsg').textContent='';draw(r)}
+  catch(e){$('mcmsg').textContent='Could not check it: '+e.message}finally{MC.busy=false;$('mcgo').disabled=false}}
+ $('mcgo').onclick=()=>{const t=$('mcpath').value.trim();if(!t)return;lsSet('dcMasterPath',t);go({file:t,name:t.split('/').pop()})};
+ $('mcpath').onkeydown=e=>{if(e.key==='Enter')$('mcgo').click()};
+ const dz=$('mcdrop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('on')};dz.ondragleave=()=>dz.classList.remove('on');
+ const send=async f=>{$('mcmsg').textContent='reading '+f.name+'…';go({b64:await read(f),name:f.name})};
+ dz.ondrop=e=>{e.preventDefault();dz.classList.remove('on');const f=e.dataTransfer.files[0];if(f)send(f)};
+ $('mcfile').onchange=e=>{const f=e.target.files[0];if(f)send(f)};
+ // ---- the Mashup as it plays: the mixer's output (after MASTER when it's on), recorded in real time
+ $('mcrec').onclick=()=>{if(MC.rec){MC.rec.stop();return}record(+$('mcsecs').value)};
+ async function record(secs){const C=window.CRATE,MX=C.MX;if(!MX||!MX.master){toast('open Mashup and deal a mix first');return}
+  const ctx=MX.master.context,src=MX.mast&&MX.mast.on&&MX.mast.chain?MX.mast.chain.out:MX.master;
+  if(!MX.on)C.mxPlay(true);await ctx.resume();
+  const sp=ctx.createScriptProcessor(4096,2,2),sink=ctx.createGain(),L=[],R=[],need=Math.round(secs*ctx.sampleRate);let got=0,done;
+  sink.gain.value=0;const finished=new Promise(r=>done=r);
+  sp.onaudioprocess=e=>{if(got>=need)return;const a=e.inputBuffer.getChannelData(0),b=e.inputBuffer.getChannelData(1);L.push(new Float32Array(a));R.push(new Float32Array(b));got+=a.length;
+   $('mcmsg').textContent=`recording the mix: ${Math.min(secs,Math.round(got/ctx.sampleRate))} of ${secs} s`;if(got>=need)done()};
+  src.connect(sp);sp.connect(sink);sink.connect(ctx.destination);
+  MC.rec={stop:done};$('mcrec').textContent='stop and check';
+  await finished;MC.rec=null;$('mcrec').textContent='record and check';
+  try{src.disconnect(sp)}catch(e){}sp.disconnect();sink.disconnect();
+  const n=Math.min(got,need);if(n<ctx.sampleRate*3){$('mcmsg').textContent='Too short to measure: record at least a few seconds.';return}
+  const buf=new AudioBuffer({numberOfChannels:2,length:n,sampleRate:ctx.sampleRate});let at=0;
+  for(let k=0;k<L.length&&at<n;k++){const m=Math.min(L[k].length,n-at);buf.copyToChannel(L[k].subarray(0,m),0,at);buf.copyToChannel(R[k].subarray(0,m),1,at);at+=m}
+  go({wav:await C.wavB64(buf),name:`${(MX.name||'Mashup').trim()||'Mashup'} (recorded ${mmss(n/ctx.sampleRate)})`},true)}
+ window.CRATE.master={open,go,record,MC};
+ // ---- drawing the results
+ const REFC=['#7fb0c9','#c4a7e0','#9fc29a','#c9a27f'];
+ function card(f){const [lbl,cls]=V[f.verdict];
+  return `<div class="mccard v-${cls}" data-mckey="${f.key}"><div class="mctop"><span class="mcv"><i></i>${lbl}</span><b>${esc(f.title)}</b></div>
+   <div class="mcval">${esc(f.value)}</div><div class="mcwhy">${esc(f.why)}</div>${f.todo&&f.todo!=='Nothing to do.'?`<div class="mctodo">${esc(f.todo)}</div>`:''}
+   ${f.live&&f.live.length?`<details class="mclive"><summary>How to do it in Live</summary><ol>${f.live.map(s=>`<li>${esc(s)}</li>`).join('')}</ol></details>`:''}</div>`}
+ function draw(r){const m=r.main,worst=r.findings.some(f=>f.verdict==='fix')?'fix':r.findings.some(f=>f.verdict==='look')?'look':'fine';
+  const fmt=m.format||{},said=[m.name,mmss(m.duration),fmt.format,fmt.sr?fmt.sr/1000+' kHz':''].filter(Boolean).join(' · ');
+  $('mcout').innerHTML=`<div class="mcsum v-${worst}">${esc(r.summary)}</div><div class="sub mcfile">${esc(said)}</div>
+   <div class="mcstats">${[['Loudness',m.lufs!=null?m.lufs.toFixed(1)+' LUFS':'–'],['True peak',m.true_peak.toFixed(1)+' dBTP'],['Loudness range',m.lra!=null?m.lra.toFixed(1)+' LU':'–'],['Low end correlation',m.low_corr.toFixed(2)]].map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>
+   <div class="mccards">${r.findings.map(card).join('')}</div>
+   <div class="mccharts"><figure><figcaption>Loudness over time <span class="sub">short-term (3 s), LUFS</span></figcaption><div id="mcloud" class="mcplot"></div></figure>
+    <figure><figcaption>Band balance <span class="sub">share of the energy per octave, dB</span></figcaption><div id="mcbal" class="mcplot"></div></figure></div>
+   <div class="mcchain"><h4>On the Main track in Live, in this order</h4><ol>${r.chain.map(s=>`<li><b>${esc(s.device)}</b>: ${esc(s.what)}</li>`).join('')}</ol>
+    <div class="sub">Then bounce it (24-bit WAV, Normalize off) and check the bounce here: the loudness should land where it says, the true peak at -1 dBTP or lower, the loudness range about the same.</div></div>
+   ${r.refs.length?sideBySide(r):''}`;
+  loudChart(r);balChart(r)}
+ function sideBySide(r){const cols=[r.main,...r.refs],B=[['sub','Sub'],['bass','Bass'],['lowmid','Low mids'],['mid','Mids'],['high','Highs']];
+  const pct=v=>v<0.1?'<0.1%':v.toFixed(1)+'%',row=(k,f)=>`<tr><th>${k}</th>${cols.map(c=>`<td>${f(c)}</td>`).join('')}</tr>`;
+  return `<div class="mctabw"><table class="mctab"><thead><tr><th></th>${cols.map((c,k)=>`<th>${k?`<i class="mcsw" style="--c:${REFC[(k-1)%REFC.length]}"></i>`:'<i class="mcsw" style="--c:var(--acc)"></i>'}${esc(k?c.name:'Yours')}</th>`).join('')}</tr></thead><tbody>
+   ${row('Loudness',c=>c.lufs!=null?c.lufs.toFixed(1)+' LUFS':'–')}${row('True peak',c=>c.true_peak.toFixed(1)+' dBTP')}${row('Loudness range',c=>c.lra!=null?c.lra.toFixed(1)+' LU':'–')}
+   ${row('Width (side vs mid)',c=>c.side!=null?c.side.toFixed(1)+' dB':'mono')}${row('Low end correlation',c=>c.low_corr.toFixed(2))}
+   ${B.map(([k,l])=>row(l,c=>pct(c.bands[k]))).join('')}</tbody></table></div>`}
+ // a small SVG line chart: series [{pts:[[x,y]...], color, dash, name}], with a crosshair and a tooltip on hover
+ function lineChart(el,{series,xs,ylo,yhi,xfmt,yfmt,refs=[],cat=null,h=170}){const W=Math.max(280,el.clientWidth||520),H=h,l=38,rt=10,t=10,b=24;
+  const X=x=>l+(x-xs[0])/((xs[1]-xs[0])||1)*(W-l-rt),Y=y=>t+(yhi-Math.max(ylo,Math.min(yhi,y)))/((yhi-ylo)||1)*(H-t-b);
+  let g='';const step=(yhi-ylo)>30?10:(yhi-ylo)>12?6:3;
+  for(let y=Math.ceil(ylo/step)*step;y<=yhi;y+=step)g+=`<line x1="${l}" x2="${W-rt}" y1="${Y(y)}" y2="${Y(y)}" class="mcgrid"/><text x="${l-5}" y="${Y(y)+3}" class="mcax" text-anchor="end">${y}</text>`;
+  if(cat)cat.forEach((c,k)=>{g+=`<text x="${X(k)}" y="${H-8}" class="mcax" text-anchor="middle">${c}</text>`});
+  else{const n=5;for(let k=0;k<=n;k++){const x=xs[0]+(xs[1]-xs[0])*k/n;g+=`<text x="${X(x)}" y="${H-8}" class="mcax" text-anchor="${k===0?'start':k===n?'end':'middle'}">${xfmt(x)}</text>`}}
+  refs.forEach(rf=>{g+=`<line x1="${l}" x2="${W-rt}" y1="${Y(rf.y)}" y2="${Y(rf.y)}" class="mcref-line" style="stroke:${rf.color||'var(--mute)'}"/><text x="${W-rt-2}" y="${Y(rf.y)-4}" class="mcax" text-anchor="end">${rf.label}</text>`});
+  series.forEach(s=>{const d=s.pts.filter(p=>p[1]!=null).map((p,k)=>(k?'L':'M')+X(p[0]).toFixed(1)+','+Y(p[1]).toFixed(1)).join('');
+   g+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" ${s.dash?'stroke-dasharray="5 4"':''}/>`;
+   if(s.dots)s.pts.forEach(p=>{if(p[1]!=null)g+=`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4" fill="${s.color}" stroke="var(--panel)" stroke-width="2"/>`})});
+  el.innerHTML=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img">${g}<line class="mccross" y1="${t}" y2="${H-b}" x1="0" x2="0" visibility="hidden"/><rect x="${l}" y="${t}" width="${W-l-rt}" height="${H-t-b}" fill="transparent"/></svg>`;
+  const svg=el.querySelector('svg'),cross=svg.querySelector('.mccross'),tip=$('mctip');
+  svg.onmousemove=e=>{const bx=svg.getBoundingClientRect(),px=e.clientX-bx.left;if(px<l||px>W-rt){cross.setAttribute('visibility','hidden');tip.hidden=true;return}
+   let x=xs[0]+(px-l)/(W-l-rt)*(xs[1]-xs[0]);if(cat)x=Math.max(0,Math.min(cat.length-1,Math.round(x)));
+   cross.setAttribute('x1',X(x));cross.setAttribute('x2',X(x));cross.setAttribute('visibility','visible');
+   const near=s=>{let best=null;for(const p of s.pts){if(p[1]==null)continue;if(!best||Math.abs(p[0]-x)<Math.abs(best[0]-x))best=p}return best};
+   tip.innerHTML=`<b>${cat?cat[x]:xfmt(x)}</b>`+series.map(s=>{const p=near(s);return p?`<div><i class="mcsw" style="--c:${s.color}"></i>${esc(s.name)}: ${yfmt(p[1])}</div>`:''}).join('');
+   tip.hidden=false;const box=$('mcwrap').querySelector('.mcbox').getBoundingClientRect();tip.style.left=Math.min(e.clientX-box.left+14,box.width-170)+'px';tip.style.top=(e.clientY-box.top+$('mcwrap').querySelector('.mcbox').scrollTop+12)+'px'};
+  svg.onmouseleave=()=>{cross.setAttribute('visibility','hidden');tip.hidden=true}}
+ function loudChart(r){const el=$('mcloud'),m=r.main,c=m.curve||[];if(!c.length){el.innerHTML='<div class="sub">Too short for a loudness curve.</div>';return}
+  const ys=c.map(p=>p[1]).filter(v=>v>-70),lo=Math.floor(Math.max(-60,Math.min(...ys,r.targets.streaming)-4)),hi=Math.ceil(Math.max(...ys,r.targets.streaming)+3);
+  const refs=[{y:r.targets.streaming,label:'-14 streaming',color:'var(--mute)'}];if(m.lufs!=null)refs.push({y:m.lufs,label:'yours '+m.lufs.toFixed(1),color:'var(--acc)'});
+  lineChart(el,{series:[{pts:c,color:'var(--acc)',name:'short-term'}],xs:[0,m.duration],ylo:lo,yhi:hi,xfmt:mmss,yfmt:v=>v.toFixed(1)+' LUFS',refs})}
+ function balChart(r){const el=$('mcbal'),cat=['31','63','125','250','500','1k','2k','4k','8k','16k'];
+  const ser=[{pts:r.main.octaves.map((v,k)=>[k,v]),color:'var(--acc)',name:'Yours',dots:true},...r.refs.map((x,k)=>({pts:x.octaves.map((v,j)=>[j,v]),color:REFC[k%REFC.length],dash:true,dots:true,name:x.name}))];
+  const all=ser.flatMap(s=>s.pts.map(p=>p[1])).filter(v=>v!=null);const lo=Math.max(-80,Math.floor(Math.min(...all)/6)*6),hi=0;
+  lineChart(el,{series:ser,xs:[0,cat.length-1],ylo:lo,yhi:hi,cat,xfmt:k=>cat[k]+' Hz',yfmt:v=>v.toFixed(1)+' dB'});
+  if(r.refs.length)el.insertAdjacentHTML('beforeend',`<div class="mclegend">${ser.map(s=>`<span><i class="mcsw${s.dash?' dash':''}" style="--c:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`)}
+ window.addEventListener('resize',()=>{if(!$('mcwrap').hidden&&MC.last){loudChart(MC.last);balChart(MC.last)}})}
