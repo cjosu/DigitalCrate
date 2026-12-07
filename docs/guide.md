@@ -667,6 +667,10 @@ an Ableton Drum Rack (`.adg`).
 
 ## Drum check
 
+**On hold:** the check failed a listening test (it called obvious snares and toms clean kicks), so it is switched
+off. Mining doesn't run it and `drumcheck --apply` refuses; the dry run, `--undo` and the review queue still work. See
+[docs/plans/drum-check.md](plans/drum-check.md). What follows describes the check as built.
+
 Drum one-shots are labeled by which separated drum pieces strike, and that often goes wrong: a "Kick" that is a
 conga, a "Shaker" that is a kick, a kick with a cymbal ringing over it filed as a plain kick. The drum check listens
 to each hit and compares it with its subtype:
@@ -876,8 +880,7 @@ flowchart LR
 
 - **Mining:** Essentia (tempo, key) and Beat This! (beats, downbeats). Stems (Demucs, MelBand RoFormer) only when drums
   or bass are present. Candidates are scored 0–1 for cleanliness; ≥ 0.40 is kept.
-- **Drums:** Demucs drums → MDX23C DrumSep → one-shots, combinations and 1/2/4-bar loops. Each one-shot's
-  subtype is checked against its sound ([Drum check](#drum-check)).
+- **Drums:** Demucs drums → MDX23C DrumSep → one-shots, combinations and 1/2/4-bar loops.
 - **Source policy:** sample-based producers (Burial, Gas, Madlib…) are reference only, never sampled; hip-hop is
   vocals only. Extend it in `digitalcrate.toml`.
 - **Compatibility:** harmony (Camelot + chroma) × tempo × role and sound.

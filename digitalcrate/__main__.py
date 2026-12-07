@@ -365,6 +365,9 @@ def main():
             pads(a.redo, move=not a.no_move)
     elif a.cmd == "drumcheck":
         from .drumcheck import main as drumcheck
+        if a.apply:  # (its verdicts failed a listen: obvious snares and toms came out as clean kicks)
+            raise SystemExit("drumcheck --apply is disabled: the check's verdicts failed a listening test and must not "
+                             "file hits until it is rebuilt (docs/plans/drum-check.md). The dry run and --undo work.")
         drumcheck(apply_to=a.apply, undo_at=a.undo, out=a.out, limit=a.limit, calib=a.calibrate)
     elif a.cmd == "loops":
         from .loopfind import run as loops

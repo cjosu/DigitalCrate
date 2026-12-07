@@ -4,8 +4,7 @@ Pipeline per track:
   decode -> Demucs drums stem -> MDX23C DrumSep (kick/snare/toms/hh/ride/crash) used for LABELLING only
   -> onsets on the full drum stem; each hit = onset .. next onset; label = pieces striking together
   -> CLAP refines (tom vs hand drum vs wood/metal, snare vs rim/clap, closed/open hat vs shaker)
-  -> the drum check (drumcheck.py) listens to each hit: a "kick" with no low end or a cymbal ringing over it moves,
-     a doubtful one is flagged for review, a held bass note is dropped
+  (the drum check, drumcheck.py, is not run on new hits: its verdicts failed a listening test)
   -> one-shots rendered from the drum stem (or the original mix when drums are alone)
   -> loops (1/2/4 bars): Breaks (drums alone in the mix), Full Kit, Tops (kick removed), Percussion; swing %.
 """
@@ -299,16 +298,14 @@ def process_track(con, row, verbose=True):
     lg = scale * E @ T.T
     PR = np.exp(lg - lg.max(1, keepdims=True)); PR /= PR.sum(1, keepdims=True)
 
-    from . import drumcheck
-    dmodel = _drum_model(con)
     for it, e, pr in zip(items, E, PR):
         it["emb"], it["probs"], it["moods"] = e, pr, e @ M.T
         if it["kind"] == "oneshot":
             h = it["h"]
             sub = _refine(h["fam"], pr, h["dur"]) if not h["combo"] else h["fam"]
-            # the sound itself checked against the label (drumcheck.py): clear failures move, doubtful ones are
-            # flagged for review, a held low note (bass in the drum stem) isn't a drum hit at all
-            it["sub"], it["review"], it["keep"] = drumcheck.judge_hit(it["clip"], SR, sub, dmodel, e)
+            # (the drum check, drumcheck.py, is not run here: by ear it called obvious snares and toms clean kicks, so
+            # its verdicts must not file new hits until it is rebuilt on more hand labels; see docs/plans/drum-check.md)
+            it["sub"], it["review"], it["keep"] = sub, None, True
             it["quality"] = float(np.clip(h["score"] / 2.6, 0, 1))
             it["group"] = "combo" if " + " in it["sub"] or it["sub"] == "Other Combos" else "pure"
         else:

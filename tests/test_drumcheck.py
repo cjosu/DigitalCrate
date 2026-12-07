@@ -259,7 +259,7 @@ def test_the_app_refuses_while_a_job_runs(lib, monkeypatch):
 
 
 def test_mining_files_and_flags_new_hits(lib):
-    """percussion: each new hit is judged as it's written; a doubtful one is flagged for the review queue."""
+    """percussion._write: a hit judged doubtful is flagged for the review queue (mining itself no longer judges hits)."""
     from digitalcrate import percussion as PC
     from digitalcrate.process import MOOD_PROMPTS
     con = DB.connect()

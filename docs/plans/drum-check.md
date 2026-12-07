@@ -1,7 +1,19 @@
 # Plan: drum one-shots checked against their sound
 
-Status: built (drumcheck.py). Mining checks every new hit. The existing library has had a dry run; applying it
-(`drumcheck --apply`) waits for a listen to the examples.
+Status: on hold. The check failed a listening test and is switched off: mining doesn't run it, and
+`drumcheck --apply` refuses. The dry run, `--undo` and the review queue still work.
+
+What the listen found: of four hits it called clean kicks, two were obvious snares, one a tom and one a kick. The
+energy share under 150 Hz is high in nearly every hit cut from a full mix (the bass and low rumble under it carry
+most of the raw energy), so it can't tell a kick from a snare or tom. Most hits are also several pieces at once.
+
+What was tried next: ADTOF (a pretrained drum transcription model, run on each hit's source song) was scored against
+the hand labels. Its cymbal and open-hat detection was much better than the filed labels, but it heard a kick in a
+third of the hits labeled snare, tom or open hat, so its kicks were worse than the filed labels; its weights are also
+CC BY-NC-SA, which can't ship with the app. It was dropped.
+
+The way forward is more hand labels (the 108 so far hold only 6 hits filed as Kick), then a check rebuilt and
+validated on them, with a listen before anything moves.
 
 ## The problem
 
