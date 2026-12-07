@@ -15,7 +15,9 @@ track beside a track with a shadow. See [the Spatial FX plan](spatial-fx.md).
 
 The export has four layouts (`layout` in `api/stems/export`): **session** (the default), **arrangement**, **both**,
 and **strip**: the play strip's run on auto, with its holds and blends as automation
-([the blend plan](blend.md), item 8; `hold` and `trans` in the request).
+([the blend plan](blend.md), item 8; `hold` and `trans` in the request), and each snapshot a scene as in **both**
+(a part's Session clip on the track it plays on in the run, a slot's second track included). The blend and Spatial
+FX automation is the Arrangement's; how Live treats it while a scene plays is not yet checked in Live.
 
 | Mashup | Live |
 | --- | --- |

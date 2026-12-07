@@ -492,7 +492,9 @@ and through Glue with Drums and Tops.
 
 - **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 16, A to P). Click one to
   bring it back; while playing, what plays carries on and the snapshot comes in on the next bar line, from its top.
-  **↻** replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too.
+  **↻** replaces it, **🗑** deletes it (the blend out of the one before it then leads to the one after). Moving,
+  duplicating or deleting a snapshot takes its Spatial FX clear point with it. Tempo and key belong to the strip,
+  and 💾 saves the strip too.
 - Double-click a snapshot, or select it and click **✎ rename**, to name it (*Intro*, *Drop*): Enter keeps the name,
   Esc leaves it as it was, and an empty name goes back to the letter alone. The chip then shows its letter and name
   (what changed stays in its tooltip), the play strip calls it by name, and so do the Live set's scenes and locators.
@@ -570,7 +572,12 @@ and through Glue with Drums and Tops.
   Utility whose Gain automation is the blend: crossfades, a cut's short ramp, and a level that glides on a layer that
   stays. A filter handoff also gets a **Blend filter** EQ Eight with automated cutoffs. Both come before the track's
   effects, so reverb and delay ring on after a part has gone. There is a locator at each snapshot and at each
-  transition, and the loop brace spans the whole run. A muted part plays nowhere, as in the strip.
+  transition, and the loop brace spans the whole run. A muted part plays nowhere, as in the strip. Each snapshot is
+  also a scene in Session View, to launch while you work: its parts on the tracks they play on in the run (a
+  second track's clips too), each at the snapshot's own level, looping from its start. The Blend and Spatial FX
+  automation is only in the Arrangement, and a scene's clips may still play through it as it stands where the
+  Arrangement's playhead is, so a track can come in silent or filtered. If one does, move its Blend Gain: Live then
+  leaves that automation off until you press **Back to Arrangement**. Not yet checked in Live.
 - **Where it goes.** It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton
   samples folder. Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside
   it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual
@@ -585,8 +592,11 @@ and through Glue with Drums and Tops.
     rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave), before the EQ. With **GLUE** on, Drums
     and Tops go into a group track with a Compressor; with **MASTER** on, the Main track gets an EQ Eight and two
     Compressors, its fader at -0.9 dB. You can change all of it in Live. It is close, not identical (the echoes are
-    a little duller around 4 to 5 kHz; the compressors keep their own pace), and the devices are set as each track
-    first plays.
+    a little duller around 4 to 5 kHz; the compressors keep their own pace). Each track's devices are set from the
+    first snapshot it plays in: a later snapshot's levels and mutes carry, but not its own EQ, delay, reverb or
+    harmonics, and the message after the export says how many snapshots that leaves out (**effects rendered** keeps
+    them). **As the strip plays** instead puts such a part on a second track set its way, except a layer that stays
+    into the next snapshot, which keeps its first settings (the message says which).
   - **effects rendered** writes EQ, delay and reverb into each part's audio exactly as you hear them here, the
     echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
     harmonics, glue or master.
@@ -595,7 +605,8 @@ and through Glue with Drums and Tops.
   Spatial FX EQ (EQ Eight), Submerge (Hybrid Reverb playing the dark hall, for Hall) and a Spatial FX Utility
   (level, width, balance), set where the knobs are. While the mix modulates, in **as the strip plays** and in the
   arrangement, they are automated over the run, and a track with a shadow gets a **Shadow** track beside it. Scenes
-  have no timeline: a scenes-only set has the knobs held, and no Spatial FX at all while the mix modulates. Effects
+  have no timeline: a scenes-only set has the knobs held, and no Spatial FX at all while the mix modulates (with
+  **both** or **as the strip plays**, the scenes play through the Arrangement's automation). Effects
   rendered or dry leave Spatial FX out. Not yet checked against a bounce in Live.
 - Named snapshots name the scenes and locators: a snapshot called *Drop* is the scene *Drop* and the locator *Drop*
   (*Intro › Drop* for the transition into it); one without a name keeps its letter.

@@ -1379,11 +1379,13 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     sent = []
     def _grab(route):
         sent.append(json.loads(route.request.post_data))
-        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8)))
+        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8,
+                                                       effects=dict(mode="live", eq=1, delay=0, reverb=0, not_carried=2))))
     page.route("**/api/stems/export", _grab)
     page.click("#mxexport")
     page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
     page.unroute("**/api/stems/export")
+    assert "2 snapshots' own effect settings not carried: Live devices are set from each track's first snapshot" in page.inner_text("#toast")
     ex = sent[0]
     assert ex["bpm"] == 100 and len(ex["sections"]) == 1 and ex["bars"] == 8
     assert ex["sections"][0]["slots"][stem]["track"] == saved_track and ex["sections"][0]["slots"][stem]["db"] == -5
@@ -2069,6 +2071,7 @@ def test_export_as_the_strip_plays(site, page):
         return                                                                  # (no Live here to build the set from)
     toast = page.inner_text("#toast")
     assert "the strip's run in the arrangement: 3 snapshots held 16 bars each, 2 transitions, 52 bars in all" in toast, toast
+    assert "and 3 scenes in Session View" in toast, toast                      # (each snapshot a scene too)
     page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
 
 
@@ -6508,6 +6511,33 @@ def test_snapshots_can_be_duplicated_and_reordered(site, page):
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===3", timeout=30000)
     assert drums() == [903, 901, 902]
+
+
+def test_spatial_fx_clear_points_follow_their_snapshots(site, page):
+    """The Spatial FX clear points name snapshots by letter: moving, duplicating or deleting a snapshot carries them to
+    its new letter (a deleted one's go). Deleting a middle snapshot keeps the blend out of the one before it as the
+    blend between its new neighbors (its layers of tracks in neither dropped)."""
+    _mixer(site, page)
+    _roll(page, "drums", 901); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
+    for k in range(3):   # (the copy is selected each time: no recall)
+        page.evaluate(f"BLEND.duplicate({k})"); page.wait_for_function(f"CRATE.MX.snaps.length==={k + 2}")
+    page.evaluate("CRATE.MX.snaps.forEach((s,k)=>s.tag='ABCD'[k]);"
+                  "CRATE.MX.breath=Object.assign({v:2},CRATE.MX.breath&&CRATE.MX.breath.v===2?CRATE.MX.breath:{},{clear:['B','D']})")
+    tags = lambda: "".join(page.evaluate("CRATE.MX.snaps.map(s=>s.tag||'+')"))
+    clear = lambda: page.evaluate("CRATE.MX.breath.clear")
+    page.evaluate("BLEND.move(3, 0)")
+    assert tags() == "DABC" and clear() == ["A", "C"]                         # D is now A, B is now C
+    page.evaluate("CRATE.MX.snapSel=0"); page.evaluate("BLEND.duplicate(0)")
+    page.wait_for_function("CRATE.MX.snaps.length===5")
+    assert tags() == "DDABC" and clear() == ["A", "D"]                       # (the copy takes the tag too: JSON copy)
+    page.evaluate("CRATE.MX.trans[2]={bars:4,layers:{drums:{style:'xfade',win:'cut'},gone:{style:'xfade',win:'all'}}};"
+                  "CRATE.MX.trans[3]={bars:16,layers:{}}")
+    page.evaluate("BLEND.remove(3)")
+    assert tags() == "DDAC" and clear() == ["A"]                              # B deleted: its clear point goes
+    assert page.evaluate("CRATE.MX.trans.map(t=>t.bars)") == [8, 8, 4]         # A to C: the blend that led out of A
+    assert page.evaluate("CRATE.MX.trans[2].layers") == {"drums": {"style": "xfade", "win": "cut"}}
+    page.evaluate("BLEND.remove(3)")                                          # the last: its one transition goes
+    assert page.evaluate("CRATE.MX.trans.map(t=>t.bars)") == [8, 8]
 
 
 def test_sixteen_snapshots_and_their_names(site, page, tmp_path):

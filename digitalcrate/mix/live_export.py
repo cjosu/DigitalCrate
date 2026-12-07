@@ -199,7 +199,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     them into each part's audio as the mixer computes them (mixfx.channel), the echoes and reverb that ring past the
     loop's end wrapped into its start; each section's clip has that section's own settings; no devices. "dry" (also
     False) leaves them out. reverb: the mixer's {type, decay}. Harmonics, the ducks, the master and the blends are
-    never written. The result's effects: {mode, eq, delay, reverb: how many tracks, note: why a mode fell back}.
+    never written. The result's effects: {mode, eq, delay, reverb: how many tracks, note: why a mode fell back,
+    not_carried: with "live", how many snapshots have a part whose effects differ from its track's devices (left out
+    when none; the strip puts such a part on a track of its own, or says so in its note)}.
     extras: with effects "live", the rest of the mixer as devices too: some of "harmonics", "duck", "glue", "master",
     True for all, False for none; None is als.DEFAULT_EXTRAS (harmonics, glue, master: the ones a bounce of the
     calibration set showed close enough; the duck is not). harmonics: a rack on each track that has some (the part
@@ -228,7 +230,9 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     part has gone) whose Gain automation is the blend (crossfade, filter handoff's edges, a cut's ramp) and a layer's
     level gliding where its audio stays; a track with a filter handoff also has a "Blend filter" EQ Eight (two 12 dB
     cuts each way, the strip's 24 dB) whose cutoffs are automated. Locators at each snapshot and each transition, the
-    loop brace over the run; no scenes. Mute and solo: a muted part does not play there (as in the strip); solo is not
+    loop brace over the run. And each snapshot a scene, as "both" has them: a part's Session clip on the track it
+    plays on in the run (a second track's too), at its snapshot's level, looping from its start; the Blend and breath
+    automation is the Arrangement's (what Live does with it while a scene plays: see docs/guide.md). Mute and solo: a muted part does not play there (as in the strip); solo is not
     used. The result's strip: {hold, bars, transitions, tracks (the second tracks), note}.
 
     to: where to write the set instead (a path ending in .als): the set goes there under that name, its parts in
@@ -342,6 +346,15 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 ir_.append(reverb_ir(rev_kind, rev_decay, sr))
             sf.write(str(g), mixfx.channel(y.T, sr, bpm, fx, ir_[0] if on["reverb"] else None).T, sr, subtype="FLOAT")
         return g
+    def fx_sig(p_):
+        """How a part's devices are set (None with no devices): parts that differ can't share a track's devices."""
+        if not effects:
+            return None
+        fx_ = _export_fx(p_)
+        if fx_.get("eq_on") is False:   # (an EQ switched off sounds as none)
+            fx_.pop("eq"); fx_.pop("eq_on")
+        return json.dumps([fx_, max(0.0, min(1.0, float(p_.get("harm") or 0))) if "harmonics" in extras else 0,
+                           p_.get("hk") == "oct"], sort_keys=True)
     if layout not in ("session", "arrangement", "both", "strip"):
         raise ValueError(f"unknown layout {layout!r}: session, arrangement, both or strip")
     plan = lanes = None
@@ -356,12 +369,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
 
         def lane_sig(key):   # (a track's devices are set once: parts whose effects differ go on tracks of their own)
             si_, sid_ = key
-            p_ = (sections[si_].get("slots") or {})[sid_]
-            if not effects:
-                return None
-            fx_ = _export_fx(p_)
-            return json.dumps([fx_, max(0.0, min(1.0, float(p_.get("harm") or 0))) if "harmonics" in extras else 0,
-                               p_.get("hk") == "oct"], sort_keys=True)
+            return fx_sig((sections[si_].get("slots") or {})[sid_])
         lanes = strip_lanes(plan["spans"], lane_sig)
     from ..export import _safe
     lib = library()
@@ -404,6 +412,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     sf.write(str(br_ir), BRm.hall_ir(C.SR).T, C.SR, subtype="FLOAT")
     tracks, order = {}, []
     locators, n_clips, n_areas, n_fades = [], 0, 0, 0
+    fx_of, fx_lost = {}, set()   # (a track's devices as its first part sets them; the snapshots whose own settings differ)
     from ..als import fade_events
 
     def fader_ok():
@@ -539,6 +548,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 if "duck" in extras and role == "bass" and d.get("on") is not False:
                     tracks[tk]["duck_db"] = max(0.0, min(12.0, float(d["db"]))) if d.get("db") is not None else 3.0
             tr = tracks[tk]
+            if not plan and fx_of.setdefault(tk, fx_sig(p)) != fx_sig(p):   # (the strip: on a track of its own, or st_out's note)
+                fx_lost.add(si)
             tr["names"].add(label.split(" · ")[0])
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
             # (both curves measured in Live); one after the other, the two make-ups multiply)
@@ -652,7 +663,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         if tr.get("lane"):   # (a slot's second track: where its parts overlap or its devices differ)
             tr["label"] = f"{tr['label'][:75]} ({tr['lane'] + 1})"
         out_tracks.append(tr)
-    scenes = [nm for _, nm in locators] if layout not in ("arrangement", "strip") else None
+    scenes = [section_name(sec, si) for si, sec in enumerate(sections)] if layout != "arrangement" else None
     if effects and any(t.get("send") for t in out_tracks):
         import soundfile as sf
         kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
@@ -692,6 +703,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
               reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
     if fx_note:
         fx["note"] = fx_note
+    if fx_lost:   # (each track's devices are set from the first snapshot it plays in)
+        fx["not_carried"] = len(fx_lost)
     n_rk = sum(1 for sid in order if roles_of.get(sid) == "rack")
     if extras:
         fx["extras"] = dict({k_: 0 for k_ in sorted(extras)}, **written)

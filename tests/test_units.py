@@ -954,30 +954,41 @@ def test_mashup_exports_the_strip_as_it_plays(tmp_path, monkeypatch, stems_scrat
     """layout "strip": the play strip's run in the Arrangement. Clips where each part sounds, their loops in phase
     with bar 1; a second track where a slot's parts overlap; a Blend Utility first on every track, its Gain automated
     (crossfades, a cut, a level that glides) and a Blend filter EQ Eight where a part is handed over by filter;
-    locators at each snapshot and transition; the loop brace over the run, no scenes."""
+    locators at each snapshot and transition; the loop brace over the run. And each snapshot a scene, as "both" has
+    them: a part's Session clip on the track it plays on in the run (a second track's clips there too), at the
+    snapshot's own level, looping from its start."""
     import xml.etree.ElementTree as ET
     stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     trans = [dict(bars=4, layers=dict(bass=dict(style="xfade", win="cut"))), dict(bars=2, layers={})]
     dest = tmp_path / "ableton" / "Mashups" / "Unit mash"
     r = stems.export("Unit mash", 100, "C", [A, B, C], reveal=False, layout="strip", hold=4, trans=trans)
-    assert (r["layout"], r["scenes"], r["tracks"], r["clips"]) == ("strip", 0, 5, 7)
+    assert (r["layout"], r["scenes"], r["tracks"], r["clips"]) == ("strip", 3, 5, 7)
     assert r["strip"] == dict(hold=4, bars=18, transitions=2, tracks=1)
     ls = _live_set(dest / r["als"])
     assert [(l.find("Time").get("Value"), l.find("Name").get("Value")) for l in ls.iter("Locator")] == \
         [("0", "A"), ("16", "A › B"), ("32", "B"), ("48", "B › C"), ("56", "C")]
     assert (ls.find("Transport/LoopStart").get("Value"), ls.find("Transport/LoopLength").get("Value")) == ("0", "72")
-    assert len(ls.find("Scenes")) == 8                                          # (the template's, untouched)
+    assert [s.find("Name").get("Value") for s in ls.find("Scenes")] == ["A", "B", "C"]   # (not the transitions)
     tr = [t for t in ls.find("Tracks") if t.tag == "AudioTrack"]
     names = [t.find("Name/EffectiveName").get("Value") for t in tr]
     assert [n.split(" ")[0] for n in names] == ["Drums", "Other", "Tops", "Bass", "Bass"] and names[4].endswith("(2)")
     v = lambda c, p: c.find(p).get("Value")
-    clips = [[(c.get("Time"), v(c, "CurrentEnd"), v(c, "Loop/LoopEnd"), v(c, "Loop/StartRelative")) for c in t.iter("AudioClip")] for t in tr]
+    clips = [[(c.get("Time"), v(c, "CurrentEnd"), v(c, "Loop/LoopEnd"), v(c, "Loop/StartRelative"))
+              for c in t.find("DeviceChain/MainSequencer/Sample/ArrangerAutomation").iter("AudioClip")] for t in tr]
     cut = f"{24 + 0.05:g}"
     assert clips[0] == [("0", "32", "16", "0"), ("32", "56", "16", "0")]       # drums: A, then B carrying on (out by filter)
     assert clips[1] == [("0", "32", "16", "0")] and clips[2] == [("0", "32", "16", "0")]   # other (muted in B) and tops: out
     assert clips[3] == [("0", cut, "16", "0"), ("52", "72", "8", "4")]         # bass A, cut at 24; C from the cut at 52, in phase
     assert clips[4] == [("24", "52.05", "16", "8")]                           # bass B on the second track, 8 beats into its loop
     assert abs(float(v(next(tr[0].iter("AudioClip")), "SampleVolume")) - 1) < 1e-6   # (the snapshot's level: the clip gain, as ever)
+    slot = lambda t, k: t.find("DeviceChain/MainSequencer/ClipSlotList")[k].find("ClipSlot/Value/AudioClip")
+    assert [[slot(t, k) is not None for k in range(3)] for t in tr] == \
+        [[True, True, False], [True, False, False], [True, False, False], [True, False, True], [False, True, False]]
+    d1, b2 = slot(tr[0], 1), slot(tr[4], 1)
+    assert abs(float(v(d1, "SampleVolume")) - 10 ** (-6 / 20)) < 1e-3          # drums in B: B's own level, 6 dB down
+    assert [(v(c, "CurrentStart"), v(c, "CurrentEnd"), v(c, "Loop/LoopStart"), v(c, "Loop/StartRelative")) for c in (d1, b2)] == \
+        [("0", "16", "0", "0")] * 2                                            # from its start, over its own length
+    assert all(s.find("HasStop").get("Value") == "true" for t in tr for s in t.find("DeviceChain/MainSequencer/ClipSlotList"))
     for t in tr:
         devs = list(t.find("DeviceChain/DeviceChain/Devices"))
         user = [d.find("UserName").get("Value") if d.find("UserName") is not None else "" for d in devs]
@@ -1075,7 +1086,9 @@ def test_mashup_export_writes_the_effects_as_live_devices(tmp_path, monkeypatch,
     A["slots"]["drums"].update(rev=0.1)
     B["slots"]["drums"].update(rev=0.9, eq=[6, 6, 6])                        # a later snapshot's settings: not carried
     r = stems.export("Unit fx", 100, "C", [A, B, C], reveal=False, reverb=dict(type="hall", decay=2.0))
-    assert r["effects"] == dict(mode="live", eq=2, delay=1, reverb=2)
+    assert r["effects"] == dict(mode="live", eq=2, delay=1, reverb=2, not_carried=1)   # (B's drums; an EQ off is none)
+    rs = stems.export("Unit fx strip", 100, "C", [A, B, C], reveal=False, layout="strip", hold=4, trans=[], reverb=dict(type="hall", decay=2.0))
+    assert "not_carried" not in rs["effects"] and "drums" in rs["strip"]["note"]   # the strip says so itself (a layer that stays)
     ls = _live_set(dest / r["als"])
     tr = {t.find("Name/EffectiveName").get("Value").split(" ")[0]: t for t in ls.find("Tracks") if t.tag == "AudioTrack"}
     devs = lambda t: list(t.find("DeviceChain/DeviceChain/Devices"))
