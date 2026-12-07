@@ -42,6 +42,13 @@ shape the mixer already saves.
 - Tempo and key belong to the strip, not to a snapshot: they are the mixer's own. The first snapshot freezes an
   *auto* key to the key it resolved to, so changing one layer later cannot re-pitch the others.
 - A snapshot's chip names the layers that differ from the snapshot before it.
+- A track added while on one snapshot is in that one only (its id is in no other snapshot's `order`). **Copy to
+  snapshots…** in the track's ⋯ menu (`BL.cpOpen`, `BL.cpGo`) writes the track as it plays now (`BL.snapNow`) into the
+  picked snapshots: its slot, role and duck, placed in each `order` after the nearest track above it in the mixer
+  (`BL.placeIn`). A snapshot with a part in that slot already is left alone unless overwrite is chosen (`BL.copyInto`).
+  The snapshot you are on is not written: the mixer's edits stay edits, kept or dropped as usual. Spatial FX knobs
+  are stored by track id for the whole mix, so they need no copy. A snapshot already at 48 tracks is skipped. The
+  copy is one `save()`, so it is one undo step and changes the saved signature.
 - A snapshot is a weak yes for the recommendations (0.6, like 🔒): for every slot on the first one, afterwards only
   for the slots whose part changed.
 
@@ -127,6 +134,7 @@ bars), without the transitions or the hold.
 | strip | `snapshots`, `📸 snapshot`, `↻ replace A`, `✎ rename`, `🗑`, `▶ play strip`, `tempo and key belong to the strip` |
 | chip | the letter, then its name if it has one; else `start` on the first, the differing layers' names after, or `same` |
 | toasts | `16 snapshots at most: delete one first` · `nothing to snapshot yet: 🎲 a part first` |
+| copy picker | `Copy to snapshots…` (⋯ menu), `all`, `after B`, `before B`, `none`, `has it`, `here`, `where it is already`, `leave it as it is`, `overwrite it with this`, `copy to 2 snapshots` |
 | playback head | `◂ mixer`, `playing the strip`, `▶ play` / `■ stop`, `100 bpm · Am`, `auto on` / `auto off`, `hold`, `4 bars` `8 bars` `16 bars` |
 | sides | left: `going out`, `silent` or `playing`; right: `coming in`, `playing` or `next` |
 | arrows | `◀` or `◀ A · B`; `B · C ▶` or `B is last` (a named snapshot by its name) |

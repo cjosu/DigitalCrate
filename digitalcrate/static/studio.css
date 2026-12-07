@@ -120,6 +120,8 @@ input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2
 .snname{max-width:14ch;overflow:hidden;text-overflow:ellipsis}.pbname{max-width:18ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .snchip.snren{padding:2px 4px;border:1px solid var(--acc);border-radius:6px}.snren input{width:16ch;font-size:12px;padding:1px 5px}
 .snbar button:disabled,#pb button:disabled{opacity:.4;cursor:default}
+/* a track's "Copy to snapshots…" picker */
+.sncp .sncpq{display:inline-flex;gap:4px}.sncp .snchips{flex-basis:100%}.sncp .snchip .sub{font-size:11px}.sncp button:disabled{opacity:.4;cursor:default}
 .tag.hot{color:var(--acc);border-color:var(--acc);margin:0}
 /* playing the strip: the mixer at half width, twice. The left snapshot's slots, the right snapshot's slots, and the
    transition controls between them, one row per slot */

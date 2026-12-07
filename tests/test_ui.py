@@ -1919,6 +1919,90 @@ def test_strip_plays_one_shot_and_pad_tracks(site, page):
     page.click("#pbback")
 
 
+def test_a_track_added_on_one_snapshot_copies_to_others(site, page):
+    """A track added on one snapshot is in that one only. Its ⋯ menu's "Copy to snapshots…" writes it, as it plays now,
+    into the snapshots picked (all, the ones after, or by chip), in its place in their order; snapshots that have it
+    already are left alone unless overwrite is chosen. The snapshot you are on keeps its unsaved edits; each copy is a
+    change to save and an undo step; the strip gives the track a transition where it comes in."""
+    _shot_strip(site, page)
+    page.click('[data-sn="2"]')
+    page.wait_for_function("CRATE.MX.snapSel===2")
+    page.click("#sncap")                                                         # D: the same as C
+    page.wait_for_function("CRATE.MX.snaps.length===4&&CRATE.MX.snapSel===3")
+    page.click('[data-sn="1"]')
+    page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.os&&CRATE.MX.slots.os.db===-6")
+    _more(page, "os")
+    page.click('[data-mxdup="os"]')                                              # a new track, on B only
+    page.wait_for_function("CRATE.MX.order.length===3")
+    nid = page.evaluate("CRATE.MX.order[1]")
+    assert nid not in ("os", "pd")
+    _set(page, f'[data-mxdb="{nid}"]', -9, ("input", "change"))
+    page.fill("#mxname", "copy to snapshots")
+    page.click("#mxsave")                                                        # (a save keeps it in B)
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    has = lambda: page.evaluate(f"CRATE.MX.snaps.map(s=>s.slots['{nid}']?s.slots['{nid}'].db:null)")
+    assert has() == [None, -9, None, None]
+
+    # the picker: a chip per snapshot, B (the one you are on) not to be picked; "after B" picks C and D
+    _more(page, nid)
+    page.click(f'[data-mxcpsnap="{nid}"]')
+    page.wait_for_selector(f'[data-sncpfor="{nid}"]')
+    assert page.locator("[data-sncpi]").count() == 4 and page.is_disabled('[data-sncpi="1"]')
+    assert page.is_disabled("[data-sncpgo]")
+    page.click('[data-sncpq="after"]')
+    assert page.evaluate("BLEND.cp.pick") == [2, 3]
+    page.wait_for_timeout(700)                                                   # (an undo step per action)
+    page.click("[data-sncpgo]")
+    page.wait_for_selector("[data-sncpfor]", state="detached")
+    assert has() == [None, -9, -9, -9]
+    assert page.evaluate("CRATE.MX.snaps[2].order") == ["os", nid, "pd"]        # in its place: under the track it copies
+    assert page.evaluate(f"[CRATE.MX.snaps[3].roles['{nid}'],CRATE.MX.snaps[3].slots['{nid}'].steps]") == ["oneshot", [0, 8]]
+    assert "dirty" in page.locator("#mxsave").get_attribute("class")             # the mix shows as changed
+    assert "copied to C, D" in page.inner_text("#toast")
+
+    # an edit on B, then a copy to all: A gets it; C and D have it already and are left as they are; B is not written
+    page.wait_for_timeout(700)
+    _set(page, f'[data-mxdb="{nid}"]', -12, ("input", "change"))
+    page.wait_for_timeout(700)
+    _more(page, nid)
+    page.click(f'[data-mxcpsnap="{nid}"]')
+    page.click('[data-sncpq="all"]')
+    assert page.evaluate("BLEND.cp.pick") == [0, 2, 3] and "has it" in page.inner_text('[data-sncpi="2"]')
+    page.click("[data-sncpgo]")
+    page.wait_for_selector("[data-sncpfor]", state="detached")
+    assert has() == [-12, -9, -9, -9]
+    assert page.evaluate(f"[BLEND.changed(),CRATE.MX.snapSel,CRATE.MX.slots['{nid}'].db]") == [True, 1, -12]
+    assert "C, D had it already" in page.inner_text("#toast")
+    # ... and with overwrite chosen, they take the track as it plays now
+    page.wait_for_timeout(700)
+    _more(page, nid)
+    page.click(f'[data-mxcpsnap="{nid}"]')
+    page.select_option("[data-sncpover]", "over")
+    page.click('[data-sncpi="2"]')
+    page.click('[data-sncpi="3"]')
+    page.click("[data-sncpgo]")
+    page.wait_for_selector("[data-sncpfor]", state="detached")
+    assert has() == [-12, -9, -12, -12]
+    assert "overwritten in C, D" in page.inner_text("#toast")
+    # undo walks back one copy at a time (the edit on B stays in the mixer)
+    page.evaluate("CRATE.mxUndo(-1)")
+    assert has() == [-12, -9, -9, -9]
+    page.evaluate("CRATE.mxUndo(-1)")
+    assert has() == [None, -9, -9, -9]
+    assert page.evaluate(f"[CRATE.MX.snapSel,CRATE.MX.slots['{nid}'].db]") == [1, -12]
+
+    # the strip: B's edit is kept in B on the way in; the track comes in from A to B with a filter handoff
+    page.click("#snplay")
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready&&CRATE.PB.playing", timeout=120000)
+    assert has() == [None, -12, -9, -9]
+    assert [nid, "enter"] in page.evaluate("CRATE.PB.rows.map(r=>[r.id,r.kind])")
+    assert page.evaluate(f"CRATE.PB.T.layers['{nid}']") == {"style": "filter", "win": "all"}
+    assert _voice(page, nid, "a") is None and _voice(page, nid, "b")["gain"] == 0
+    _set(page, "#pbm", 50)
+    assert abs(_voice(page, nid, "b")["lp"] - 632.46) < 0.1
+    page.click("#pbback")
+
+
 def test_auto_hold_is_saved_with_the_mix(site, page):
     """auto's hold (4, 8 or 16 bars) is the mix's: it opens as saved (8 for a save from before it), auto holds that
     long, and a change is kept in the mixer's state and in a saved mix."""

@@ -2393,7 +2393,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // ---------------------------------------------------------------- the mixer's side: the duck control
 
-  let H = null;   // the mixer's own functions (studio.js): {MX, STEMS, ICON, PITCHED, DT, role, state, save, mixNow, draw, sync, play, apply, ev, barLenM}
+  let H = null;   // the mixer's own functions (studio.js): {MX, STEMS, ICON, PITCHED, DT, MAXT, role, state, save, mixNow, draw, sync, play, apply, ev, barLenM}
   BL.duckOf = id => H.MX.duck[id] || (H.MX.duck[id] = { on: true, db: BL.DUCK.db });
   // ---------------------------------------------------------------- snapshots
 
@@ -2633,6 +2633,97 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     MX.trans.splice(Math.min(i, MX.trans.length - 1), 1);
     if (i > 0 && i < MX.snaps.length) MX.trans[i - 1] = { bars: 8, layers: {} };   // its two neighbours are a new pair
     BL.fixTrans(MX); MX.snapSel = null; H.save(); H.draw();
+  };
+
+  // ---------------------------------------------------------------- copying a track to other snapshots
+
+  // A track added while on one snapshot is in that one only: the others' order has no place for its id, so recalling
+  // them leaves it out (the strip sees it come in or go out). "Copy to snapshots…" on the track writes it, as it plays
+  // now, into the snapshots picked. Its Spatial FX knobs are the mix's (by track id), so they come with it.
+  BL.hasPart = p => !!p && (p.track != null || !!p.sample || Array.isArray(p.pads));
+  // where id goes in a snapshot's order: after the nearest track above it in ref (the mixer's order) that the snapshot
+  // has, else before the nearest one below it, else at the end
+  BL.placeIn = (order, id, ref) => {
+    if (order.includes(id)) return order.slice();
+    const k = ref.indexOf(id), out = order.slice();
+    for (let j = k - 1; j >= 0; j--) { const at = out.indexOf(ref[j]); if (at >= 0) { out.splice(at + 1, 0, id); return out; } }
+    for (let j = k + 1; j < ref.length; j++) { const at = out.indexOf(ref[j]); if (at >= 0) { out.splice(at, 0, id); return out; } }
+    out.push(id); return out;
+  };
+  // track id as it is in src (the shape snapNow gives) written into snapshot s: its part and every setting, its role
+  // and duck, in its place in the order. A snapshot that has a part in that track already is left as it is unless
+  // over. -> 'added', 'replaced', 'kept' or 'full' (max tracks there already), null when src has nothing there
+  BL.copyInto = (s, src, id, over, max) => {
+    const p = (src.slots || {})[id]; if (!BL.hasPart(p)) return null;
+    s.order = s.order || []; s.roles = s.roles || {}; s.slots = s.slots || {};
+    const had = BL.hasPart(s.slots[id]);
+    if (had && !over) return 'kept';
+    if (!s.order.includes(id) && s.order.length >= (max || Infinity)) return 'full';
+    s.order = BL.placeIn(s.order, id, src.order || []);
+    s.roles[id] = (src.roles || {})[id] || p.stem || id;
+    s.slots[id] = copy(p);
+    const d = (src.duck || {})[id];
+    if (d) s.duck = { ...(s.duck || {}), [id]: copy(d) }; else if (s.duck) delete s.duck[id];
+    return had ? 'replaced' : 'added';
+  };
+  // the picker under the track: {id, pick: [snapshot index], over}. Not saved. The snapshot you are on can't be picked:
+  // the mixer is it, and the track is kept in it when you move on, as any change is
+  BL.cp = null;
+  BL.cpOpen = id => {
+    const MX = H.MX;
+    if (BL.cp && BL.cp.id === id) { BL.cp = null; H.draw(); return; }
+    if (PB.on) { toast('close the play strip first'); return; }
+    if (!(MX.snaps || []).some((s, k) => k !== MX.snapSel)) { toast('no other snapshot to copy it to: 📸 one first'); return; }
+    BL.cp = { id, pick: [], over: false }; H.draw();
+  };
+  // the quick choices: every snapshot, the ones after or before the one you are on, none
+  BL.cpQuick = w => {
+    const c = BL.cp, MX = H.MX, sel = MX.snapSel; if (!c) return;
+    const all = MX.snaps.map((s, k) => k).filter(k => k !== sel);
+    c.pick = w === 'all' ? all : w === 'after' && sel != null ? all.filter(k => k > sel) : w === 'before' && sel != null ? all.filter(k => k < sel) : [];
+    H.draw();
+  };
+  BL.cpToggle = i => {
+    const c = BL.cp; if (!c || i === H.MX.snapSel || !H.MX.snaps[i]) return;
+    c.pick = c.pick.includes(i) ? c.pick.filter(k => k !== i) : [...c.pick, i].sort((a, b) => a - b);
+    H.draw();
+  };
+  BL.cpHTML = id => {
+    const c = BL.cp, MX = H.MX; if (!c || c.id !== id || !BL.hasPart(MX.slots[id])) return '';
+    const sel = MX.snapSel, L = BL.LETTERS, name = (TRACKS.name(H.role(id)) || 'track').toLowerCase();
+    const chip = (s, i) => {
+      const here = i === sel, has = BL.hasPart((s.slots || {})[id]), nm = BL.nameOf(s), on = c.pick.includes(i);
+      const tip = here ? `${BL.said(i)} is the snapshot you are on: the track is kept in it when you move on` :
+        `${on ? 'picked' : 'pick'} ${BL.said(i)}${has ? ` · it has this track already (${c.over ? 'overwritten' : 'left as it is'})` : ''}`;
+      return `<button type="button" class="snchip${on ? ' on' : ''}" data-sncpi="${i}" aria-pressed="${on}" ${here ? 'disabled' : ''} title="${esc(tip)}"><b>${L[i]}</b>${nm ? `<span class="snname">${esc(nm)}</span>` : ''}${here ? '<span class="sub">here</span>' : has ? '<span class="sub">has it</span>' : ''}</button>`;
+    };
+    const q = (w, label, ok = true) => `<button type="button" class="tbtn" data-sncpq="${w}" ${ok ? '' : 'disabled'}>${label}</button>`;
+    const n = c.pick.filter(k => k !== sel && MX.snaps[k]).length, after = sel != null && sel < MX.snaps.length - 1, before = sel != null && sel > 0;
+    return `<div class="mxfind sncp" data-sncpfor="${id}"><button type="button" class="tbtn mxfindx" data-sncpx="1" title="close (Esc)">✕</button>
+      <b>Copy this ${esc(name)} track to snapshots</b><span class="sub">as it plays now: its part, level, EQ, effects, steps, trim and pitch areas</span>
+      <span class="sncpq">${q('all', 'all')}${sel != null ? q('after', `after ${L[sel]}`, after) + q('before', `before ${L[sel]}`, before) : ''}${q('none', 'none')}</span>
+      <span class="snchips">${MX.snaps.map(chip).join('')}</span>
+      <label class="sub" title="a picked snapshot that has a part in this track already">where it is already <select data-sncpover="1" aria-label="Snapshots that have this track already">
+        <option value="keep" ${c.over ? '' : 'selected'}>leave it as it is</option><option value="over" ${c.over ? 'selected' : ''}>overwrite it with this</option></select></label>
+      <button type="button" class="pill" data-sncpgo="1" ${n ? '' : 'disabled'}>copy to ${n || 'no'} snapshot${n === 1 ? '' : 's'}</button></div>`;
+  };
+  // the copy: one change to the mix (an undo step, and the mix shows as changed). The snapshot you are on is not
+  // written: what you changed in the mixer stays a change, kept in it when you move on (or dropped by clicking it).
+  BL.cpGo = () => {
+    const c = BL.cp, MX = H.MX; if (!c) return null;
+    if (PB.on) { toast('close the play strip first'); return null; }
+    const src = BL.snapNow(), id = c.id;
+    if (!BL.hasPart(src.slots[id])) { BL.cp = null; H.draw(); toast('this track is empty: nothing to copy'); return null; }
+    const res = { added: [], replaced: [], kept: [], full: [] };
+    c.pick.filter(k => k !== MX.snapSel && MX.snaps[k]).forEach(k => { const r = BL.copyInto(MX.snaps[k], src, id, c.over, H.MAXT); if (r) res[r].push(k); });
+    BL.cp = null;
+    const say = ks => ks.map(k => BL.LETTERS[k]).join(', '), did = res.added.length + res.replaced.length;
+    if (did) H.save();
+    H.draw();
+    toast([res.added.length ? `copied to ${say(res.added)}` : '', res.replaced.length ? `overwritten in ${say(res.replaced)}` : '',
+      res.kept.length ? `${say(res.kept)} had it already: left as ${res.kept.length > 1 ? 'they were' : 'it was'}` : '',
+      res.full.length ? `${say(res.full)} full (${H.MAXT} tracks): not copied` : ''].filter(Boolean).join(' · ') + (did ? ' · ⌘Z undoes it' : ''));
+    return res;
   };
 
   // the strip above the slots
@@ -3218,6 +3309,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const MX = H.MX;
       if (ds.mxduckon) { const d = BL.duckOf(ds.mxduckon); d.on = d.on === false; H.apply(ds.mxduckon); H.save(); H.draw(); return; }
       if (t.id === 'sncap') { BL.capture(); return; }
+      // copy a track to other snapshots: the ⋯ menu's item opens the picker under the track
+      if (ds.mxcpsnap) { BL.cpOpen(ds.mxcpsnap); return; }
+      if (ds.sncpx) { BL.cp = null; H.draw(); return; }
+      if (ds.sncpq) { BL.cpQuick(ds.sncpq); return; }
+      if (ds.sncpi != null) { BL.cpToggle(+ds.sncpi); return; }
+      if (ds.sncpgo) { BL.cpGo(); return; }
       if (ds.sn != null) {   // a click brings it back, a double-click renames it
         const i = +ds.sn; clearTimeout(BL.snClick);
         if (e.detail > 1) { BL.renStart(i); return; }
@@ -3250,6 +3347,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     });
     // a snapshot's name: Enter keeps it, Esc leaves it as it was, clicking elsewhere keeps it
     L.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && BL.cp && e.target.closest?.('.sncp')) { e.preventDefault(); BL.cp = null; H.draw(); return; }
       if (e.target.id !== 'snname' || !BL.ren) return;
       if (e.key === 'Enter') { e.preventDefault(); BL.rename(BL.ren.i, e.target.value); }
       else if (e.key === 'Escape') { e.preventDefault(); BL.ren = null; H.draw(); }
@@ -3263,6 +3361,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (ds.pbwin) { PB.setWin(ds.pbwin, t.value); return; }
       if (t.id === 'pbbars') { PB.setBars(+t.value); return; }
       if (t.id === 'pbhold') { PB.setHold(+t.value); return; }
+      if (ds.sncpover && BL.cp) { BL.cp.over = t.value === 'over'; H.draw(); return; }
     });
     window.CRATE.PB = BL.pb = PB;
   };
@@ -4146,7 +4245,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         ${filled && !os ? item('splice', 'Splice pieces…') : ''}
         ${filled && !os ? loopMenu(id, p) : ''}
         ${filled ? item('lock', 'Keep on “all”', `aria-pressed="${!!p.lock}"`) : ''}
-        ${filled ? item('dup', 'Duplicate') + item('del', 'Empty this track') : ''}
+        ${filled ? item('dup', 'Duplicate') : ''}
+        ${filled && (H.MX.snaps || []).some((s, k) => k !== H.MX.snapSel) ? item('cpsnap', 'Copy to snapshots…', `aria-expanded="${!!(BLEND.cp && BLEND.cp.id === id)}"`) : ''}
+        ${filled ? item('del', 'Empty this track') : ''}
         ${!filled && back ? `<button type="button" data-mxhist="${id}:0">Bring back last part</button>` : ''}
         <label>Plays <select data-mxrole="${id}" aria-label="What this track plays">${roles.map(r => `<option value="${r}" ${r === H.role(id) ? 'selected' : ''}>${TR.name(r)}</option>`).join('')}</select></label>
         ${H.MX.order.length > 1 ? item('rm', 'Remove the track') : ''}
@@ -5734,7 +5835,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     :`<div class="mxwave trwave" data-mxwave="${id}" tabindex="0" aria-label="${TR.name(R)} waveform"><canvas></canvas><i></i><span class="trtip" hidden></span>${TR.zoomButtons}</div>`;
    return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${audition}${history}</span>${src}${rate}<div class="trbars">${os?cycle:TR.barsText(p)}</div>
     <span class="trgroup">${TR.num(id,'st')}${TR.num(id,'ct')}</span><span class="trgroup">${mix}</span>${more}${shut}</div>
-    ${part}${TR.fxHTML(id)}</div>${trimHTML(id)}${spliceHTML(id)}${bestHTML(id)}${prHTML(id)}${find}`;
+    ${part}${TR.fxHTML(id)}</div>${trimHTML(id)}${spliceHTML(id)}${BLEND.cpHTML(id)}${bestHTML(id)}${prHTML(id)}${find}`;
   };
   L.innerHTML=`<div class="mx"><div class="mxtop">
     <button id="mxplay" class="${MX.on?'on':''}">${MX.on?'■ stop':'▶ play'}</button>
@@ -6135,7 +6236,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   p.n=n;p._next=null}
  function rackMore(id){const p=MX.slots[id],filled=has(p),item=(key,label,attrs='')=>`<button type="button" data-mx${key}="${id}" ${attrs}>${label}</button>`;
   return `<button type="button" class="tbtn" data-trmore="${id}" aria-label="Track options" aria-expanded="${TR.isOpen(id)}" title="track options">⋯</button>
-      <div class="trmenu">${filled?item('lock','Keep on “all”',`aria-pressed="${!!p.lock}"`)+item('dup','Duplicate')+item('del','Empty this track'):''}
+      <div class="trmenu">${filled?item('lock','Keep on “all”',`aria-pressed="${!!p.lock}"`)+item('dup','Duplicate')+((MX.snaps||[]).some((s,k)=>k!==MX.snapSel)?item('cpsnap','Copy to snapshots…',`aria-expanded="${!!(BLEND.cp&&BLEND.cp.id===id)}"`):'')+item('del','Empty this track'):''}
         ${!filled&&(MX.hist[id]||[]).length?`<button type="button" data-mxhist="${id}:0">Bring back last part</button>`:''}
         <label>Plays <select data-mxrole="${id}" aria-label="What this track plays">${ROLES.map(r=>`<option value="${r}" ${r===role(id)?'selected':''}>${TR.name(r)}</option>`).join('')}</select></label>
         ${MX.order.length>1?item('rm','Remove the track'):''}</div>`}
@@ -6159,7 +6260,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      return `<i class="${on.has(k)?L.cls.slice(1):k%16===0?'b':k%4===0?'q':''}"${L.attrs}${tall?` data-rkstep="${id}:${j}:${k}" title="${rkTip(x,k,on.has(k))}"`:''}></i>`}).join('')}</div>`}).join(''):'<span class="sub">no pads yet: Edit adds them</span>'}${p.pads.length?`<i class="mxrkph" data-rkph="${id}" style="--o:53px"></i>`:''}</div>`;
   return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${cycle}</div>
     <span class="trgroup"><button type="button" class="tbtn trfine" data-rkedit="${id}" aria-expanded="${MX.rkOpen===id}" title="the pads and their steps, swing, takes, the kit finder">Edit</button><button type="button" class="tbtn trfine" data-rktall="${id}" aria-pressed="${!!p.tall}" title="${p.tall?'shorter: the lane back to its usual height':'taller: a row a pad, its name and its steps to click right here'}">↕</button></span><span class="trgroup">${mix}</span>${more}${shut}</div>
-    ${lane}${TR.fxHTML(id)}</div>${rackHTML(id)}`}
+    ${lane}${TR.fxHTML(id)}</div>${BLEND.cpHTML(id)}${rackHTML(id)}`}
  function rkSketches(){if(MX.rkSk)return;MX.rkSk=[];api('api/sketches').then(rows=>{MX.rkSk=(rows||[]).map(r=>{try{const stt=JSON.parse(r.state),l=(stt.lanes||[]).find(x=>x.type==='drums'&&(x.pads||[]).length);return l?{name:r.name,lane:l}:null}catch(e){return null}}).filter(Boolean);draw()}).catch(()=>{})}
  // Saved beats (beats.py): a rack's kit (its pads and their sounds) and its pattern under a name, to bring into any
  // rack later. MX.beats: every saved beat, grouped by kit (a kit: its pads' samples, in any order). In a rack's Edit
@@ -6434,7 +6535,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(o._s){try{o._s.g.gain.setTargetAtTime(0,at,0.006);o._s.src.stop(at+0.05)}catch(e){}o._s=null}
    if(p&&MX.order.includes(id))p._c=o._c;else if(o._c){const w=Math.max(0,(at-AC.currentTime)*1000);setTimeout(()=>o._c.applyDucks({}),w+150);dropLater(o._c,w+4000)}});
   MX.order.forEach(id=>{if(MX.slots[id])MX.slots[id]._next=null})}
- BLEND.init({MX,STEMS,ICON,PITCHED,DT,role,state,save,mixNow,draw,sync,play,apply,retire,ev,barLenM,refreshSongs,split:splitKits,liveQueue,liveCarry});
+ BLEND.init({MX,STEMS,ICON,PITCHED,DT,MAXT,role,state,save,mixNow,draw,sync,play,apply,retire,ev,barLenM,refreshSongs,split:splitKits,liveQueue,liveCarry});
  // which snapshot the mixer is on, after a state came back (a reload, an undo, a saved mashup opened): the one the state
  // names, else the one the mixer is identical to. Work is kept in that snapshot when you move on.
  function resolveSel(){const w=MX._selWant;MX._selWant=null;try{MX.snapSel=w!=null&&MX.snaps[w]?w:BLEND.findSel()}catch(e){}}

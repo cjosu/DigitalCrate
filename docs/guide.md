@@ -174,7 +174,8 @@ Hover over the song for the full name and why that part was picked.
   - **Best fits…** and, on a one-shot track, **More from this song…** (see [the dice and fits](#the-dice-and-fits)).
   - **Other takes** goes through other stretches of the same song.
   - **Splice pieces…** and **Play it as a one-shot** (see [shaping and splicing](#shaping-and-splicing)).
-  - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Empty this
+  - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Copy to
+    snapshots…** puts the track into other snapshots (see [snapshots](#snapshots-and-the-play-strip)). **Empty this
     track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
 - **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad** or a
   **drum rack**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
@@ -483,6 +484,20 @@ and through Glue with Drums and Tops.
 - The snapshot you are on keeps your work: what you change is written into it when you move on (to another snapshot,
   the play strip, a save or an export), or at once with **↻**. **📸** makes the changes a new snapshot instead and
   leaves the one you were on as it was. Clicking the snapshot you are on again drops the changes (with an undo).
+- **Copy a track to other snapshots.** A track you add while on a snapshot is in that snapshot only: the others don't
+  have it, so it is silent there and the play strip brings it in or takes it out. To put it in others too, choose
+  **Copy to snapshots…** in the track's **⋯** menu. A picker opens under the track with a chip per snapshot (its
+  letter and name); click chips to pick them, or use **all**, **after B** or **before B** (when you are on B), or
+  **none**.
+  - The copy is the track as it plays now: its part, level, mute, EQ, delay, reverb, harmonics, duck, steps, trim,
+    shape and pitch areas. It goes into each snapshot's track order just under the track above it in the mixer.
+    Spatial FX knobs belong to the track in every snapshot, so they come along anyway.
+  - A chip marked *has it* already has a part in that track. **where it is already** chooses what happens there:
+    **leave it as it is** (the default) or **overwrite it with this**.
+  - The snapshot you are on is marked *here* and can't be picked. Your edits in the mixer stay edits: they are kept
+    in it when you move on, as always, or dropped if you click it again.
+  - A copy counts as a change to save, and ⌘Z undoes it. In the play strip, the track comes in or goes out with the
+    usual default (filter handoff over the whole transition) wherever one snapshot has it and the next doesn't.
 - **▶ play strip** shows two snapshots side by side, every slot of both, with the transition between them: for each
   layer that differs a style (filter handoff or crossfade), the bars it changes over, and its own slider. The
   **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot
