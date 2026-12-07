@@ -5961,6 +5961,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxdup){const id=ds.mxdup,p=MX.slots[id];if(!has(p))return;if(MX.order.length>=MAXT){toast(`the mashup is full (${MAXT} tracks)`);return}
    const nid='s'+Date.now().toString(36),q={};Object.keys(p).forEach(k=>{if(k[0]!=='_')q[k]=Array.isArray(p[k])?p[k].slice():p[k]});  // everything but its audio chain; the decoded audio is shared
    if(q.pads)q.pads=p.pads.map((x,j)=>Object.assign(rackPads(p)[j],{_buf:x._buf,_bk:x._bk,_tk:x._tk,_tkk:x._tkk}));q.lock=false;q.solo=false;q.since=performance.now();q._key=p._key;q._hc=p._hc;q._legacyHc=p._legacyHc;q._playingLoop=p._playingLoop;MX.slots[nid]=q;MX.roles[nid]=role(id);MX.order.splice(MX.order.indexOf(id)+1,0,nid);if((MX.duck||{})[id])MX.duck[nid]=Object.assign({},MX.duck[id]);
+   {const b=MX.breath;if(b&&typeof b==='object'&&b.v===2&&b.tracks&&b.tracks[id])b.tracks[nid]=JSON.parse(JSON.stringify(b.tracks[id]))}  // its Spatial FX knobs too (kept for the whole mix by track id, so they don't come with the slot)
    q._loading=!!p._loading;q._request=p._request;q._wkey=p._wkey;q._warpRequest=p._warpRequest;
    hpush(nid);if(MX.on){if(isOS(nid)){chain(nid);apply(nid)}else startSrc(nid)}
    save();draw();toast('duplicated: change the copy from here');

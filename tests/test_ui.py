@@ -6809,6 +6809,24 @@ def test_breath_knobs_on_a_track(site, page):
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.on") is False
 
 
+def test_a_duplicated_track_keeps_its_spatial_fx(site, page):
+    """Duplicate copies a track's Spatial FX knobs (kept for the whole mix by track id) to the copy, which is then its
+    own: changing the copy's knobs leaves the original's as they were."""
+    _mixer(site, page)
+    page.evaluate("CRATE.TR.set('vocals','brhall',40)")
+    page.evaluate("CRATE.TR.set('vocals','brwall',60)")
+    n = page.evaluate("CRATE.MX.order.length")
+    _more(page, "vocals"); page.click('[data-mxrow="vocals"] [data-mxdup]')
+    page.wait_for_function(f"CRATE.MX.order.length==={n + 1}")
+    nid = page.evaluate("CRATE.MX.order[CRATE.MX.order.indexOf('vocals')+1]")
+    saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
+    assert saved[nid] == saved["vocals"] == {"hall": 0.4, "wall": 0.6}
+    assert page.get_attribute(f'[data-mxbr="{nid}"]', "aria-pressed") == "true"
+    page.evaluate(f"CRATE.TR.set('{nid}','brhall',10)")
+    saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
+    assert saved[nid]["hall"] == 0.1 and saved["vocals"]["hall"] == 0.4
+
+
 def test_an_older_mix_with_breath_loads_as_it_sounded(site, page):
     """A mix saved before the knobs (breath: {on, seed, depth, tracks: {fx, depth}}) loads as it was saved and breathes
     as it did (the same settings as the server's mapping, which matches the older conductor); its knobs show the depth
@@ -6912,5 +6930,52 @@ def test_master_check_records_the_mashup(site, page):
     page.evaluate("CRATE.mxPlay(false)")
 
 
-
-
+def test_drum_review_files_a_hit_where_your_label_says(site, browser):
+    """The drum check's review queue (/drumlabel?queue=review): a flagged hit plays with why it was flagged; your
+    label files it under the subtype it names and takes it out of the queue; the Processing page links the queue."""
+    import shutil
+    import sqlite3
+    db = sqlite3.connect(site["lib"] / "_data" / "samples.sqlite")
+    db.row_factory = sqlite3.Row
+    r = dict(db.execute("SELECT * FROM samples WHERE category='Percussion' AND subtype='Kick' AND kind='oneshot'")
+             .fetchone())
+    new = r["path"].replace(".wav", "_rv.wav").replace(r["id"], "rev001")
+    shutil.copy(site["lib"] / r["path"], site["lib"] / new)
+    r.update(id="rev001", path=new)
+    r.pop("created_at", None)
+    db.execute(f"INSERT INTO samples ({','.join(r)}) VALUES ({','.join('?' * len(r))})", list(r.values()))
+    db.execute("INSERT INTO drum_review VALUES ('rev001', 'review', 'Kick', NULL, 'weak low end', 0, NULL, NULL)")
+    db.commit()
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    moved = None
+    try:
+        pg.goto(site["base"] + "activity")
+        pg.wait_for_selector("#dc a", timeout=30000)
+        assert "1 to review" in pg.inner_text("#dc")
+        pg.goto(site["base"] + "drumlabel?queue=review")
+        pg.wait_for_selector("#grid button", timeout=30000)
+        assert pg.inner_text("h1") == "Drum review"
+        assert "filed as Kick · weak low end" in pg.inner_text("#info")
+        for key in ("k", "x", "Enter"):
+            pg.keyboard.press(key)
+        pg.wait_for_selector("text=Nothing left to review", timeout=30000)
+        got = db.execute("SELECT subtype, path FROM samples WHERE id='rev001'").fetchone()
+        moved = got["path"]
+        assert got["subtype"] == "Kick + Cymbal" and (site["lib"] / moved).exists()
+        assert db.execute("SELECT done FROM drum_review WHERE sample_id='rev001'").fetchone()[0]
+        assert json.loads(db.execute("SELECT pieces FROM drum_labels WHERE sample_id='rev001'").fetchone()[0]) == \
+            ["kick", "crash"]
+        assert not errors, errors
+    finally:
+        for t, col in (("samples", "id"), ("drum_review", "sample_id"), ("drum_labels", "sample_id"),
+                       ("overrides", "sample_id")):
+            db.execute(f"DELETE FROM {t} WHERE {col}='rev001'")
+        db.commit()
+        db.close()
+        for p in (new, moved):
+            if p:
+                (site["lib"] / p).unlink(missing_ok=True)
+        ctx.close()
