@@ -29,8 +29,14 @@ line from different songs don't pile up.
 
 **2. Snapshots.** A snapshot is every slot as it is now (the part, its bars, pitch, volume, EQ, delay, duck), in the
 shape the mixer already saves.
-- They sit in an ordered strip above the slots, lettered A to H (8 at most), and are saved with the mixer (in the
+- They sit in an ordered strip above the slots, lettered A to P (16 at most), and are saved with the mixer (in the
   browser and by 💾).
+- A snapshot can have a name (`name`, up to 24 characters; double-click its chip or **✎ rename**). The chip shows the
+  letter and the name in place of the differing layers (those stay in its tooltip); the play strip and the Live
+  export's scenes and locators use the name, the letter when there is none. The letter stays the snapshot's key: the
+  Spatial FX clear points and the export's section `label` are letters, the name rides beside it as `name`. Renaming
+  changes the saved signature (the snapshots are in it whole); clearing a name deletes the key, so an unnamed snapshot
+  saves as it did before names.
 - **📸 snapshot** adds one at the end. Clicking one brings it back into the mixer, as opening a saved combination
   does. **↻ replace** writes what is playing over the selected one; **🗑** deletes it.
 - Tempo and key belong to the strip, not to a snapshot: they are the mixer's own. The first snapshot freezes an
@@ -118,12 +124,12 @@ bars), without the transitions or the hold.
 | Where | Text |
 | --- | --- |
 | bass row | `DUCK` (switch), `lows` (slider label) |
-| strip | `snapshots`, `📸 snapshot`, `↻ replace A`, `🗑`, `▶ play strip`, `tempo and key belong to the strip` |
-| chip | the letter, then `start` on the first, the differing layers' names after, or `same` |
-| toasts | `8 snapshots at most: delete one first` · `nothing to snapshot yet: 🎲 a part first` |
+| strip | `snapshots`, `📸 snapshot`, `↻ replace A`, `✎ rename`, `🗑`, `▶ play strip`, `tempo and key belong to the strip` |
+| chip | the letter, then its name if it has one; else `start` on the first, the differing layers' names after, or `same` |
+| toasts | `16 snapshots at most: delete one first` · `nothing to snapshot yet: 🎲 a part first` |
 | playback head | `◂ mixer`, `playing the strip`, `▶ play` / `■ stop`, `100 bpm · Am`, `auto on` / `auto off`, `hold`, `4 bars` `8 bars` `16 bars` |
 | sides | left: `going out`, `silent` or `playing`; right: `coming in`, `playing` or `next` |
-| arrows | `◀` or `◀ A · B`; `B · C ▶` or `B is last` |
+| arrows | `◀` or `◀ A · B`; `B · C ▶` or `B is last` (a named snapshot by its name) |
 | transition column | `transition`, `filter handoff`, `crossfade`, `bars 1–8`, `bars 1–4`, `bars 5–8`, `cut at bar 5`, `by hand`, `same in both`, `empty in both`, `master`, `over` |
 | slot | `empty`, `muted`, `missing` |
 | status | `holding A · bar 3 of 8` · `moving to B · bar 2 of 8` |

@@ -12,7 +12,7 @@ Each module imports only from the ones above it in MODULES:
     samples       one-shot and pad tracks: the sample pools, oneshot(), pad(), sample_fits()
     fits          info(), pitch_options(), area fits, top_fits()
     loops         one-shot loops and drum racks to audio
-    breath        the breath conductor, Submerge's hall, the stretched shadow (docs/plans/breath.md)
+    breath        the breath conductor, Submerge's hall, the stretched shadow (Spatial FX on the page; docs/plans/spatial-fx.md)
     strip         the play strip's run as its auto plays it, for the export's "strip" layout
     live_export   export() to Ableton Live and where it writes
     saved         saved mixes

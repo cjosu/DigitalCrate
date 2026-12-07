@@ -10,7 +10,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
 - [Browse](#browse) · [Sketchpad](#sketchpad) · [Drum lane](#drum-lane) · [Chords](#chords) · [Pads](#pads) ·
   [Drum Racks from songs](#drum-racks-from-songs)
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
-  [mixing and effects](#mixing-and-effects) · [breath](#breath) · [the dice and fits](#the-dice-and-fits) ·
+  [mixing and effects](#mixing-and-effects) · [Spatial FX](#spatial-fx) · [the dice and fits](#the-dice-and-fits) ·
   [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
@@ -229,11 +229,11 @@ Hover over the song for the full name and why that part was picked.
   and limiting. The readout shows the compressor's gain reduction during playback. The switch is on for new
   mixes and is kept with the mix.
 
-### Breath
+### Spatial FX
 
-**Breath** is a set of slow, obscuring effects on each track, set by hand like its reverb or delay. Click a track's
-**Breath** device for its knobs; each is a number you drag, type or double-click to reset, and all of them start
-neutral, so a track sounds as it is until you set one:
+**Spatial FX** is a set of slow, obscuring effects on each track, set by hand like its reverb or delay. Click a
+track's **Spatial FX** device for its knobs; each is a number you drag, type or double-click to reset, and all of
+them start neutral, so a track sounds as it is until you set one:
 
 | Knob | What it does | Range |
 | --- | --- | --- |
@@ -244,31 +244,35 @@ neutral, so a track sounds as it is until you set one:
 | **Vowel** | soft formant peaks of a vowel | 100% is +4.5, +3.5 and +2.5 dB |
 | **Shadow** | a copy of the part stretched into a wordless wash, under it (stem tracks only) | 100% is the wash 6 dB under the part |
 
-The Breath device is lit when a knob is set. Vowel can bring a voice's vibrato forward, so use it with care. For the
-shadow, the server stretches the part into a smooth wash the first time (a few seconds) and keeps it. **reset** puts
-every knob back. The design is in [docs/plans/breath.md](plans/breath.md).
+The Spatial FX device is lit when a knob is set. Vowel can bring a voice's vibrato forward, so use it with care. For
+the shadow, the server stretches the part into a smooth wash the first time (a few seconds) and keeps it. **reset**
+puts every knob back. The design is in [docs/plans/spatial-fx.md](plans/spatial-fx.md).
 
-**Breathe** (top bar) is optional. It starts off, and off, the knobs stay where you set them. Switched on, one
-conductor moves every track's knobs slowly between dry and where you set them, never past them, a few tracks at a
-time:
+**Modulate** (top bar) is optional: it is the spatial modulation, the slow movement across the whole mix. It starts
+off, and off, the knobs stay where you set them. Switched on, one conductor moves every track's knobs slowly between
+dry and where you set them, never past them, a few tracks at a time:
 
-- Only one track is deep at a time (rarely two). Voices go deepest; Other, pads and one-shots less; Tops a little.
-  Bass, drums and drum racks are anchors: they follow how deep the whole mix is breathing. A knob moves at most
-  2% of its setting a second.
+- Only one track is deep at a time (rarely two) in a mix of a few tracks. Voices go deepest; Other, pads and
+  one-shots less; Tops a little. Bass, drums and drum racks are anchors: they follow how deep the whole mix is
+  modulating. A knob moves at most 2% of its setting a second.
+- A big mix shares more: past 7 modulating tracks (not counting the anchors) the room for depth grows, more slowly
+  than the number of tracks, so each track's movement stays clearly audible with 16 or 32 tracks while only a small
+  share of the mix is deep at once.
 - **Depth** sets how far below your settings it goes: 100% (to begin with) down to dry, 50% down to half. The die
-  gives other weather: the same knobs breathing at other times. Nothing is random while it plays, so the same
-  settings breathe the same way every time and in the Live set.
+  gives other weather: the same knobs modulating at other times. Nothing is random while it plays, so the same
+  settings move the same way every time and in the Live set.
 - It starts dry each time you press play and comes in over the first minute. **+1 min** moves it on, to hear it
-  without waiting. The readout says what is breathing now, and each track's Breath device has a meter.
-- A track's **Breathes** switch (in its Breath menu) takes it out of the breathing: its knobs stay where they are.
-- In the **play strip**, breathing follows the run as auto plays it, and moving the master moves it too. With two
-  or more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
+  without waiting. The readout says what is moving now, and each track's Spatial FX device has a meter.
+- A track's **Modulates** switch (in its Spatial FX menu) takes it out of the modulation: its knobs stay where
+  they are.
+- In the **play strip**, the modulation follows the run as auto plays it, and moving the master moves it too. With
+  two or more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
   snapshot and through its hold. With none chosen it clears at the last snapshot, so the strip ends as dry as it
-  began. Snapshots don't store breath: it belongs to the whole mix.
-- **FX** off leaves breath out too. There is no make-up gain: where tracks breathe deep, the mix is a little
-  quieter rather than lifting what is left.
-- A mix saved with the older Breath (one switch for every track) opens and sounds as it did: its tracks' knobs
-  show how deep each effect went, and Breathe is on if Breath was.
+  began. Snapshots don't store Spatial FX: it belongs to the whole mix.
+- **FX** off leaves Spatial FX out too. There is no make-up gain: where tracks go deep, the mix is a little quieter
+  rather than lifting what is left.
+- A mix saved with the older Breath (the earlier name, one switch for every track) opens and sounds as it did: its
+  tracks' knobs show how deep each effect went, and Modulate is on if Breath was.
 
 ### The dice and fits
 
@@ -467,9 +471,13 @@ and through Glue with Drums and Tops.
 
 ### Snapshots and the play strip
 
-- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 8). Click one to bring it
-  back; while playing, what plays carries on and the snapshot comes in on the next bar line, from its top. **↻**
-  replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too.
+- **📸 snapshot** keeps the mixer as it is, in a strip above the slots (A, B, C… up to 16, A to P). Click one to
+  bring it back; while playing, what plays carries on and the snapshot comes in on the next bar line, from its top.
+  **↻** replaces it, **🗑** deletes it. Tempo and key belong to the strip, and 💾 saves the strip too.
+- Double-click a snapshot, or select it and click **✎ rename**, to name it (*Intro*, *Drop*): Enter keeps the name,
+  Esc leaves it as it was, and an empty name goes back to the letter alone. The chip then shows its letter and name
+  (what changed stays in its tooltip), the play strip calls it by name, and so do the Live set's scenes and locators.
+  The name is saved with the mix, and renaming counts as a change to save.
 - Each snapshot after A names the kinds of track that differ from the one before it, each kind once with a count
   (*rack · vox 2 · one-shot 14 · pad*), or *same*. Hover over it for what came in, went out and changed.
 - The snapshot you are on keeps your work: what you change is written into it when you move on (to another snapshot,
@@ -550,12 +558,14 @@ and through Glue with Drums and Tops.
     echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
     harmonics, glue or master.
   - **dry**, or FX switched off, leaves them out. The ducks and the blends between snapshots are not exported.
-- **Breath** comes along with **effects as Live devices**: each track with a breath knob set gets a Breath EQ
-  (EQ Eight), Submerge (Hybrid Reverb playing the dark hall, for Hall) and a Breath Utility (level, width,
-  balance), set where the knobs are. While the mix breathes, in **as the strip plays** and in the arrangement,
-  they are automated over the run, and a track with a shadow gets a **Shadow** track beside it. Scenes have no
-  timeline: a scenes-only set has the knobs held, and no breath at all while the mix breathes. Effects rendered or
-  dry leave breath out. Not yet checked against a bounce in Live.
+- **Spatial FX** comes along with **effects as Live devices**: each track with a Spatial FX knob set gets a
+  Spatial FX EQ (EQ Eight), Submerge (Hybrid Reverb playing the dark hall, for Hall) and a Spatial FX Utility
+  (level, width, balance), set where the knobs are. While the mix modulates, in **as the strip plays** and in the
+  arrangement, they are automated over the run, and a track with a shadow gets a **Shadow** track beside it. Scenes
+  have no timeline: a scenes-only set has the knobs held, and no Spatial FX at all while the mix modulates. Effects
+  rendered or dry leave Spatial FX out. Not yet checked against a bounce in Live.
+- Named snapshots name the scenes and locators: a snapshot called *Drop* is the scene *Drop* and the locator *Drop*
+  (*Intro › Drop* for the transition into it); one without a name keeps its letter.
 - **Fades** become a Utility first on the track and, on each of its clips, an envelope on the Utility's Gain (Clip
   View, Envelopes, Utility, Gain) that fades in and out every time the clip loops, so you can change them in Live.
   With **effects rendered** they are in the audio instead.

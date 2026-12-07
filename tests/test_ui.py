@@ -1691,8 +1691,8 @@ def test_snapshot_chips_group_by_kind(page):
     assert r["sum"]["kinds"] == [{"stem": "other", "n": 1}, {"stem": "vox", "n": 3}, {"stem": "oneshot", "n": 14}, {"stem": "pad", "n": 2}]
     assert r["text"] == ["Astart", "Bothervox3one-shot14pad2", "Csame"]          # the rack is the same: not named
     assert r["dots"] == 4 and r["on"] is True
-    assert r["title"] == "bring snapshot B back into the mixer\nnew: other, vox 2, pad\ngone: vox\nchanged: one-shot 14, pad"
-    assert r["same"] == "bring snapshot C back into the mixer\nthe same as B"
+    assert r["title"] == "bring snapshot B back into the mixer · double-click to rename it\nnew: other, vox 2, pad\ngone: vox\nchanged: one-shot 14, pad"
+    assert r["same"] == "bring snapshot C back into the mixer · double-click to rename it\nthe same as B"
 
 
 def _strip(site, page, bpm=100, three=False):
@@ -6426,6 +6426,70 @@ def test_snapshots_can_be_duplicated_and_reordered(site, page):
     assert drums() == [903, 901, 902]
 
 
+def test_sixteen_snapshots_and_their_names(site, page, tmp_path):
+    """Up to 16 snapshots, lettered A to P. A snapshot can be named (double-click its chip, or ✎ rename): the name is on
+    its chip beside its letter and in the play strip, it stays with the snapshot when the mixer's changes are kept in
+    it, it is saved with the mix and marks the mix changed; emptied, the letter alone again. Sixteen fit a
+    laptop-width window."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _roll(page, "drums", 901); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    page.fill("#mxname", "named snapshots"); page.click("#mxsave")
+    page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
+    page.dblclick('[data-sn="0"]')                                                   # a double-click: rename
+    page.wait_for_selector("#snname")
+    page.fill("#snname", "Intro"); page.press("#snname", "Enter")
+    page.wait_for_function("CRATE.MX.snaps[0].name==='Intro'&&!document.getElementById('snname')")
+    chip = page.inner_text('[data-sn="0"]')
+    assert "A" in chip and "Intro" in chip and "start" not in chip
+    assert page.evaluate("CRATE.MX.savedSig!==CRATE.mxSig()") and "dirty" in page.get_attribute("#mxsave", "class")
+    page.click("#snren"); page.fill("#snname", "zzz"); page.press("#snname", "Escape")   # Esc: as it was
+    page.wait_for_function("!document.getElementById('snname')")
+    assert page.evaluate("CRATE.MX.snaps[0].name") == "Intro"
+    page.click("#snren"); page.fill("#snname", "  "); page.press("#snname", "Enter")      # empty: the letter alone
+    page.wait_for_function("!('name' in CRATE.MX.snaps[0])")
+    assert page.evaluate("CRATE.MX.savedSig===CRATE.mxSig()")                          # (as saved again)
+    page.click("#snren"); page.fill("#snname", "Intro"); page.press("#snname", "Enter")
+    page.wait_for_function("CRATE.MX.snaps[0].name==='Intro'")
+    # the mixer's changes kept in a named snapshot keep its name
+    _roll(page, "drums", 902); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    page.click("#snren"); page.fill("#snname", "Drop"); page.click("#mxbpm")          # clicking away keeps it
+    page.wait_for_function("CRATE.MX.snaps[1].name==='Drop'")
+    _roll(page, "drums", 903); page.click('[data-sn="0"]')
+    page.wait_for_function("CRATE.MX.snapSel===0", timeout=120000)
+    assert page.evaluate("[CRATE.MX.snaps[1].slots.drums.track,CRATE.MX.snaps[1].name,CRATE.MX.snaps[0].name]") == [903, "Drop", "Intro"]
+    # double-clicking the snapshot you are on renames it, and does not drop what you changed (a single click would)
+    _roll(page, "drums", 902)
+    page.dblclick('[data-sn="0"]'); page.wait_for_selector("#snname"); page.press("#snname", "Escape")
+    page.wait_for_timeout(600)
+    assert page.evaluate("[CRATE.MX.slots.drums.track,BLEND.changed(),CRATE.MX.snapSel]") == [902, True, 0]
+    # sixteen: A to P, no more
+    page.evaluate("""()=>{const MX=CRATE.MX;while(MX.snaps.length<16){const s=JSON.parse(JSON.stringify(MX.snaps[MX.snaps.length%2]));
+        if(MX.snaps.length%3)s.name='Verse '+MX.snaps.length;else delete s.name;MX.snaps.push(s)}
+        MX.snaps[15].name='A much longer name than fits';BLEND.fixTrans(MX);BLEND.H.save();BLEND.H.draw()}""")
+    assert page.evaluate("BLEND.LETTERS") == "ABCDEFGHIJKLMNOP" and page.evaluate("BLEND.MAX_SNAPS") == 16
+    assert page.locator(".snchip[data-sn]").count() == 16 and page.inner_text('[data-sn="15"]').startswith("P")
+    assert page.is_disabled("#sndup")
+    page.click("#sncap")
+    page.wait_for_function("document.getElementById('toast').innerText.includes('16 snapshots at most')")
+    bar = page.locator("#snbar")
+    bar.screenshot(path=str(tmp_path / "sixteen-snapshots.png"))
+    box, w = bar.bounding_box(), page.evaluate("document.documentElement.clientWidth")
+    assert box["x"] + box["width"] <= w and box["height"] < 220                          # on the page, a few rows at most
+    assert page.evaluate("[...document.querySelectorAll('.snchip[data-sn]')].every(c=>c.scrollWidth<=c.clientWidth+1&&c.getBoundingClientRect().right<=document.documentElement.clientWidth)")
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===16", timeout=30000)
+    assert page.evaluate("[CRATE.MX.snaps[0].name,CRATE.MX.snaps[1].name,CRATE.MX.snaps[3].name]") == ["Intro", "Drop", None]
+    # the play strip calls them by name
+    page.click("#snplay")
+    page.wait_for_selector("#pb")
+    page.wait_for_function("document.querySelector('#pb .pbhead').innerText.includes('Intro')")
+    assert "Drop" in page.inner_text("#pb .pbgrid")
+    page.wait_for_function("CRATE.PB.ready", timeout=120000); page.wait_for_timeout(300)
+    page.screenshot(path=str(tmp_path / "sixteen-in-the-strip.png"), clip=page.locator("#pb .pbhead").bounding_box())
+    assert page.evaluate("document.querySelector('#pb .pbhead').getBoundingClientRect().right<=document.documentElement.clientWidth")
+
+
 def test_a_splice_piece_is_dragged_by_its_waveform_too(site, page):
     """In the strip of what plays, a piece's whole column (its waveform as well as its name) can be pulled to another
     place, with the mouse as a person does it."""
@@ -6460,7 +6524,11 @@ def test_breath_page_and_server_agree(page):
     knobs = dict(v=2, on=True, seed=7, depth=0.7, tracks=dict(vocals=dict(hall=0.5, dist=0.8, wall=0.6, width=0.6, shadow=0.4),
                  other=dict(hall=0.3, vowel=0.7, breathe=True), bass=dict(hall=0.2), p=dict(width=0.5, breathe=False)))
     older = dict(on=True, seed=7, depth=0.9, tracks=dict(other=dict(fx=["sub", "vowel"], depth=0.7)))
-    for cfg in (knobs, older):
+    # a big mix: 32 breathing tracks, where the budget grows past its fixed share (mix/breath.budget)
+    many = [[f"t{i}", ("vocals", "other", "pad", "tops")[i % 4]] for i in range(32)] + [["bass", "bass"]]
+    big = dict(v=2, on=True, seed=5, tracks={s: dict(hall=0.4, wall=0.5) for s, _ in many})
+    assert np.allclose(page.evaluate("[3,16,32,64].map(BREATH.budget)"), [B.budget(n) for n in (3, 16, 32, 64)], rtol=1e-12, atol=0)
+    for cfg, tracks in ((knobs, tracks), (older, tracks), (big, many)):
         got = page.evaluate("""([cfg,tracks,clears])=>{const r=BREATH.conduct(cfg,tracks,400,clears),o={},k={},P={};
             for(const [id,c] of Object.entries(r.cur)){o[id]={};for(const [n,v] of Object.entries(c))o[id][n]=Array.from(v)}
             for(const [id,role] of tracks){k[id]=BREATH.track(cfg,id,role);const p=BREATH.paramsAt(k[id],r.cur[id]||null,123.4,BREATH.swing(cfg));

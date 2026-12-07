@@ -11,6 +11,7 @@ from .core import DRUM_ROLES
 from .prep import library
 from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
 from .fits import info
+from .strip import section_label, section_name
 from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell
 
 
@@ -247,14 +248,16 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     (rack_loop), the safe choice. With effects "rendered", or a Live without what the MIDI form needs, racks are audio
     and the result's racks["note"] says why; a Live without a groove to build on writes "groove" as "midi".
 
-    breath: the mix's breath (mix/breath.py, docs/plans/breath.md), with effects "live": each track with a breath knob
-    set gets its breath devices (breath EQ, Submerge, a Utility) at its knobs; in the strip, arrangement and both
+    breath: the mix's breath (Spatial FX on the page: mix/breath.py, docs/plans/spatial-fx.md), with effects "live":
+    each track with a knob set gets its devices ("Spatial FX EQ", "Submerge", a "Spatial FX" Utility) at its knobs; in the strip, arrangement and both
     layouts, while the mix breathes, automated over the run, and a slot with a shadow a "Shadow" track beside it (its
     stretched wash as clips where its parts play, the shadow's gain times the part's blend on a Utility's gain).
     Scenes have no timeline: the session layout has the knobs held, and none of it while the mix breathes (as it
     sounds nowhere held). The result's breath: {tracks, shadows, note}.
 
-    sections: [{label, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]"""
+    sections: [{label, name, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]: label, the
+    snapshot's letter (what the breath's clear points name); name, its own name if it has one, which the scenes and
+    locators then carry instead of the letter (strip.section_name)"""
     from ..als import write_mashup
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
@@ -376,7 +379,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     br_set = any(BRm.moving(BRm.track(br_cfg, sid, role)) for sid, role in BRm.run_tracks(sections))
     if br_set:
         if layout == "session" and br_cfg["on"]:
-            br_note = "left out: scenes have no timeline for breathing (export the arrangement or as the strip plays)"
+            br_note = "left out: scenes have no timeline for spatial modulation (export the arrangement or as the strip plays)"
         elif mode != "live":
             br_note = f"left out: effects {mode}"
         else:
@@ -386,7 +389,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             except (FileNotFoundError, KeyError, OSError) as e:
                 br_note = f"left out: {e}"
             else:
-                labels = [sec.get("label") or "ABCDEFGH"[k % 8] for k, sec in enumerate(sections)]
+                labels = [section_label(sec, k) for k, sec in enumerate(sections)]
                 if plan:
                     br_auto = BRm.automation(br_cfg, sections, plan["starts"], plan["end"], plan["hold"] * 4, bpm, labels)
                 else:
@@ -420,7 +423,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         keep, solo, off_all = _export_mutes(sections)
     for si, sec in enumerate(sections):
         start = plan["starts"][si] if plan else si * bars * 4
-        locators.append((start, sec.get("label") or "ABCDEFGH"[si % 8]))
+        locators.append((start, section_name(sec, si)))
         if plan and si < len(plan["trans"]):
             locators.append((plan["trans"][si]["start"], plan["trans"][si]["label"]))
         slots = sec.get("slots") or {}
@@ -638,7 +641,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             order.insert(order.index(tk) + 1, sk)
             br_out["shadows"] += 1
     elif br_note is None and br_cfg["on"]:
-        br_note = "no track has a breath knob set"
+        br_note = "no track has a Spatial FX knob set"
     for tk in order:
         tracks[tk].pop("shadows", None)
     out_tracks = []

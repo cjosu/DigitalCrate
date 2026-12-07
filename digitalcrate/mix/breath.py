@@ -1,4 +1,5 @@
-"""Breath: slow obscuring effects on the mashup's tracks (docs/plans/breath.md). Each track has its own knobs, set by
+"""Breath, shown on the page as Spatial FX (docs/plans/spatial-fx.md; "breath" stays the name in the code and in
+saved mixes): slow obscuring effects on the mashup's tracks. Each track has its own knobs, set by
 hand like its reverb or delay: Hall (under a long dark hall), Distance (darker and a little quieter), Wall (a gentle
 low-pass: behind a wall), Width (narrower), Vowel (soft formant peaks) and Shadow (a stretched copy under the part).
 Breathing, for the whole mix, is optional: one conductor moves every track's knobs slowly between dry and where you
@@ -7,6 +8,7 @@ and the Live set sound alike.
 
     config(cfg)                             the mix's breath settings, completed (an older mix's kept as it was saved)
     track(cfg, slot, role)                  a track's knobs (an older mix's mapped to knobs, unchanged in sound)
+    budget(n)                               how much depth n breathing tracks share (grows, sublinearly, past 7)
     conduct(cfg, tracks, horizon, clears)   every breathing track's curves on a 1 s grid, deterministic from the seed
     params(knobs, curves, depth)            the knobs, held or moved by the curves, as the effects' settings
     hall_ir(sr)                             Hall's dark hall, the page's BREATH.hallIR sample for sample
@@ -36,7 +38,12 @@ DT = 1.0             # s: the curves' grid
 RATE = 0.02          # the most any curve moves in a second (0..1 of its full depth)
 INTRO_DRY, INTRO = 8.0, 60.0          # s: dry at the start, then a slow S-curve in
 CLEAR_IN, CLEAR_OUT = 45.0, 60.0      # s: down to dry before a clear point, back in after its dry stretch
-BUDGET = 1.25        # how much "deep" all tracks share at any moment (1 = one track fully deep)
+# how much "deep" the breathing tracks share at any moment (1 = one track fully deep): BUDGET among up to BUDGET_N of
+# them (the voices and parts, not the anchors), then growing slower than their number (to the power BUDGET_P), never
+# past BUDGET_MAX. A fixed share starved a big mix: 32 tracks breathing moved each a tenth of its knobs, unheard. Grown
+# sublinearly each still moves about a third to a half of its knobs, while the share of the mix that is deep at once
+# falls as tracks are added (about a sixth of seven tracks, an eighth of 32): not everything goes deep, never mud.
+BUDGET, BUDGET_N, BUDGET_P, BUDGET_MAX = 1.25, 7, 0.8, 5.0
 DEPTH = 0.8          # the mix's depth macro by default
 HORIZON = 3600.0     # s: how far the mixer's curves reach (the strip's: its run)
 
@@ -55,7 +62,7 @@ VOWELS = ((300, 870, 2240), (570, 840, 2410), (730, 1090, 2440), (530, 1840, 248
 SPACE_NARROW, SPACE_BAL = 0.5, 0.35
 SHADOW_GAIN = 0.5
 
-# a track's knobs (docs/plans/breath.md): their neutral value (what a track has until you set it: the sound as it
+# a track's knobs (docs/plans/spatial-fx.md): their neutral value (what a track has until you set it: the sound as it
 # is), their range, and the curve that moves each while the mix breathes. hall: the share of the sound under the hall
 # (equal power); dist: 1 = the 1 kHz shelf at SUB_SHELF and the level SUB_LEVEL; wall: 1 = the wall's curve at 1 (the
 # cutoff reaches WALL_FLOOR from about 0.66 on; past that only a touch more body and less level); width: 1 = as it is,
@@ -189,6 +196,12 @@ def moving(k):
     return [f for f in FX if f in on]
 
 
+def budget(n):
+    """How much "deep" n budgeted breathing tracks share: BUDGET up to BUDGET_N of them (as it always was), then
+    BUDGET * (n / BUDGET_N) ** BUDGET_P, at most BUDGET_MAX."""
+    return min(BUDGET_MAX, BUDGET * max(1.0, n / BUDGET_N) ** BUDGET_P)
+
+
 def envelope(t, clears=()):
     """Dry at the start, then in; down to dry before each clear point (seconds), dry for its stretch, back in."""
     e = _smooth((t - INTRO_DRY) / INTRO)
@@ -202,7 +215,8 @@ def conduct(cfg, tracks, horizon=HORIZON, clears=()):
     """Every breathing track's curves on the 1 s grid from 0 to horizon: how far its knobs ride now, 0 (dry) .. 1.
     cfg: config(); tracks: [(slot id, role)]; clears: [(second, dry seconds)]. A track breathes when the mix does,
     its own breathe is on and a knob is set. An anchor (ANCHORS) has no desire of its own: it follows how deep the
-    whole mix is breathing, outside the budget.
+    whole mix is breathing, outside the budget. The budget (budget()) grows, slower than they do, with the number of
+    tracks that share it.
     -> (t, {slot: {curve: 0..1, "vowel_pos": 0..4, "y1", "y2": -1..1}}); a slot that doesn't breathe is left out."""
     c = config(cfg)
     n = int(math.ceil(max(1.0, float(horizon)) / DT)) + 1
@@ -224,9 +238,10 @@ def conduct(cfg, tracks, horizon=HORIZON, clears=()):
         rows.append((sid, fx, _smooth((x + 0.3) / 0.9) * ROLE_W.get(role, 0.5)))
     if not rows:
         return t, {}
-    total = sum(r[2] for r in rows if r[2] is not None)
-    scale = BUDGET / np.maximum(BUDGET, total)
-    whole = np.minimum(1.0, total * scale / BUDGET)       # how deep the mix as a whole is breathing: the anchors follow it
+    budgeted = [r[2] for r in rows if r[2] is not None]
+    total, share = sum(budgeted), budget(len(budgeted))
+    scale = share / np.maximum(share, total)
+    whole = np.minimum(1.0, total * scale / share)       # how deep the mix as a whole is breathing: the anchors follow it
     out = {}
     for sid, fx, a in rows:
         cur = {}

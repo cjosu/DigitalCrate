@@ -14,7 +14,20 @@ Every loop runs on the strip's clock from bar 0 (startVoice), so a part's phase 
 import json
 import math
 
-LETTERS = "ABCDEFGH"
+MAX_SNAPS = 16                                                         # BL.MAX_SNAPS
+LETTERS = "".join(chr(65 + k) for k in range(MAX_SNAPS))               # BL.LETTERS: a snapshot's letter, A to P
+
+
+def section_label(sec, k):
+    """A section's letter (what the breath's clear points name): its label, else its place's letter."""
+    return sec.get("label") or LETTERS[k % len(LETTERS)]
+
+
+def section_name(sec, k):
+    """A section's name in the Live set (scenes, locators): the snapshot's own name when it has one (BL.short), else
+    its letter."""
+    nm = sec.get("name")
+    return nm.strip()[:24] if isinstance(nm, str) and nm.strip() else section_label(sec, k)
 BARS = (2, 4, 8, 16)                                                   # BL.BARS: a transition's length
 HOLDS = (4, 8, 16)                                                     # BL.HOLDS: auto's hold
 WINS = {"all": (0.0, 1.0), "first": (0.0, 0.5), "second": (0.5, 1.0), "cut": (0.5, 0.5)}  # BL.WINS
@@ -226,10 +239,11 @@ def strip_plan(sections, trans, hold, bpm):
                     s["out"] = (a, b + cut, L["style"], True) if L["win"] == "cut" else (a, b, L["style"], False)
                     s["end"] = s["out"][1]
             spans[si, sid] = s
-    labels = [sec.get("label") or LETTERS[k % 8] for k, sec in enumerate(sections)]
-    tl = [dict(start=starts[i] + hold * 4, end=starts[i + 1], bars=T[i]["bars"], label=f"{labels[i]} › {labels[i + 1]}",
+    labels = [section_label(sec, k) for k, sec in enumerate(sections)]
+    names = [section_name(sec, k) for k, sec in enumerate(sections)]
+    tl = [dict(start=starts[i] + hold * 4, end=starts[i + 1], bars=T[i]["bars"], label=f"{names[i]} › {names[i + 1]}",
                rows={r["id"]: dict(r, **T[i]["layers"].get(r["id"], {})) for r in rows[i]}) for i in range(n - 1)]
-    return dict(hold=hold, starts=starts, end=end, trans=tl, spans=spans, labels=labels)
+    return dict(hold=hold, starts=starts, end=end, trans=tl, spans=spans, labels=labels, names=names)
 
 
 def strip_lanes(spans, sig=lambda key: None):

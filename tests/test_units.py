@@ -922,6 +922,34 @@ def test_livecal_compares_a_strip_bounce_with_the_strip(tmp_path):
     assert r["worst"][0][0] == 5 and r["worst"][0][2] < 0.2
 
 
+def test_snapshot_letters_and_names_in_the_strip():
+    """Sixteen snapshots, lettered A to P as the page letters them (BL.LETTERS); a named one is called by its name in
+    the run's transitions, while its letter stays its label (what the breath's clear points name)."""
+    from digitalcrate.mix import strip as S
+    assert S.LETTERS == "ABCDEFGHIJKLMNOP" and S.MAX_SNAPS == 16
+    secs = [dict(order=[], roles={}, slots={}) for _ in range(16)]
+    secs[9]["name"], secs[10]["name"] = "Second chorus", "   "
+    assert [S.section_label(x, k) for k, x in enumerate(secs)] == list(S.LETTERS)
+    assert S.section_name(secs[9], 9) == "Second chorus" and S.section_name(secs[10], 10) == "K"
+    P = S.strip_plan(secs, [], 4, 100)
+    assert P["labels"] == list(S.LETTERS) and P["names"][9] == "Second chorus"
+    assert [t["label"] for t in P["trans"]][8:10] == ["I › Second chorus", "Second chorus › K"]
+
+
+def test_named_snapshots_name_the_scenes_and_locators(tmp_path, monkeypatch, stems_scratch):
+    """A snapshot with a name (sent as the section's name) names its scene and its locators; one without keeps its
+    letter."""
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    B = dict(B, name="Chorus")
+    r = stems.export("Unit named", 100, "C", [A, B, C], bars=8, reveal=False, layout="both")
+    ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit named" / r["als"])
+    assert [s.find("Name").get("Value") for s in ls.find("Scenes")] == ["A", "Chorus", "C"]
+    assert [l.find("Name").get("Value") for l in ls.iter("Locator")] == ["A", "Chorus", "C"]
+    r = stems.export("Unit named strip", 100, "C", [A, B, C], reveal=False, layout="strip", hold=4, trans=[])
+    ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit named strip" / r["als"])
+    assert [l.find("Name").get("Value") for l in ls.iter("Locator")] == ["A", "A › Chorus", "Chorus", "Chorus › C", "C"]
+
+
 def test_mashup_exports_the_strip_as_it_plays(tmp_path, monkeypatch, stems_scratch):
     """layout "strip": the play strip's run in the Arrangement. Clips where each part sounds, their loops in phase
     with bar 1; a second track where a slot's parts overlap; a Blend Utility first on every track, its Gain automated

@@ -117,6 +117,8 @@ input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2
 .snchip b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:5px;background:var(--panel);border:1px solid var(--line);font:600 11px ui-monospace,Menlo,monospace}
 .snchip.loose{border-style:dashed;color:var(--ink)}.snchip.on{background:none;color:var(--ink);border-color:var(--acc)}.snchip.on b{background:var(--acc);color:#000;border-color:var(--acc)}
 .sndot{width:7px;height:7px;border-radius:50%;background:var(--c)}.snsep{color:var(--mute)}
+.snname{max-width:14ch;overflow:hidden;text-overflow:ellipsis}.pbname{max-width:18ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.snchip.snren{padding:2px 4px;border:1px solid var(--acc);border-radius:6px}.snren input{width:16ch;font-size:12px;padding:1px 5px}
 .snbar button:disabled,#pb button:disabled{opacity:.4;cursor:default}
 .tag.hot{color:var(--acc);border-color:var(--acc);margin:0}
 /* playing the strip: the mixer at half width, twice. The left snapshot's slots, the right snapshot's slots, and the
@@ -315,11 +317,11 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .lypop{position:fixed;z-index:70;width:280px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:6px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .lypop>div:first-child{display:flex;gap:6px;align-items:center}.lypop [data-lypopx]{margin-left:auto}
 .trmenu label>span{white-space:nowrap}
-/* breath (docs/plans/breath.md): the mix's control in the top bar, a small device and menu per track */
+/* breath, shown as Spatial FX (docs/plans/spatial-fx.md): the mix's control in the top bar, a small device and menu per track */
 .mxbr{display:inline-flex;gap:5px;align-items:center}.mxbr input[type=range]{width:64px}.mxbr #bron.on{border-color:var(--acc);color:var(--acc)}
 .mxbr output{font:11px ui-monospace,Menlo,monospace;color:var(--mute);min-width:60px}.brclear{display:inline-flex;gap:2px}.brclear .tbtn{padding:1px 5px}
 .brdev{position:relative;flex:0 12 auto;min-width:24px;padding:1px}.brbtn{padding:2px 1px;letter-spacing:0;min-width:0;overflow:hidden;text-overflow:ellipsis}.brbtn::before{display:none}
-/* (Breath: lit or not says whether a knob is set, no dot; in a crowded row it gives way first, its name cut short) */
+/* (Spatial FX: lit or not says whether a knob is set, no dot; in a crowded row it gives way first, its name cut short) */
 .brmeter{display:inline-block;width:18px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--acc) calc(var(--v,0)*100%),var(--line) 0)}
 .brpop{position:absolute;z-index:60;top:100%;right:0;margin-top:4px;width:200px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:4px;font-size:12px;white-space:normal;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .brpop .trdev{border:0;padding:0}.brpop .trnum{flex:1;justify-content:space-between}.brpop .trdev.mxoff{opacity:.7}

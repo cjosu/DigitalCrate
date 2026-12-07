@@ -1851,7 +1851,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 // tab is first drawn.
 (function () {
   const BL = {};
-  BL.MAX_SNAPS = 8;
+  BL.MAX_SNAPS = 16;
   BL.BARS = [2, 4, 8, 16];                                                     // a transition's length
   BL.WINS = { all: [0, 1], first: [0, 0.5], second: [0.5, 1], cut: [0.5, 0.5] };  // when in it a layer changes
   BL.STYLES = ['filter', 'xfade'];
@@ -2397,7 +2397,31 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.duckOf = id => H.MX.duck[id] || (H.MX.duck[id] = { on: true, db: BL.DUCK.db });
   // ---------------------------------------------------------------- snapshots
 
-  BL.LETTERS = 'ABCDEFGH';
+  // a snapshot's letter, A to P (one per place, MAX_SNAPS of them)
+  BL.letter = i => String.fromCharCode(65 + i);
+  BL.LETTERS = Array.from({ length: BL.MAX_SNAPS }, (_, i) => BL.letter(i)).join('');
+  // its name, when it has one (double-click its chip, or ✎ rename): saved with it as `name`, none when cleared
+  BL.NAME_MAX = 24;
+  BL.nameOf = s => s && typeof s.name === 'string' ? s.name.trim().slice(0, BL.NAME_MAX) : '';
+  // how a snapshot is called in words (toasts, tooltips): its letter, and its name when it has one
+  BL.said = i => { const nm = BL.nameOf(H.MX.snaps[i]); return nm ? `${BL.LETTERS[i]} “${nm}”` : BL.LETTERS[i]; };
+  // its short label (the play strip, the Live set's scenes and locators): its name when it has one, else its letter
+  BL.short = i => BL.nameOf(H.MX.snaps[i]) || BL.LETTERS[i];
+  // the mixer as it is now, written into snapshot i: it keeps its name
+  BL.writeSnap = i => { const MX = H.MX, nm = BL.nameOf(MX.snaps[i]), s = BL.snapNow(); if (nm) s.name = nm; MX.snaps[i] = s; };
+  // renaming: {i, v} while a chip's name is being typed (kept across redraws)
+  BL.ren = null;
+  BL.renStart = i => {
+    const MX = H.MX; if (!MX.snaps[i]) return;
+    if (PB.on) { toast('close the play strip to rename a snapshot'); return; }
+    BL.ren = { i, v: BL.nameOf(MX.snaps[i]) }; H.draw();
+    const x = document.getElementById('snname'); if (x) { x.focus(); x.select(); }
+  };
+  BL.rename = (i, v) => {
+    const MX = H.MX, s = MX.snaps[i]; BL.ren = null;
+    if (s) { const nm = String(v || '').trim().slice(0, BL.NAME_MAX); if (nm) s.name = nm; else delete s.name; H.save(); }
+    H.draw();
+  };
   // the kinds of track, in the order the strip lists them, and their names there
   BL.KINDS = ['rack', 'drums', 'tops', 'bass', 'other', 'vocals', 'vox', 'oneshot', 'pad'];
   BL.KINDNAME = { rack: 'rack', drums: 'drums', tops: 'tops', bass: 'bass', other: 'other', vocals: 'vocals', vox: 'vox', oneshot: 'one-shot', pad: 'pad' };
@@ -2508,12 +2532,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // what was in the mixer when you went to a snapshot, and is in none of them: kept aside (a chip in the strip brings
   // it back), so going to a snapshot never loses work
   BL.unloose = async () => { const MX = H.MX, st = MX.loose; if (!st) return;
-    if (BL.keep()) toast(`your changes are kept in snapshot ${BL.LETTERS[MX.snapSel]}`);
+    if (BL.keep()) toast(`your changes are kept in snapshot ${BL.said(MX.snapSel)}`);
     const was = MX.on; if (was) H.play(false);
     MX.loose = null; await BL.put(st, null);
     if (was) H.play(true); H.save(); H.draw();
   };
-  BL.keep = () => { const MX = H.MX, i = MX.snapSel; if (!BL.changed()) return false; MX.snaps[i] = BL.snapNow(); return true; };
+  BL.keep = () => { const i = H.MX.snapSel; if (!BL.changed()) return false; BL.writeSnap(i); return true; };
   // (sliders don't redraw the strip: the note follows them)
   BL.markSnap = () => { const b = document.getElementById('snrep'), n = document.getElementById('snnote'); if (!b) return;
     const d = BL.changed(), L = BL.LETTERS[H.MX.snapSel];
@@ -2522,7 +2546,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   BL.capture = async () => {
     const MX = H.MX;
-    if (MX.snaps.length >= BL.MAX_SNAPS) { toast('8 snapshots at most: delete one first'); return false; }
+    if (MX.snaps.length >= BL.MAX_SNAPS) { toast(`${BL.MAX_SNAPS} snapshots at most: delete one first`); return false; }
     if (!MX.order.some(id => BL.audible(MX.slots[id]))) { toast('nothing to snapshot yet: 🎲 a part first'); return false; }
     if (MX.key === '' && MX.info && MX.info.key) MX.key = MX.info.key;   // the auto key is frozen
     const prev = MX.snaps[MX.snaps.length - 1], snap = BL.snapNow();
@@ -2537,7 +2561,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // bring a snapshot back into the mixer, as opening a saved combination does
   BL.recall = async i => {
     const MX = H.MX; if (!MX.snaps[i]) return;
-    if (i !== MX.snapSel && BL.keep()) toast(`your changes are kept in snapshot ${BL.LETTERS[MX.snapSel]}`);
+    if (i !== MX.snapSel && BL.keep()) toast(`your changes are kept in snapshot ${BL.said(MX.snapSel)}`);
     // while playing: what plays carries on until the snapshot is ready, then it comes in on the next bar line
     let live = false;
     if (MX.on && H.liveQueue) {
@@ -2557,7 +2581,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     H.save(); H.draw();
     if (lost) {
       const t = document.getElementById('toast');
-      t.innerHTML = `snapshot ${BL.LETTERS[i]} is in the mixer; what was there wasn't in any snapshot: it is kept under “✎ not in a snapshot” <button id="snundo">undo</button>`;
+      t.innerHTML = `snapshot ${esc(BL.said(i))} is in the mixer; what was there wasn't in any snapshot: it is kept under “✎ not in a snapshot” <button id="snundo">undo</button>`;
       t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 15000);
       document.getElementById('snundo').onclick = async () => {
         t.hidden = true; const on = MX.on; if (on) H.play(false);
@@ -2566,7 +2590,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     }
   };
 
-  BL.replace = i => { const MX = H.MX; if (!MX.snaps[i]) return; MX.snaps[i] = BL.snapNow(); H.save(); H.draw(); };
+  BL.replace = i => { const MX = H.MX; if (!MX.snaps[i]) return; BL.writeSnap(i); H.save(); H.draw(); };
 
   // a new order of the snapshots: a transition stays with the two snapshots it joins when they are still neighbors,
   // in that order; a new pair of neighbors starts afresh (as after a delete)
@@ -2579,7 +2603,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.move = (from, to) => {
     const MX = H.MX, n = MX.snaps.length; if (!MX.snaps[from] || to < 0 || to >= n || to === from) return;
     if (PB.on) { toast('close the play strip to change the order'); return; }
-    BL.keep();
+    BL.keep(); BL.ren = null;
     const before = MX.snaps.slice(), sel = MX.snaps[MX.snapSel], [s] = MX.snaps.splice(from, 1);
     MX.snaps.splice(to, 0, s); retrans(MX, before);
     if (sel) MX.snapSel = MX.snaps.indexOf(sel);
@@ -2592,16 +2616,19 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (PB.on) { toast('close the play strip first'); return; }
     if (i === MX.snapSel) BL.keep();   // (what you changed on it goes with the copy too)
     const before = MX.snaps.slice(), copy = JSON.parse(JSON.stringify(MX.snaps[i])), onward = MX.trans[i];
+    delete copy.name;   // (the copy is a new snapshot: its letter until you name it)
+    BL.ren = null;
     MX.snaps.splice(i + 1, 0, copy); retrans(MX, before);
     if (onward && MX.trans[i + 1]) MX.trans[i + 1] = onward;   // (the way on from the original is now the way on from its copy)
     if (MX.snapSel != null && MX.snapSel > i) MX.snapSel += 1;
     if (MX.snapSel === i) { MX.snapSel = i + 1; H.save(); H.draw(); }   // (the mixer already holds it)
     else await BL.recall(i + 1);
-    toast(`snapshot ${BL.LETTERS[i + 1]} is a copy of ${BL.LETTERS[i]}: what you change now is kept in ${BL.LETTERS[i + 1]}`);
+    toast(`snapshot ${BL.LETTERS[i + 1]} is a copy of ${BL.said(i)}: what you change now is kept in ${BL.LETTERS[i + 1]}`);
   };
 
   BL.remove = i => {
     const MX = H.MX; if (!MX.snaps[i]) return;
+    BL.ren = null;
     MX.snaps.splice(i, 1);
     MX.trans.splice(Math.min(i, MX.trans.length - 1), 1);
     if (i > 0 && i < MX.snaps.length) MX.trans[i - 1] = { bars: 8, layers: {} };   // its two neighbours are a new pair
@@ -2617,11 +2644,18 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const g = sum(i).kinds;
       return g.length ? g.map(k => `<span class="snk"><span class="sndot" style="--c:var(${BL.STEMVAR[k.stem] || '--mute'})"></span>${BL.KINDNAME[k.stem] || esc(k.stem)}${k.n > 1 ? `<i>${k.n}</i>` : ''}</span>`).join('') : '<span class="sub">same</span>';
     };
-    const tip = i => `bring snapshot ${L[i]} back into the mixer` + (i ? `\n${sum(i).lines.join('\n') || `the same as ${L[i - 1]}`}` : '');
+    const tip = i => `bring snapshot ${BL.said(i)} back into the mixer · double-click to rename it` + (i ? `\n${sum(i).lines.join('\n') || `the same as ${BL.said(i - 1)}`}` : '');
+    // a named chip shows its name in place of what changed (that stays in its tooltip), so 16 of them still fit
+    const chip = i => { const nm = BL.nameOf(MX.snaps[i]);
+      if (BL.ren && BL.ren.i === i) {
+        setTimeout(() => { const x = document.getElementById('snname'); if (x && document.activeElement !== x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } }, 0);
+        return `<span class="snchip on snren"><b>${L[i]}</b><input id="snname" data-snname="${i}" maxlength="${BL.NAME_MAX}" value="${esc(BL.ren.v)}" placeholder="name (empty: just ${L[i]})" aria-label="Snapshot ${L[i]} name" title="Enter keeps the name, Esc leaves it as it was"></span>`;
+      }
+      return `<button class="snchip${sel === i ? ' on' : ''}${MX.snapNext === i ? ' next' : ''}${nm ? ' named' : ''}" draggable="true" data-sn="${i}" title="${esc(tip(i))}"><b>${L[i]}</b>${nm ? `<span class="snname">${esc(nm)}</span>` : label(i)}</button>`; };
     return `<div class="snbar" id="snbar"><span class="snlab">snapshots</span><span class="snchips">${MX.snaps.map((s, i) =>
-      `<span class="sncell">${i ? '<span class="snsep">›</span>' : ''}<button class="snchip${sel === i ? ' on' : ''}${MX.snapNext === i ? ' next' : ''}" draggable="true" data-sn="${i}" title="${esc(tip(i))}"><b>${L[i]}</b>${label(i)}</button></span>`).join('')}
+      `<span class="sncell">${i ? '<span class="snsep">›</span>' : ''}${chip(i)}</span>`).join('')}
      ${MX.loose ? `<span class="snsep">·</span><button class="snchip loose" id="snloose" title="what was in the mixer when you went to a snapshot, and isn't in any of them: click to bring it back (📸 then makes it a snapshot)"><b>✎</b>not in a snapshot</button>` : ''}</span>
-     ${sel != null && sel < n ? `<button class="tbtn" id="snrep" title="write what is playing now over snapshot ${L[sel]}">↻ replace ${L[sel]}</button><button class="tbtn" id="sndup" title="a copy of snapshot ${L[sel]} right after it, to build on" ${n >= BL.MAX_SNAPS ? 'disabled' : ''}>⧉ duplicate</button><button class="tbtn" id="snleft" title="move snapshot ${L[sel]} one place earlier (or drag a snapshot to its place)" ${sel ? '' : 'disabled'}>◂</button><button class="tbtn" id="snright" title="move snapshot ${L[sel]} one place later" ${sel < n - 1 ? '' : 'disabled'}>▸</button><button class="tbtn" id="sndel" title="delete snapshot ${L[sel]}">🗑</button>` : ''}
+     ${sel != null && sel < n ? `<button class="tbtn" id="snrep" title="write what is playing now over snapshot ${esc(BL.said(sel))}">↻ replace ${L[sel]}</button><button class="tbtn" id="snren" title="name snapshot ${L[sel]} (or double-click its chip): the name shows on its chip, in the play strip and in the Live set">✎ rename</button><button class="tbtn" id="sndup" title="a copy of snapshot ${L[sel]} right after it, to build on" ${n >= BL.MAX_SNAPS ? 'disabled' : ''}>⧉ duplicate</button><button class="tbtn" id="snleft" title="move snapshot ${L[sel]} one place earlier (or drag a snapshot to its place)" ${sel ? '' : 'disabled'}>◂</button><button class="tbtn" id="snright" title="move snapshot ${L[sel]} one place later" ${sel < n - 1 ? '' : 'disabled'}>▸</button><button class="tbtn" id="sndel" title="delete snapshot ${L[sel]}">🗑</button>` : ''}
      <button class="tbtn" id="sncap" title="keep every slot as it is now, as the next snapshot">📸 snapshot</button><span class="sub" id="snnote"></span><span style="flex:1"></span>
      ${n ? '<span class="sub">tempo and key belong to the strip</span>' : ''}<button class="pill" id="snplay" title="play the snapshots side by side and move from one to the next" ${n < 2 ? 'disabled' : ''}>▶ play strip</button></div>`;
   };
@@ -2763,7 +2797,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const info = await Promise.all([infoOf(A), infoOf(B)]);
     if (my !== PB.seq) return null;
     if (!info[0] || !info[1]) {
-      toast(`could not load ${BL.LETTERS[i]} and ${BL.LETTERS[i + 1]}: the server did not answer, try again`);
+      toast(`could not load ${BL.said(i)} and ${BL.said(i + 1)}: the server did not answer, try again`);
       PB.ready = PB.rows.length > 0 && !!PB.T;   // what was playing still is
       return false;
     }
@@ -2927,8 +2961,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const arrows = () => {
     const MX = H.MX, LT = BL.LETTERS, i = PB.i, more = !!MX.snaps[i + 2], n = canNext();
     return {
-      next: [n, n ? 'pill' : 'tbtn', more ? `${LT[i + 1]} · ${LT[i + 2]} ▶` : `${LT[i + 1]} is last`],
-      prev: [canPrev(), 'tbtn', i > 0 ? `◀ ${LT[i - 1]} · ${LT[i]}` : '◀'],
+      next: [n, n ? 'pill' : 'tbtn', more ? `${esc(BL.short(i + 1))} · ${esc(BL.short(i + 2))} ▶` : `${esc(BL.short(i + 1))} is last`],
+      prev: [canPrev(), 'tbtn', i > 0 ? `◀ ${esc(BL.short(i - 1))} · ${esc(BL.short(i))}` : '◀'],
     };
   };
 
@@ -3032,9 +3066,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const statText = () => {
     const ph = PB.ph; if (!PB.auto || !ph || !PB.T) return '';
     const L = barL(), now = AC.currentTime, LT = BL.LETTERS, cl = (b, n) => Math.max(1, Math.min(n, b));
-    if (ph.kind === 'hold') return `holding ${LT[PB.i]} · bar ${cl(Math.floor((now - ph.from) / L) + 1, PB.hold)} of ${PB.hold}`;
+    if (ph.kind === 'hold') return `holding ${esc(BL.short(PB.i))} · bar ${cl(Math.floor((now - ph.from) / L) + 1, PB.hold)} of ${PB.hold}`;
     const n = PB.T.bars;
-    return `moving to ${LT[PB.i + 1]} · bar ${cl(Math.floor(ph.m0 * n + (now - ph.from) / L) + 1, n)} of ${n}`;
+    return `moving to ${esc(BL.short(PB.i + 1))} · bar ${cl(Math.floor(ph.m0 * n + (now - ph.from) / L) + 1, n)} of ${n}`;
   };
 
   // update the open view in place: never redraw while a slider is being dragged
@@ -3124,7 +3158,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (!PB.on) return false;
     const MX = H.MX, LT = BL.LETTERS, i = PB.i;
     const key = MX.key || (PB.info[0] || {}).key || 'auto';
-    const chips = MX.snaps.map((s, k) => `${k ? '<span class="snsep">›</span>' : ''}<button class="snchip${k === i || k === i + 1 ? ' on' : ''}" data-pbsn="${k}"><b>${LT[k]}</b></button>`).join('');
+    const chips = MX.snaps.map((s, k) => { const nm = BL.nameOf(s);
+      return `${k ? '<span class="snsep">›</span>' : ''}<button class="snchip${k === i || k === i + 1 ? ' on' : ''}" data-pbsn="${k}"${nm ? ` title="${esc(BL.said(k))}"` : ''}><b>${LT[k]}</b>${nm ? `<span class="snname">${esc(nm)}</span>` : ''}</button>`; }).join('');
+    const pbName = k => { const nm = BL.nameOf(MX.snaps[k]); return nm ? `<span class="pbname">${esc(nm)}</span>` : ''; };
     const hold = BL.HOLDS.map(n => `<option value="${n}"${n === PB.hold ? ' selected' : ''}>${n} bars</option>`).join('');
     const ready = PB.ready && PB.T, w = ready ? sideWords() : ['going out', 'coming in'], ar = arrows();
     const btn = (id, [on, cls, txt]) => `<button class="${cls}" id="${id}"${on ? '' : ' disabled'}>${txt}</button>`;
@@ -3149,9 +3185,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      </div>
      <div class="pbscroll"><div class="pbgrid">
       <div class="pb3" style="margin-bottom:6px">
-       <div class="pbside">${btn('pbprev', ar.prev)}<b class="pbletter${w[0] === 'silent' ? ' idle' : ''}">${LT[i]}</b><span class="sub">${w[0]}</span></div>
+       <div class="pbside">${btn('pbprev', ar.prev)}<b class="pbletter${w[0] === 'silent' ? ' idle' : ''}">${LT[i]}</b>${pbName(i)}<span class="sub">${w[0]}</span></div>
        <div class="snlab" style="text-align:center;align-self:center">transition</div>
-       <div class="pbside r"><span class="sub">${w[1]}</span><b class="pbletter${w[1] === 'next' ? ' idle' : ''}">${LT[i + 1]}</b>${btn('pbnext', ar.next)}</div>
+       <div class="pbside r"><span class="sub">${w[1]}</span>${pbName(i + 1)}<b class="pbletter${w[1] === 'next' ? ' idle' : ''}">${LT[i + 1]}</b>${btn('pbnext', ar.next)}</div>
       </div>
       ${rows}
      </div></div>
@@ -3182,7 +3218,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const MX = H.MX;
       if (ds.mxduckon) { const d = BL.duckOf(ds.mxduckon); d.on = d.on === false; H.apply(ds.mxduckon); H.save(); H.draw(); return; }
       if (t.id === 'sncap') { BL.capture(); return; }
-      if (ds.sn != null) { BL.recall(+ds.sn); return; }
+      if (ds.sn != null) {   // a click brings it back, a double-click renames it
+        const i = +ds.sn; clearTimeout(BL.snClick);
+        if (e.detail > 1) { BL.renStart(i); return; }
+        // (clicking the one you are on drops its changes: wait to see it is not the first click of a double-click)
+        if (i === MX.snapSel && BL.changed()) { BL.snClick = setTimeout(() => BL.recall(i), 350); return; }
+        BL.recall(i); return;
+      }
+      if (t.id === 'snren') { BL.renStart(MX.snapSel); return; }
       if (t.id === 'snloose' || t.closest('#snloose')) { BL.unloose(); return; }
       if (t.id === 'snrep') { BL.replace(MX.snapSel); return; }
       if (t.id === 'sndel') { BL.remove(MX.snapSel); return; }
@@ -3203,7 +3246,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       // read the hand's value first: switching auto off repaints the sliders
       if (t.id === 'pbm') { const v = +t.value / 100; if (PB.auto) PB.setAuto(false); PB.setMaster(v); return; }
       if (ds.pbpos) { const v = +t.value / 100; if (PB.auto) PB.setAuto(false); PB.setHand(ds.pbpos, v); return; }
+      if (t.id === 'snname' && BL.ren) BL.ren.v = t.value;
     });
+    // a snapshot's name: Enter keeps it, Esc leaves it as it was, clicking elsewhere keeps it
+    L.addEventListener('keydown', e => {
+      if (e.target.id !== 'snname' || !BL.ren) return;
+      if (e.key === 'Enter') { e.preventDefault(); BL.rename(BL.ren.i, e.target.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); BL.ren = null; H.draw(); }
+    });
+    L.addEventListener('focusout', e => { if (e.target.id === 'snname' && BL.ren && e.target.isConnected) BL.rename(BL.ren.i, e.target.value); });
     L.addEventListener('change', e => {
       if (st.tab !== 'M') return;
       const t = e.target, ds = t.dataset || {};
@@ -3219,9 +3270,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   window.BLEND = BL;
 })();
 // ---------- end of stem blends
-// ---------- 🌫 breath: slow obscuring effects on the mashup's tracks (docs/plans/breath.md). Each track has its own
-// knobs, set by hand like its reverb or delay: Hall, Distance, Wall, Width, Vowel and Shadow, all neutral until set
-// (the sound as it is). Breathing is optional, for the whole mix: one conductor moves every track's knobs slowly
+// ---------- 🌫 breath, shown as Spatial FX (its movement: spatial modulation, "Modulate"): slow obscuring effects on
+// the mashup's tracks (docs/plans/spatial-fx.md; the code, the data and saved mixes keep the name breath). Each track
+// has its own knobs, set by hand like its reverb or delay: Hall, Distance, Wall, Width, Vowel and Shadow, all
+// neutral until set (the sound as it is). Breathing is optional, for the whole mix: one conductor moves every track's knobs slowly
 // between dry and where they are set, a few tracks at a time. mix/breath.py is the same maths for the Live set: the
 // two agree number for number.
 // A track with a knob set gets a breath stage between its chain's input and its EQ (BLEND.mkChain's core): the
@@ -3241,15 +3293,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     hall: 'how much of the track sits under a long dark hall (its consonants smear, it goes far back)',
     dist: 'further away: the highs above 1 kHz down (to -9 dB) and the level a little (to -2.5 dB)',
     wall: 'a gentle low-pass, as if through a wall: from above hearing down to 1.5 kHz at 60%, never below 1.1 kHz',
-    width: 'narrower toward mono (100% is the track as it is); while the mix breathes its place in the stereo field wanders a little too',
-    vowel: 'soft formant peaks of a vowel (it drifts between vowels while the mix breathes); on a voice with vibrato it can bring the vibrato forward',
+    width: 'narrower toward mono (100% is the track as it is); while the mix modulates its place in the stereo field wanders a little too',
+    vowel: 'soft formant peaks of a vowel (it drifts between vowels while the mix modulates); on a voice with vibrato it can bring the vibrato forward',
     shadow: 'a copy of the part stretched into a wordless wash, under it (stem tracks)',
   };
   BR.ROLE_FX = { vocals: ['sub', 'wall', 'space', 'shadow'], vox: ['sub', 'wall', 'space'], other: ['sub', 'space'], pad: ['sub', 'space'],
     oneshot: ['sub', 'space'], tops: ['sub'], bass: ['sub'], drums: ['sub'], rack: ['sub'] };   // (an older mix's effects by kind)
   BR.ROLE_W = { vocals: 1.0, vox: 0.85, other: 0.6, pad: 0.6, oneshot: 0.6, tops: 0.4 };
   BR.ANCHORS = ['bass', 'drums', 'rack'];
-  const K = BR.K = { DT: 1, RATE: 0.02, INTRO_DRY: 8, INTRO: 60, CLEAR_IN: 45, CLEAR_OUT: 60, BUDGET: 1.25, DEPTH: 0.8, SWING: 1, ANCHOR: 0.12,
+  const K = BR.K = { DT: 1, RATE: 0.02, INTRO_DRY: 8, INTRO: 60, CLEAR_IN: 45, CLEAR_OUT: 60, BUDGET: 1.25, BUDGET_N: 7, BUDGET_P: 0.8, BUDGET_MAX: 5, DEPTH: 0.8, SWING: 1, ANCHOR: 0.12,
     HORIZON: 3600, SUB_WET: 0.6, SUB_SHELF: -9, SUB_LEVEL: -2.5, WALL_TOP: 30000, WALL_HZ: 1500, WALL_AT: 0.6, WALL_FLOOR: 1100,
     WALL_BODY: 1, WALL_LEVEL: -1, WALL_Q: 0.6, BODY_HZ: 350, BODY_Q: 0.8, SHELF_HZ: 1000, VOWEL_DB: [4.5, 3.5, 2.5], VOWEL_Q: 2,
     SPACE_NARROW: 0.5, SPACE_BAL: 0.35, SHADOW_GAIN: 0.5 };
@@ -3310,6 +3362,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     for (const [c, dry] of clears || []) e *= t < c ? 1 - smooth((t - (c - K.CLEAR_IN)) / K.CLEAR_IN) : t < c + dry ? 0 : smooth((t - c - dry) / K.CLEAR_OUT);
     return e;
   };
+  // how much "deep" n budgeted breathing tracks share (mix/breath.budget): BUDGET up to BUDGET_N, then growing slower than n
+  BR.budget = n => Math.min(K.BUDGET_MAX, K.BUDGET * Math.max(1, n / K.BUDGET_N) ** K.BUDGET_P);
   // every breathing track's curves on the 1 s grid, 0 (dry) .. 1 (at its knobs): {n, cur: {slot: {curve: Float64Array, vowel_pos, y1, y2}}}
   BR.conduct = (cfg, tracks, horizon = K.HORIZON, clears = []) => {
     const c = BR.config(cfg), n = Math.ceil(Math.max(1, horizon) / K.DT) + 1, seed = c.seed, cur = {};
@@ -3326,9 +3380,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       rows.push({ sid, fx, a });
     }
     if (!rows.length) return { n, cur };
-    const total = new Float64Array(n), scale = new Float64Array(n), whole = new Float64Array(n);
+    const total = new Float64Array(n), scale = new Float64Array(n), whole = new Float64Array(n), share = BR.budget(rows.filter(r => r.a).length);
     for (const r of rows) if (r.a) for (let i = 0; i < n; i++) total[i] += r.a[i];
-    for (let i = 0; i < n; i++) { scale[i] = K.BUDGET / Math.max(K.BUDGET, total[i]); whole[i] = Math.min(1, total[i] * scale[i] / K.BUDGET); }
+    for (let i = 0; i < n; i++) { scale[i] = share / Math.max(share, total[i]); whole[i] = Math.min(1, total[i] * scale[i] / share); }
     for (const { sid, fx, a } of rows) {
       const o = {};
       if (!a) {   // an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share of it was)
@@ -3665,12 +3719,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BR.topHTML = () => {
     const MX = H().MX, c = BR.config(MX.breath), L = BL.LETTERS, n = (MX.snaps || []).length, sw = pct(BR.swing(c));
     const clear = c.clear !== null ? c.clear : n > 1 ? [L[n - 1]] : [];
-    return `<span class="mxbr${c.on ? ' on' : ''}" title="breathing: every track's breath knobs (Hall, Distance, Wall, Width, Vowel, Shadow: on each track's Breath) move slowly between dry and where you set them, a few tracks at a time, starting dry. Off, they stay where you set them">
-      <button id="bron" class="${c.on ? 'on' : ''}" aria-pressed="${c.on}">Breathe ${c.on ? 'on' : 'off'}</button>${c.on ? `
-      <input type="range" id="brdepth" min="0" max="100" step="5" value="${sw}" aria-label="Breathing depth" title="how far below your settings it breathes: ${sw}% (100%: down to dry)">
-      <button id="brseed" class="tbtn" title="other weather: the same knobs, breathing at other times (weather ${c.seed})">🎲</button>
-      ${n > 1 ? `<span class="brclear" title="clear at: dry by the time the strip reaches these snapshots, and through their hold">${MX.snaps.map((_, i) => i ? `<button class="tbtn${clear.includes(L[i]) ? ' on' : ''}" data-brclear="${L[i]}" title="clear at ${L[i]}">${L[i]}</button>` : '').join('')}</span>` : ''}
-      <button id="brskip" class="tbtn" title="move the mixer's breathing on a minute (it starts dry: to hear it without waiting)">+1 min</button>
+    return `<span class="mxbr${c.on ? ' on' : ''}" title="spatial modulation: every track's Spatial FX knobs (Hall, Distance, Wall, Width, Vowel, Shadow: on each track's Spatial FX) move slowly between dry and where you set them, a few tracks at a time, starting dry. Off, they stay where you set them">
+      <button id="bron" class="${c.on ? 'on' : ''}" aria-pressed="${c.on}">Modulate ${c.on ? 'on' : 'off'}</button>${c.on ? `
+      <input type="range" id="brdepth" min="0" max="100" step="5" value="${sw}" aria-label="Modulation depth" title="how far below your settings it modulates: ${sw}% (100%: down to dry)">
+      <button id="brseed" class="tbtn" title="other weather: the same knobs, modulating at other times (weather ${c.seed})">🎲</button>
+      ${n > 1 ? `<span class="brclear" title="clear at: dry by the time the strip reaches these snapshots, and through their hold">${MX.snaps.map((_, i) => i ? `<button class="tbtn${clear.includes(L[i]) ? ' on' : ''}" data-brclear="${L[i]}" title="clear at ${esc(BL.said(i))}">${L[i]}</button>` : '').join('')}</span>` : ''}
+      <button id="brskip" class="tbtn" title="move the mixer's modulation on a minute (it starts dry: to hear it without waiting)">+1 min</button>
       <output id="brnow"></output>` : ''}</span>`;
   };
   // a track's Breath: lit when a knob is set, a meter of how far it breathes now; its menu has the knobs, each a
@@ -3679,12 +3733,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const MX = H().MX, TR = window.TRACKS, p = MX.slots[id], k = BR.track(MX.breath, id, H().role(id)), set = BR.setOn(id), open = MX.brOpen === id;
     const stem = p && p.track != null && !BL.isRack(p) && !BL.isShot(p);
     const knobs = BR.KNOBS.filter(n => n !== 'shadow' || stem || set.includes('shadow'));
-    const pop = open ? `<div class="brpop" role="dialog" aria-label="Breath on this track">
+    const pop = open ? `<div class="brpop" role="dialog" aria-label="Spatial FX on this track">
       ${knobs.map(n => `<div class="trdev${set.includes(n) ? '' : ' mxoff'}" data-dev="br${n}">${TR.num(id, 'br' + n, BR.NAME[n])}</div>`).join('')}
-      <div class="brrow"><button type="button" class="trtoggle" data-brbreathe="${id}" aria-pressed="${k.breathe}" title="when the mix breathes, this track's knobs breathe with it; off, they stay where you set them">Breathes</button>
-      <button type="button" class="tbtn" data-brdef="${id}" title="every breath knob back to neutral: the track as it is">reset</button></div></div>` : '';
+      <div class="brrow"><button type="button" class="trtoggle" data-brbreathe="${id}" aria-pressed="${k.breathe}" title="when the mix modulates, this track's knobs move with it; off, they stay where you set them">Modulates</button>
+      <button type="button" class="tbtn" data-brdef="${id}" title="every Spatial FX knob back to neutral: the track as it is">reset</button></div></div>` : '';
     const say = set.length ? set.map(n => `${BR.NAME[n]} ${BR.say(n, k[n])}`).join(', ') : 'nothing set';
-    return `<div class="trdev brdev${set.length ? '' : ' mxoff'}" data-dev="breath"><button type="button" class="trtoggle brbtn" data-mxbr="${id}" aria-expanded="${open}" aria-pressed="${set.length > 0}" title="Breath on this track: ${say}. Click for its knobs">Breath</button>${BR.config(MX.breath).on ? `<i class="brmeter" data-brm="${id}"></i>` : ''}${pop}</div>`;   // (the meter while the mix breathes)
+    return `<div class="trdev brdev${set.length ? '' : ' mxoff'}" data-dev="breath"><button type="button" class="trtoggle brbtn" data-mxbr="${id}" aria-expanded="${open}" aria-pressed="${set.length > 0}" title="Spatial FX on this track: ${say}. Click for its knobs">Spatial FX</button>${BR.config(MX.breath).on ? `<i class="brmeter" data-brm="${id}"></i>` : ''}${pop}</div>`;   // (the meter while the mix breathes)
   };
   BR.paint = S => {
     const out = document.getElementById('brnow'), tracks = (BR.now || {}).tracks || {}, deep = P => Math.max(0, ...Object.values(P.q));
@@ -3716,7 +3770,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   });
   document.addEventListener('input', e => {
     const t = e.target;
-    if (t && t.id === 'brdepth') t.title = `how far below your settings it breathes: ${t.value}% (100%: down to dry)`;
+    if (t && t.id === 'brdepth') t.title = `how far below your settings it modulates: ${t.value}% (100%: down to dry)`;
   });
   window.BREATH = BR;
 })();
@@ -5874,7 +5928,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    finally{MX._saving=false;draw()}
    return}
   if(t.id==='mxaskno'){MX.ask=null;draw();return}
-  if(t.id==='mxexport'){BLEND.keep();const now=BLEND.snapNow(),L8='ABCDEFGH',secs=(MX.snaps||[]).length?MX.snaps.map((sn,k)=>({label:L8[k],order:sn.order,roles:sn.roles,slots:sn.slots,duck:sn.duck||MX.duck||{}})):[{label:MX.name||'Mashup',order:now.order,roles:now.roles,slots:Object.fromEntries(Object.entries(now.slots||{}).map(([id,p])=>[id,p&&MX.slots[id]&&MX.slots[id].solo?Object.assign({},p,{solo:true}):p])),duck:MX.duck||{}}];  // (solo isn't saved with a mix: sent as it is now)
+  if(t.id==='mxexport'){BLEND.keep();const now=BLEND.snapNow(),secs=(MX.snaps||[]).length?MX.snaps.map((sn,k)=>({label:BLEND.LETTERS[k],...(BLEND.nameOf(sn)?{name:BLEND.nameOf(sn)}:{}),order:sn.order,roles:sn.roles,slots:sn.slots,duck:sn.duck||MX.duck||{}})):[{label:MX.name||'Mashup',order:now.order,roles:now.roles,slots:Object.fromEntries(Object.entries(now.slots||{}).map(([id,p])=>[id,p&&MX.slots[id]&&MX.slots[id].solo?Object.assign({},p,{solo:true}):p])),duck:MX.duck||{}}];  // (solo isn't saved with a mix: sent as it is now)
    const name=(MX.name||'').trim()||`Mashup ${new Date().toISOString().slice(0,10)}`;let exTo=null;
    t.disabled=true;t.textContent='where to save…';  // (said at once: the dialog is another window, and may open behind this one)
    try{const w=await api('api/stems/exportas',{name});if(w.to==null){draw();return}exTo=w.to}catch(err){toast('export: '+err.message);draw();return}  // (the Mac's save dialog, at the usual place and name: Enter keeps them)

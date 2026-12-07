@@ -1,4 +1,9 @@
-# Plan: Breath, slow obscuring effects in Mashup
+# Plan: Spatial FX, slow obscuring effects in Mashup
+
+Naming: on the page the feature is **Spatial FX** and its slow movement across the mix is **spatial modulation**
+(the top bar's `Modulate` switch). It was called Breath, and the code, the saved state (`breath`, `v: 2`), the CSS
+classes and data attributes, and `mix/breath.py` keep that name, so older mixes load unchanged. Below, "breathing"
+is the conductor's word for modulating.
 
 Status: built (browser, strip, server shadow, Live export); the effects are per-track knobs, and breathing is an
 option for the whole mix. Not yet listened to in the app, and the Live mapping not yet checked by a bounce. It builds on the mixer's effects and the play strip
@@ -10,12 +15,12 @@ Slow obscuring effects on a mashup's tracks: a voice under a dark hall, further 
 soft vowel peaks, or with a smooth stretched shadow of it underneath. Each is a knob on the track, set by hand like
 its reverb or delay, neutral until you set it.
 
-Then, optionally, the mix **breathes**: the tracks drift very slowly away and come back, each knob moving between
+Then, optionally, the mix **modulates** (it breathes): the tracks drift very slowly away and come back, each knob moving between
 dry and where you set it over minutes, never faster than 2% of its setting a second. The hard part is not the effects
 but restraint. One conductor for the whole mix decides when each track breathes, so only one or two things are deep
 at any moment, the voices rather than the low anchors, and the mix is dry where you want it heard bare.
 
-At first Breath was one switch for the whole mix that turned every track's effects on by its kind. It is now the
+At first Spatial FX (then Breath) was one switch for the whole mix that turned every track's effects on by its kind. It is now the
 knobs, so each effect is something you set rather than something switched on wholesale; the conductor modulates your
 settings instead of replacing them.
 
@@ -32,7 +37,7 @@ It comes from an offline prototype on one long mashup. What worked there, by ear
 
 ## What you see
 
-**On each track:** a `Breath` device in its effects row, beside Reverb, lit when a knob is set, with a meter of how far
+**On each track:** a `Spatial FX` device in its effects row, beside Reverb, lit when a knob is set, with a meter of how far
 it breathes now. Clicking it opens its knobs, each a number like the track's reverb (drag, type, double-click to
 reset), all neutral to begin with:
 
@@ -45,12 +50,12 @@ reset), all neutral to begin with:
 | Vowel | 0..100% | bells +4.5, +3.5, +2.5 dB at the vowel's formants ("a" when held) | 0% |
 | Shadow | 0..100% (stem tracks) | the shadow at -6 dB under the part | 0% |
 
-Then `Breathes` (whether this track breathes when the mix does; on by default) and `reset` (every knob neutral).
+Then `Modulates` (whether this track breathes when the mix modulates; on by default) and `reset` (every knob neutral).
 
 Hall and Distance are two knobs for what the prototype linked one to one: a hall without darkening is useful by
 hand. While the mix breathes they ride one curve, so they still recede together.
 
-**On the mix (the top bar):** `Breathe off` / `Breathe on`. When on: a depth slider (100% to begin with: how far
+**On the mix (the top bar):** `Modulate off` / `Modulate on`. When on: a depth slider (100% to begin with: how far
 below your settings it breathes, 100% down to dry), a die for other weather (a new seed: the same knobs breathing
 at other times), the snapshot letters to clear at (only with two or more snapshots; none chosen means the last one),
 `+1 min` (moves the mixer's breath clock on a minute, to hear it without waiting; not saved) and a readout of what is
@@ -77,9 +82,24 @@ ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On 
 1. **Desire.** Three slow sines (periods 90 to 280 s, the slowest loudest), seeded by the mix's seed and the slot id,
    then `smoothstep((x + 0.3) / 0.9)`: dry about a third of the time, fully wanting now and then. Times the kind's
    weight.
-2. **Budget.** The desires of all breathing tracks are summed; if the sum passes 1.25 (one track fully deep plus a
-   quarter), every one is scaled down by the same factor. With the curves' contrast this keeps it to one deep track
-   most of the time, rarely two, never three (checked over many seeds).
+2. **Budget.** The desires of all breathing tracks are summed; if the sum passes the budget, every one is scaled
+   down by the same factor. The budget is 1.25 (one track fully deep plus a quarter) for up to 7 budgeted tracks (the
+   voices and parts, not the anchors), then grows slower than their number: `1.25 × (n / 7)^0.8`, at most 5
+   (`budget(n)` in mix/breath.py, `BREATH.budget` on the page). Up to 7 tracks this keeps it to one deep track most
+   of the time, rarely two, never three (checked over many seeds), as it always did.
+
+   A fixed 1.25 starved a big mix: with 32 tracks breathing each moved at most about a tenth of its knobs, which is
+   not heard. A budget growing with the count (linearly) would let a third of a big mix go deep at once: mud. Grown
+   sublinearly, each track still moves audibly while the share of the mix that is deep at once falls as tracks are
+   added (about a sixth of 7 tracks, an eighth of 32), and the cap keeps a very big mix from going deep everywhere.
+   Each track's deepest over a half hour (the median of tracks across seeds; the lowest in brackets):
+
+   | Budgeted tracks | Budget | Deepest before | Deepest now | Most deep (> 0.4) at once |
+   | --- | --- | --- | --- | --- |
+   | 3 | 1.25 | 0.59 (0.56) | 0.59 (0.56) | 2 |
+   | 7 | 1.25 | 0.51 (0.27) | 0.51 (0.27) | 2 |
+   | 16 | 2.42 | 0.23 (0.10) | 0.44 (0.20) | 4 |
+   | 32 | 4.22 | 0.11 (0.05) | 0.36 (0.18) | 4 |
 3. **Envelope.** Dry for the first 8 s, then a 60 s S-curve in. Before each clear point it goes down to dry over 45 s,
    stays dry for that snapshot's hold, and comes back over 60 s.
 4. **Each curve's share.** Each of the track's curves has its own two slow sines (90 to 240 s) with the slowest's
@@ -88,7 +108,7 @@ ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On 
 5. **Rate limit.** Each curve `b` (0..1) is slew-limited to 0.02 a second, starting at 0.
 
 An anchor (bass, drums, a rack) has no desire of its own: its curve is how deep the whole mix is breathing
-(`min(1, budgeted sum / 1.25)`), outside the budget, slewed at 0.02 / 0.12 a second (as the older anchor share of
+(`min(1, budgeted sum / budget)`), outside the budget, slewed at 0.02 / 0.12 a second (as the older anchor share of
 12% was slewed at 0.02).
 
 Each knob then sits at `knob × (1 - depth × (1 - b))`: at your setting when `b` is 1, at `1 - depth` of it when `b`
@@ -118,7 +138,7 @@ a forest. Everything stays above 1.1 kHz, so it never turns to mud.
 - **The Live set:** the same run, in beats from bar 1 (strip layout), or the snapshots end to end (arrangement).
 
 So curves belong to the mix and its run, not to snapshots. A snapshot does not store or recall breath, and the strip
-uses every slot that appears in any snapshot as its tracks (the budget is shared among them), where the mixer uses
+uses every slot that appears in any snapshot as its tracks (the budget is shared among them, and grows with them), where the mixer uses
 the slots it has now. Clear points name snapshots because those are the moments you build the strip around.
 
 ## The effects in the browser
@@ -170,7 +190,7 @@ out and the result says so.
 
 ## When Breath went on, the mix went quiet
 
-Reported: switching the older Breath on muted the whole mix, and it stayed muted for a while after switching it off.
+Reported: switching the older Breath (now Spatial FX) on muted the whole mix, and it stayed muted for a while after switching it off.
 In the test browser (headless Chromium and Brave, 44.1, 48 and 96 kHz, a mix of stems, one-shots and a rack) the
 output after the master chain stayed loud and finite throughout, so the cause was not pinned down by measurement.
 What the older design did that fits the report: switching on put a stage with its own 6.5 s stereo convolver on
@@ -195,9 +215,9 @@ are automated over the run. The **session** layout has the knobs held, and no br
 
 | Device | Set | Automated |
 | --- | --- | --- |
-| EQ Eight "Breath EQ" | bands as the knobs need: vowel bells (mode 3, Q 2), the body bell 350 Hz (Q 0.8), the wall's high cut 12 dB (mode 6, Q 0.6), Distance's 1 kHz high shelf (mode 5, Q 0.71) | each band's Freq and Gain that moves (the wall's cutoff clamped to 22 kHz) |
+| EQ Eight "Spatial FX EQ" | bands as the knobs need: vowel bells (mode 3, Q 2), the body bell 350 Hz (Q 0.8), the wall's high cut 12 dB (mode 6, Q 0.6), Distance's 1 kHz high shelf (mode 5, Q 0.71) | each band's Freq and Gain that moves (the wall's cutoff clamped to 22 kHz) |
 | Hybrid Reverb "Submerge" (Hall) | convolution only, the dark hall as `Submerge hall.wav` in the parts, its EQ off | Dry/Wet, when it moves |
-| Utility "Breath" | Gain, Stereo Width, Balance | each that moves: Gain (the level times the reverb's make-up), Stereo Width, Balance |
+| Utility "Spatial FX" | Gain, Stereo Width, Balance | each that moves: Gain (the level times the reverb's make-up), Stereo Width, Balance |
 
 Submerge's Dry/Wet: the page's dry/wet is equal power; Hybrid's measured curve plays the dry at `cos(π/2 s)` and the
 hall at `0.708 sin(π/2 s)` with `s = sin²(knob π/2)` (als.HR_WET). So the knob is set for the wanted hall-to-dry ratio
@@ -252,9 +272,9 @@ numbers it computed). The first change to it on the page writes it as knobs (`v:
 
 | Where | Text |
 | --- | --- |
-| top bar | `Breathe off` / `Breathe on`, the depth slider, 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `no knobs set`, `vocals 42%`) |
-| track | `Breath` (its tooltip: the knobs set, or `nothing set`) |
-| track menu | `Hall`, `Distance`, `Wall`, `Width`, `Vowel`, `Shadow`, `Breathes`, `reset` |
+| top bar | `Modulate off` / `Modulate on`, the depth slider (`Modulation depth`), 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `no knobs set`, `vocals 42%`) |
+| track | `Spatial FX` (its tooltip: the knobs set, or `nothing set`) |
+| track menu | `Hall`, `Distance`, `Wall`, `Width`, `Vowel`, `Shadow`, `Modulates`, `reset` |
 
 ## Left for later
 

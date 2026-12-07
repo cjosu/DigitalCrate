@@ -1,5 +1,6 @@
-"""Breath (docs/plans/breath.md): a track's knobs, the conductor's curves that breathe them, an older mix's breath
-mapped to knobs, Hall's dark hall, the shadow, and the Live export's devices."""
+"""Breath, shown as Spatial FX (docs/plans/spatial-fx.md): a track's knobs, the conductor's curves that breathe them,
+the budget they share, an older mix's breath mapped to knobs, Hall's dark hall, the shadow, and the Live export's
+devices."""
 import numpy as np
 import pytest
 
@@ -60,6 +61,24 @@ def test_few_tracks_are_deep_at_once_and_anchors_follow_the_mix():
         v = cur["vocals"]
         together = np.minimum.reduce([v[f] for f in ("sub", "wall", "space", "shadow")])
         assert together.max() < 0.75 * max(v[f].max() for f in ("sub", "wall", "space", "shadow"))
+
+
+def test_the_budget_grows_with_a_big_mix():
+    """Up to BUDGET_N budgeted tracks the budget is the fixed share it always was (an older mix sounds the same);
+    beyond, it grows slower than the number of tracks: each still moves audibly, few are deep at once, never mud."""
+    assert [B.budget(n) for n in (0, 1, 3, 7)] == [B.BUDGET] * 4
+    assert B.budget(16) < 16 / 7 * B.BUDGET and B.budget(32) < B.budget(64) <= B.BUDGET_MAX
+    roles = ["vocals", "other", "pad", "vox", "other", "tops", "oneshot", "other"]
+    for n in (16, 32):
+        tracks = [(f"t{i}", roles[i % len(roles)]) for i in range(n)] + [("bass", "bass"), ("drums", "drums")]
+        for seed in (1, 2, 3):
+            cfg = dict(v=2, on=True, seed=seed, tracks={s: dict(hall=0.6, wall=0.6, width=0.6) for s, _ in tracks})
+            t, cur = B.conduct(cfg, tracks, 1800)
+            deep = np.array([np.maximum.reduce([c[f] for f in B.FX if f in c]) for s, c in cur.items() if s[0] == "t"])
+            assert np.median(deep.max(1)) > 0.3 and deep.max(1).min() > 0.12      # each heard (a fixed 1.25: about 0.1)
+            assert (deep > 0.4).sum(0).max() <= n // 4                             # few deep at once
+            assert deep.sum(0).max() <= B.budget(n) + 1e-9                         # the whole within its budget
+            assert cur["bass"]["sub"].max() <= 1
 
 
 def test_clear_points_and_which_tracks_breathe():
@@ -197,7 +216,7 @@ def test_page_and_server_share_one_recipe():
 
 
 def test_mashup_export_breathes_in_the_strip_layout(tmp_path, monkeypatch, stems_scratch):
-    """layout "strip" with breath on: the breathing tracks get a Breath EQ, Submerge and a Breath Utility after the
+    """layout "strip" with breath on: the breathing tracks get a Spatial FX EQ, Submerge and a Spatial FX Utility after the
     Blend, their parameters automated from the curves; a track with a shadow gets a Shadow track beside it; the
     session layout says why it has none."""
     from test_units import _mash_env, _live_set
@@ -213,20 +232,20 @@ def test_mashup_export_breathes_in_the_strip_layout(tmp_path, monkeypatch, stems
     shadow = next(t for n, t in tr.items() if n.startswith("Shadow"))
     user = lambda t: [d.find("UserName").get("Value") if d.find("UserName") is not None else "" for d in t.find("DeviceChain/DeviceChain/Devices")]
     u = user(other)
-    assert u.index("Blend") < u.index("Breath EQ") < u.index("Submerge") < u.index("Breath")
+    assert u.index("Blend") < u.index("Spatial FX EQ") < u.index("Submerge") < u.index("Spatial FX")
     assert user(shadow)[0] == "Shadow" and "Submerge" in user(shadow)
     env = {e.find("EnvelopeTarget/PointeeId").get("Value"): [(float(x.get("Time")), float(x.get("Value"))) for x in e.iter("FloatEvent")]
            for e in other.find("AutomationEnvelopes/Envelopes")}
     dev = {n: d for n, d in zip(u, other.find("DeviceChain/DeviceChain/Devices"))}
     wet = env[dev["Submerge"].find("DryWet/AutomationTarget").get("Id")]
     assert wet[0][0] < 0 and wet[1] == (0.0, 0.0) and max(v for _, v in wet) > 0.05
-    eq = dev["Breath EQ"]
+    eq = dev["Spatial FX EQ"]
     modes = [eq.find(f"Bands.{j}/ParameterA/Mode/Manual").get("Value") for j in range(6)]
     assert modes == ["3", "3", "3", "3", "6", "5"]                          # three vowel bells, the body, the wall, the shelf
     lp = env[eq.find("Bands.4/ParameterA/Freq/AutomationTarget").get("Id")]
     assert max(v for _, v in lp) <= 22000 and min(v for _, v in lp) >= B.WALL_FLOOR - 1e-6
     for k in ("StereoWidth", "Balance", "Gain"):
-        assert dev["Breath"].find(f"{k}/AutomationTarget").get("Id") in env
+        assert dev["Spatial FX"].find(f"{k}/AutomationTarget").get("Id") in env
     assert any(c.find("Name").get("Value") == "shadow" for c in shadow.iter("AudioClip"))
     targets = [e.get("Id") for e in ls.iter() if e.tag.endswith("AutomationTarget") and e.get("Id")]
     assert len(targets) == len(set(targets))
@@ -247,11 +266,11 @@ def test_mashup_export_holds_the_knobs(tmp_path, monkeypatch, stems_scratch):
         other = next(t for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Other"))
         devs = other.find("DeviceChain/DeviceChain/Devices")
         names = [d.find("UserName").get("Value") if d.find("UserName") is not None else "" for d in devs]
-        assert "Breath EQ" in names and "Submerge" in names and "Breath" in names
+        assert "Spatial FX EQ" in names and "Submerge" in names and "Spatial FX" in names
         dev = dict(zip(names, devs))
         assert float(dev["Submerge"].find("DryWet/Manual").get("Value")) > 0.05
-        assert abs(float(dev["Breath"].find("StereoWidth/Manual").get("Value")) - 0.8) < 1e-6
-        assert abs(float(dev["Breath EQ"].find("Bands.1/ParameterA/Freq/Manual").get("Value")) - 1500) < 1
-        ids = {d.find(f"{k}/AutomationTarget").get("Id") for d, k in ((dev["Submerge"], "DryWet"), (dev["Breath"], "StereoWidth"), (dev["Breath"], "Gain"))}
+        assert abs(float(dev["Spatial FX"].find("StereoWidth/Manual").get("Value")) - 0.8) < 1e-6
+        assert abs(float(dev["Spatial FX EQ"].find("Bands.1/ParameterA/Freq/Manual").get("Value")) - 1500) < 1
+        ids = {d.find(f"{k}/AutomationTarget").get("Id") for d, k in ((dev["Submerge"], "DryWet"), (dev["Spatial FX"], "StereoWidth"), (dev["Spatial FX"], "Gain"))}
         env = {e.find("EnvelopeTarget/PointeeId").get("Value") for e in other.find("AutomationEnvelopes/Envelopes")}
         assert not ids & env                                                 # held: no breath automation

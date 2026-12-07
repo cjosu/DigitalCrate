@@ -1197,12 +1197,12 @@ def blend_targets(devs, blend):
 
 
 def breath_devices(br, dest):
-    """A track's breath (mix/breath.py automation(); docs/plans/breath.md) as Live's devices, in the page's order:
-    "Breath EQ" (EQ Eight: the vowel's three bells, the wall's 350 Hz body and 12 dB high cut at Q 0.6, Distance's
+    """A track's breath (Spatial FX on the page: mix/breath.py automation(); docs/plans/spatial-fx.md) as Live's
+    devices, in the page's order: "Spatial FX EQ" (EQ Eight: the vowel's three bells, the wall's 350 Hz body and 12 dB high cut at Q 0.6, Distance's
     1 kHz high shelf: only the bands its knobs use), "Submerge" (Hybrid Reverb playing the dark hall, br["ir"], in
-    convolution-only routing: Hall), then "Breath" (Utility: the level, width and balance, and the make-up for what the
+    convolution-only routing: Hall), then "Spatial FX" (Utility: the level, width and balance, and the make-up for what the
     reverb's Dry/Wet takes off the dry: the page's dry/wet is equal power, Hybrid's measured curve is not, see HR_WET).
-    Each is set to where its lane starts; only a lane that moves (the mix breathing) is automated.
+    Each is set to where its lane starts; only a lane that moves (the mix modulating) is automated.
     br: {fx: [the curves its knobs ride], ir: the hall's WAV, and lanes [(beat, value)]: sub_wet, shelf_db, level_db,
     lp_hz, body_db, f1..f3, g1..g3, width, balance}. -> (devices, targets(devices) -> [(automation target id, events)]
     once inserted)"""
@@ -1229,7 +1229,7 @@ def breath_devices(br, dest):
     devs = []
     if bands:
         e = eq8(bands)
-        _set(e, "UserName", "Breath EQ")
+        _set(e, "UserName", "Spatial FX EQ")
         devs.append(e)
 
     def knob(w):   # Submerge's equal-power wet -> (Dry/Wet, the make-up after it)
@@ -1249,7 +1249,7 @@ def breath_devices(br, dest):
     at = lambda ev, t: float(np.interp(t, [a for a, _ in ev], [b for _, b in ev]))
     gain = [(t, 10 ** (at(br["level_db"], t) / 20) * (knob(at(wet, t))[1] if wet else 1.0)) for t in times]
     u = utility(gain[0][1])
-    _set(u, "UserName", "Breath")
+    _set(u, "UserName", "Spatial FX")
     _par(u, "StereoWidth", first("width")); _par(u, "Balance", first("balance"))
     devs.append(u)
 
