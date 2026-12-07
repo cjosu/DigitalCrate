@@ -664,7 +664,13 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(pair_results())
             if u.path == "/api/drumlabel":
                 from .listening import drum_manifest, drum_labels
+                if q.get("queue") == "review":  # the drum check's borderline hits (drumcheck.py)
+                    from .drumcheck import review_manifest
+                    return self._json(dict(review_manifest(), labels={}))
                 return self._json(dict(drum_manifest(new=q.get("new") == "1"), labels=drum_labels()))
+            if u.path == "/api/drumcheck":
+                from .drumcheck import status
+                return self._json(status())
             if u.path == "/api/sketches":
                 return self._json([dict(r) for r in _sketch_db().execute("SELECT * FROM sketches ORDER BY updated_at DESC")])
         except Exception as e:
@@ -679,8 +685,13 @@ class Handler(SimpleHTTPRequestHandler):
             if not st or _t.time() - st["at"] > 20:  # library stats change slowly; the page polls every 3 s in a run
                 st = _STATS["s"] = dict(at=_t.time(), coverage=coverage(), analysis=analysis())
             from .memguard import paused_jobs
+            try:
+                from .drumcheck import status as drumcheck
+                dc = drumcheck()
+            except Exception:
+                dc = None
             return self._json(dict(jobs=activity(), coverage=st["coverage"], backup=last_backup(),
-                                   analysis=st["analysis"], paused=paused_jobs()))
+                                   analysis=st["analysis"], paused=paused_jobs(), drumcheck=dc))
         if u.path == "/api/jobs":
             return self._json(job_status(q.get("kind")))
         if self.path == "/api/favs":
@@ -1003,8 +1014,20 @@ class Handler(SimpleHTTPRequestHandler):
                 from .listening import pair_vote
                 return self._json({"ok": pair_vote(req["trial"], req.get("rating"))})
             elif self.path == "/api/drumlabel/vote":
+                if req.get("review"):  # a flagged hit: the label also files it where it says
+                    from .drumcheck import review_vote
+                    return self._json(review_vote(req["id"], req.get("pieces")))
                 from .listening import drum_vote
                 return self._json({"ok": drum_vote(req["id"], req.get("pieces"))})
+            elif self.path in ("/api/drumcheck/apply", "/api/drumcheck/undo"):
+                # the drum check's moves, made here as your recategorising is (drumcheck.py); never while a job runs
+                busy = [j for j in activity() if j["running"]]
+                if busy:
+                    return self._json({"error": f"{busy[0]['kind']} is running; try again when it's done"}, 409)
+                from . import drumcheck
+                if self.path.endswith("apply"):
+                    return self._json(drumcheck.apply(req.get("moves", []), req.get("review", [])))
+                return self._json(drumcheck.undo(req.get("ids") or None))
             elif self.path == "/api/shootout/vote":
                 from .shootout import vote
                 return self._json({"ok": vote(req["clip"], req.get("rating"))})

@@ -16,7 +16,8 @@ soft vowel peaks, or with a smooth stretched shadow of it underneath. Each is a 
 its reverb or delay, neutral until you set it.
 
 Then, optionally, the mix **modulates** (it breathes): the tracks drift very slowly away and come back, each knob moving between
-dry and where you set it over minutes, never faster than 2% of its setting a second. The hard part is not the effects
+dry and where you set it over minutes, never faster than 2% of its setting a second (by default; the
+speed, density, and each track's amount, speed, priority and moving knobs are yours to set, within gentle limits). The hard part is not the effects
 but restraint. One conductor for the whole mix decides when each track breathes, so only one or two things are deep
 at any moment, the voices rather than the low anchors, and the mix is dry where you want it heard bare.
 
@@ -50,16 +51,20 @@ reset), all neutral to begin with:
 | Vowel | 0..100% | bells +4.5, +3.5, +2.5 dB at the vowel's formants ("a" when held) | 0% |
 | Shadow | 0..100% (stem tracks) | the shadow at -6 dB under the part | 0% |
 
-Then `Modulates` (whether this track breathes when the mix modulates; on by default) and `reset` (every knob neutral).
+While the mix modulates (or once any of it is set), a small `Modulation` part follows: `amount`, `speed` and
+`priority` as numbers like the knobs, and a toggle per knob for whether it moves (see "Controlling the modulation").
+Then `Modulates` (whether this track breathes when the mix modulates; on by default) and `reset` (every knob neutral,
+and the track's modulation settings back to their defaults).
 
 Hall and Distance are two knobs for what the prototype linked one to one: a hall without darkening is useful by
 hand. While the mix breathes they ride one curve, so they still recede together.
 
 **On the mix (the top bar):** `Modulate off` / `Modulate on`. When on: a depth slider (100% to begin with: how far
-below your settings it breathes, 100% down to dry), a die for other weather (a new seed: the same knobs breathing
+below your settings it breathes, 100% down to dry), the speed (a menu: free rates or cycles of bars), the density
+(a second slider), a die for other weather (a new seed: the same knobs breathing
 at other times), the snapshot letters to clear at (only with two or more snapshots; none chosen means the last one),
 `+1 min` (moves the mixer's breath clock on a minute, to hear it without waiting; not saved) and a readout of what is
-breathing now (`vocals 42% · other 18%`, `dry`, or `no knobs set`).
+breathing now (`vocals 42% · other 18%`, `dry`, or `no knobs set`; a track's share times its amount).
 
 | Kind of track | Weight in the budget |
 | --- | --- |
@@ -71,21 +76,22 @@ breathing now (`vocals 42% · other 18%`, `dry`, or `no knobs set`).
 
 ## The conductor
 
-Everything is a function of one clock in seconds and the mix's settings: `on`, `depth`, `seed`, `clear`, and per
-track its knobs and `breathe`. Nothing is random at play time, so the page, the strip and the Live set agree. The
+Everything is a function of one clock in seconds and the mix's settings: `on`, `depth`, `seed`, `clear`, `rate`,
+`sync`, `density`, and per track its knobs, `breathe`, `amount`, `speed`, `prio` and `hold` (and, synced, the
+tempo). Nothing is random at play time, so the page, the strip and the Live set agree. The
 page (`BREATH.conduct` and `BREATH.paramsAt` in studio.js) and the server (`mix/breath.py` `conduct` and `params`)
 are the same arithmetic, number for number; a browser test compares them.
 
-A track breathes when the mix does, its `breathe` is on and a knob is set. Its curves are the ones its set knobs
-ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On a 1 s grid, for each track:
+A track breathes when the mix does, its `breathe` is on and a knob is set that is not held. Its curves are the ones
+its set, unheld knobs ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On a 1 s grid, for each track:
 
 1. **Desire.** Three slow sines (periods 90 to 280 s, the slowest loudest), seeded by the mix's seed and the slot id,
    then `smoothstep((x + 0.3) / 0.9)`: dry about a third of the time, fully wanting now and then. Times the kind's
-   weight.
+   weight and the track's priority.
 2. **Budget.** The desires of all breathing tracks are summed; if the sum passes the budget, every one is scaled
    down by the same factor. The budget is 1.25 (one track fully deep plus a quarter) for up to 7 budgeted tracks (the
    voices and parts, not the anchors), then grows slower than their number: `1.25 × (n / 7)^0.8`, at most 5
-   (`budget(n)` in mix/breath.py, `BREATH.budget` on the page). Up to 7 tracks this keeps it to one deep track most
+   (`budget(n)` in mix/breath.py, `BREATH.budget` on the page), times the mix's density. Up to 7 tracks this keeps it to one deep track most
    of the time, rarely two, never three (checked over many seeds), as it always did.
 
    A fixed 1.25 starved a big mix: with 32 tracks breathing each moved at most about a tenth of its knobs, which is
@@ -105,14 +111,16 @@ ride: `sub` (Hall and Distance), `wall`, `space` (Width), `vowel`, `shadow`. On 
 4. **Each curve's share.** Each of the track's curves has its own two slow sines (90 to 240 s) with the slowest's
    phase spread evenly between them (`2πj/n`), so a track's effects take turns rather than all moving together:
    `0.15 + 0.85 × smoothstep(...)`.
-5. **Rate limit.** Each curve `b` (0..1) is slew-limited to 0.02 a second, starting at 0.
+5. **Rate limit.** Each curve `b` (0..1) is slew-limited to 0.02 a second (the rate times the track's speed), starting
+   at 0, and never past 1.
 
 An anchor (bass, drums, a rack) has no desire of its own: its curve is how deep the whole mix is breathing
-(`min(1, budgeted sum / budget)`), outside the budget, slewed at 0.02 / 0.12 a second (as the older anchor share of
-12% was slewed at 0.02).
+(`min(1, budgeted sum / budget(n))`, the budget before density), outside the budget, slewed at 0.02 / 0.12 a second
+(as the older anchor share of 12% was slewed at 0.02); a slower speed slows that, a faster one does not quicken it.
 
-Each knob then sits at `knob × (1 - depth × (1 - b))`: at your setting when `b` is 1, at `1 - depth` of it when `b`
-is 0. Held (the mix not breathing, or the track's `breathe` off) it is the knob, the vowel at "a" and no wander. What
+Each knob then sits at `knob × (1 - depth × amount × (1 - b))`: at your setting when `b` is 1, at `1 - depth ×
+amount` of it when `b` is 0. Held (the mix not breathing, the track's `breathe` off, or the knob in its `hold`) it is
+the knob; Vowel held sits at "a", Width held has no wander. What
 the knobs set, with `m` the curve's factor (1 held):
 
 | Knob | Settings |
@@ -126,6 +134,61 @@ the knobs set, with `m` the curve's factor (1 held):
 
 The wall's mapping is the use case it was tuned for: a lead vocal chop that slowly drifts behind a wall, as if into
 a forest. Everything stays above 1.1 kHz, so it never turns to mud.
+
+### Controlling the modulation
+
+Every control's default is the conductor as it was before they existed, number for number (a test checks the curves
+with every default written out against none), and each is saved only once changed, so an older mix loads and sounds
+exactly as before. The page and the server clamp them alike:
+
+| Control | Where | Range | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `rate` | top bar, speed menu (free) | 0.25 to 8 %/s (the menu offers 0.5, 1, 2, 3, 4, 6, 8) | 2 %/s | the most a curve moves a second, and the pace of its slow sines |
+| `sync` | top bar, speed menu (with the bars) | whole bars, 1 to 512 (the menu offers 8, 16, 32, 64, 128) | absent: free | the slow sines as a cycle of bars (below) |
+| `density` | top bar, second slider | 0.5 to 3 (50 to 300%) | 1 | times the budget: fewer or more tracks deep at once |
+| `amount` | track menu, Modulation | 0 to 1 | 1 | how much of the mix's swing this track takes |
+| `speed` | track menu, Modulation | 0.25 to 4 (the menu offers 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4) | 1 | times the mix's rate (synced: the mix's cycle divided by it) |
+| `prio` | track menu, Modulation (`priority`) | 0.25 to 4 (the same steps) | 1 | times its kind's weight in the budget |
+| `hold` | track menu, Modulation (a toggle per knob) | knob names | none | those knobs stay where they are set while the rest move |
+
+**Speed, free.** A track's pace is `s = clamp(rate × speed, 0.0025, 0.08) / 0.02`. Its slow sines (the desire, its
+curves' shares, the vowel's drift, the stereo wander) run `s` times as fast (their time is `t × s`), and its slew is
+`0.02 × s` a second. At the fastest, 8% a second, a full swing takes 12 s and the fastest wander lasts about 17 s:
+still a glide, well under anything that zippers (the page glides every setting with `setTargetAtTime` anyway). At
+the slowest, 0.25% a second, a swell lasts over half an hour. The envelope (the intro and the clear points) keeps
+its seconds: it belongs to the run, not to the pace. An anchor's slew slows with a speed under 1 and never quickens.
+
+**Speed, with the bars (sync).** It fits the conductor because the conductor is already a sum of slow sines on one
+clock that starts on a bar line (the mixer's ▶ play, the strip's run, the Live set's bar 1). Synced, each of a
+track's sine sums uses periods of the cycle, its half and its quarter (the vowel's drift and the stereo wander twice
+that, as they were slower or wider), and each sine's phase is a whole number of bars (drawn from the same seed), so
+each swell starts on a bar line. The cycle is the mix's bars divided by the track's speed, rounded to whole bars;
+one under 30 s is doubled until it is not (still whole bars). The slew is as a free mix's whose slowest swell (about
+240 s at 2 %/s) lasts the cycle, `clamp(0.02 × 240 / cycle, 0.0025, 0.08)`. What is not bar-locked: the budget
+scales the swells (a track can be held back when others want the room), the slew rounds the fastest of them, and
+the envelope's intro and clear points are in seconds. So the movement repeats every cycle once it is in (every two
+cycles for the vowel and the wander), and its swells start with the bars, but a deep moment is not pinned to a
+downbeat. Free and synced draw the same random numbers, so a seed's weather is recognizably its own either way.
+Without a tempo (a caller that gives none) it runs free.
+
+**Density.** The budget is `budget(n) × density`. At 0.5 the tracks share half as much (one at a time, and not as
+deep); at 3 three times as much (many together). The anchors follow the mix against the budget without density,
+so a sparse mix moves them less.
+
+**Priority.** A track's desire is its kind's weight times `prio`, so a favored track takes more of the budget and
+the others make way. A curve never passes 1 (the knob), however much a track wants.
+
+**Amount.** `knob × (1 - depth × amount × (1 - b))`: 0 holds the track at its knobs while the conductor still
+counts it in the budget (its priority is how it gives way).
+
+**Which knobs move.** `hold` lists knobs that stay where they are set. Hall and Distance ride one curve, but either
+can be held alone (the other still moves). A curve with every knob on it held is left out of the conductor (so its
+phase spread among the others changes); a track with every set knob held does not breathe at all. The Live export
+keeps a held knob's devices, set and not automated.
+
+**The meter.** A track's meter shows how much of its knobs is on now, `max over its curves of 1 - depth × amount ×
+(1 - b)`: full at your settings, and a track with a small amount stays near the top (at the defaults, the curve
+itself, as before). The readout ranks tracks by their curve times their amount.
 
 ### Which clock
 
@@ -254,11 +317,17 @@ In the mixer's saved state, beside `snaps` and `trans`:
 
 ```
 breath: { v: 2, on (breathing), depth (0..1, 1), seed (1), clear: [letters] | absent (the last snapshot),
-          tracks: { slot: { hall, dist, wall, width, vowel, shadow (0..1, absent: neutral), breathe: false | absent } } }
+          rate (0.0025..0.08, absent: 0.02), sync (bars, absent: free), density (0.5..3, absent: 1),
+          tracks: { slot: { hall, dist, wall, width, vowel, shadow (0..1, absent: neutral), breathe: false | absent,
+                            amount (0..1, absent: 1), speed, prio (0.25..4, absent: 1), hold: [knobs] | absent } } }
 ```
 
+The modulation controls were added to `v: 2` without a new version: each is absent at its default, and code that
+predates them ignores them (an older page or server reads such a mix as at its defaults).
+
 It is saved only once something of it is set, so a mix that never used it saves and compares (the unsaved-changes
-signature) exactly as before. A knob back at neutral is dropped, and a track with nothing set too.
+signature) exactly as before. A knob back at neutral is dropped, a control back at its default too, and a track with
+nothing set too. A duplicated track copies its whole entry (knobs and modulation).
 
 **An older mix** (`breath` without `v`: `{on, depth, seed, clear, tracks: {slot: {fx, depth}}}`) loads as it was
 saved and sounds as it did: `mix/breath.track` and `BREATH.track` map it to knobs, the same on the page and the
@@ -272,9 +341,9 @@ numbers it computed). The first change to it on the page writes it as knobs (`v:
 
 | Where | Text |
 | --- | --- |
-| top bar | `Modulate off` / `Modulate on`, the depth slider (`Modulation depth`), 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `no knobs set`, `vocals 42%`) |
+| top bar | `Modulate off` / `Modulate on`, the depth slider (`Modulation depth`), the speed menu (`Modulation speed`: `free` rates as `2 %/s`, `with the bars` cycles as `32 bars`), the density slider (`Modulation density`), 🎲 (`other weather`), the clear-at letters, `+1 min`, the readout (`dry`, `stopped`, `no knobs set`, `vocals 42%`) |
 | track | `Spatial FX` (its tooltip: the knobs set, or `nothing set`) |
-| track menu | `Hall`, `Distance`, `Wall`, `Width`, `Vowel`, `Shadow`, `Modulates`, `reset` |
+| track menu | `Hall`, `Distance`, `Wall`, `Width`, `Vowel`, `Shadow`; `Modulation`: `amount`, `speed`, `priority` (`1×`), a toggle per knob; `Modulates`, `reset` |
 
 ## Left for later
 

@@ -3403,7 +3403,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const K = BR.K = { DT: 1, RATE: 0.02, INTRO_DRY: 8, INTRO: 60, CLEAR_IN: 45, CLEAR_OUT: 60, BUDGET: 1.25, BUDGET_N: 7, BUDGET_P: 0.8, BUDGET_MAX: 5, DEPTH: 0.8, SWING: 1, ANCHOR: 0.12,
     HORIZON: 3600, SUB_WET: 0.6, SUB_SHELF: -9, SUB_LEVEL: -2.5, WALL_TOP: 30000, WALL_HZ: 1500, WALL_AT: 0.6, WALL_FLOOR: 1100,
     WALL_BODY: 1, WALL_LEVEL: -1, WALL_Q: 0.6, BODY_HZ: 350, BODY_Q: 0.8, SHELF_HZ: 1000, VOWEL_DB: [4.5, 3.5, 2.5], VOWEL_Q: 2,
-    SPACE_NARROW: 0.5, SPACE_BAL: 0.35, SHADOW_GAIN: 0.5 };
+    SPACE_NARROW: 0.5, SPACE_BAL: 0.35, SHADOW_GAIN: 0.5,
+    // the modulation's controls (mix/breath.py, the same limits): the rate, a track's speed and priority, the density, sync
+    RATE_MIN: 0.0025, RATE_MAX: 0.08, SPEED_MIN: 0.25, SPEED_MAX: 4, PRIO_MIN: 0.25, PRIO_MAX: 4, DENSITY_MIN: 0.5, DENSITY_MAX: 3,
+    SYNC_MAX_BARS: 512, SYNC_MIN: 30, SYNC_REF: 240 };
+  BR.SYNC_BARS = [8, 16, 32, 64, 128];   // the cycles offered
+  BR.RATES = [0.005, 0.01, 0.02, 0.03, 0.04, 0.06, 0.08];   // the mix's rates offered (a second)
+  BR.TIMES = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];   // a track's speed and priority offered (times)
   BR.VOWELS = [[300, 870, 2240], [570, 840, 2410], [730, 1090, 2440], [530, 1840, 2480], [270, 2290, 3010]];   // u o a e i
 
   // ---------------------------------------------------------------- the conductor (mix/breath.py, the same maths)
@@ -3412,14 +3418,19 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     let a = fnv(keys.join('|'));
     return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   };
-  const osc = (r, n, lo, hi, offset = 0) => {
-    const P = [0, 1, 2].map(() => lo + (hi - lo) * r()).sort((a, b) => b - a), ph = [0, 1, 2].map(() => 2 * Math.PI * r()), amp = [1, 0.6, 0.4];
+  // three slow sines (mix/breath._osc): pc, the track's pace ([speed, cycle s, bar s]): free, the periods divided by its
+  // speed; synced, the cycle times mult, its half and quarter, each starting on a bar line (the same draws either way)
+  const osc = (r, n, lo, hi, offset = 0, pc = [1, null, null], mult = 1) => {
+    let P = [0, 1, 2].map(() => lo + (hi - lo) * r()).sort((a, b) => b - a), ph;
+    const u = [0, 1, 2].map(() => r()), amp = [1, 0.6, 0.4], [sp, cyc, bar] = pc;
+    if (cyc) { P = [cyc * mult, cyc * mult / 2, cyc * mult / 4]; ph = u.map((x, j) => -2 * Math.PI * Math.floor(x * (P[j] / bar)) * bar / P[j]); }
+    else ph = u.map(x => 2 * Math.PI * x);
     ph[0] += offset;
     const out = new Float64Array(n);
     for (let i = 0; i < n; i++) {
-      const t = i * K.DT;
+      const t = i * K.DT, tt = cyc ? t : t * sp;
       let s = 0;
-      for (let j = 0; j < 3; j++) s += amp[j] * Math.sin(2 * Math.PI * t / P[j] + ph[j]);
+      for (let j = 0; j < 3; j++) s += amp[j] * Math.sin(2 * Math.PI * tt / P[j] + ph[j]);
       out[i] = s / 2;
     }
     return out;
@@ -3433,17 +3444,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // on switched each kind's effects on, moved by the conductor; depth scaled them), kept as it was saved
   BR.config = c => {
     c = c && typeof c === 'object' ? c : {};
-    const v = !Object.keys(c).length || c.v === 2 ? 2 : 1, s = parseInt(c.seed || 1, 10);
+    const v = !Object.keys(c).length || c.v === 2 ? 2 : 1, s = parseInt(c.seed || 1, 10), sync = typeof c.sync === 'boolean' ? 0 : BR.num(c.sync, 0, 0, K.SYNC_MAX_BARS);
     return { v, on: c.on === true, depth: BR.num(c.depth, v === 2 ? K.SWING : K.DEPTH, 0, 1), seed: Number.isFinite(s) ? s : 1,
       clear: Array.isArray(c.clear) ? c.clear.filter(x => typeof x === 'string') : null,
-      tracks: c.tracks && typeof c.tracks === 'object' ? c.tracks : {} };
+      tracks: c.tracks && typeof c.tracks === 'object' ? c.tracks : {},
+      rate: BR.num(c.rate, K.RATE, K.RATE_MIN, K.RATE_MAX), sync: sync >= 1 ? Math.floor(sync + 0.5) : null,
+      density: BR.num(c.density, 1, K.DENSITY_MIN, K.DENSITY_MAX) };
   };
   BR.swing = cfg => { const c = BR.config(cfg); return c.v === 2 ? c.depth : 1; };   // how far below the knobs it breathes
   // a track's knobs (mix/breath.track): an older mix's breath, on, maps to the knobs at the depth its effects reached
   BR.track = (cfg, sid, role) => {
     const c = BR.config(cfg), own = c.tracks[sid] && typeof c.tracks[sid] === 'object' ? c.tracks[sid] : {};
-    if (c.v === 2) { const k = {}; for (const n of BR.KNOBS) k[n] = BR.num(own[n], BR.NEUTRAL[n], 0, 1); k.breathe = own.breathe !== false; return k; }
-    const k = { ...BR.NEUTRAL, breathe: true };
+    if (c.v === 2) {
+      const k = {}; for (const n of BR.KNOBS) k[n] = BR.num(own[n], BR.NEUTRAL[n], 0, 1); k.breathe = own.breathe !== false;
+      k.amount = BR.num(own.amount, 1, 0, 1); k.speed = BR.num(own.speed, 1, K.SPEED_MIN, K.SPEED_MAX); k.prio = BR.num(own.prio, 1, K.PRIO_MIN, K.PRIO_MAX);
+      k.hold = Array.isArray(own.hold) ? BR.KNOBS.filter(n => own.hold.includes(n)) : [];
+      return k;
+    }
+    const k = { ...BR.NEUTRAL, breathe: true, amount: 1, speed: 1, prio: 1, hold: [] };
     if (!c.on) return k;
     const fx = BR.trackFx(role, own.fx), q = c.depth * BR.num(own.depth, 1, 0, 1) * (BR.ANCHORS.includes(role) ? K.ANCHOR : 1);
     if (fx.includes('sub')) { k.hall = K.SUB_WET * q; k.dist = q; }
@@ -3456,49 +3474,63 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   // the curves a track's knobs ride: those of the knobs set away from neutral (mix/breath.moving)
   BR.moving = k => { if (k.fx) return k.fx.slice(); const on = new Set(BR.KNOBS.filter(n => Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9).map(n => BR.CURVE[n])); return BR.FX.filter(f => on.has(f)); };
+  // the curves it rides while the mix modulates: less those whose every set knob is held (mix/breath.riding)
+  BR.riding = k => { if (k.fx) return k.fx.slice(); const hold = k.hold || [], on = new Set(BR.KNOBS.filter(n => Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9 && !hold.includes(n)).map(n => BR.CURVE[n])); return BR.FX.filter(f => on.has(f)); };
+  // how fast a track's curves move (mix/breath.pace): [speed, cycle s or null, bar s or null]
+  BR.pace = (cfg, k, bpm) => {
+    const c = BR.config(cfg), sp = k.speed ?? 1;
+    if (c.sync && bpm > 0) {
+      const bar = 240 / bpm; let cyc = Math.max(1, Math.floor(c.sync / sp + 0.5)) * bar;
+      while (cyc < K.SYNC_MIN) cyc *= 2;
+      return [Math.max(K.RATE_MIN, Math.min(K.RATE_MAX, K.RATE * K.SYNC_REF / cyc)) / K.RATE, cyc, bar];
+    }
+    return [Math.max(K.RATE_MIN, Math.min(K.RATE_MAX, c.rate * sp)) / K.RATE, null, null];
+  };
   BR.envelope = (t, clears) => {
     let e = smooth((t - K.INTRO_DRY) / K.INTRO);
     for (const [c, dry] of clears || []) e *= t < c ? 1 - smooth((t - (c - K.CLEAR_IN)) / K.CLEAR_IN) : t < c + dry ? 0 : smooth((t - c - dry) / K.CLEAR_OUT);
     return e;
   };
   // how much "deep" n budgeted breathing tracks share (mix/breath.budget): BUDGET up to BUDGET_N, then growing slower than n
-  BR.budget = n => Math.min(K.BUDGET_MAX, K.BUDGET * Math.max(1, n / K.BUDGET_N) ** K.BUDGET_P);
+  BR.budget = (n, density = 1) => Math.min(K.BUDGET_MAX, K.BUDGET * Math.max(1, n / K.BUDGET_N) ** K.BUDGET_P) * density;
   // every breathing track's curves on the 1 s grid, 0 (dry) .. 1 (at its knobs): {n, cur: {slot: {curve: Float64Array, vowel_pos, y1, y2}}}
-  BR.conduct = (cfg, tracks, horizon = K.HORIZON, clears = []) => {
+  BR.conduct = (cfg, tracks, horizon = K.HORIZON, clears = [], bpm = null) => {
     const c = BR.config(cfg), n = Math.ceil(Math.max(1, horizon) / K.DT) + 1, seed = c.seed, cur = {};
     if (!c.on) return { n, cur };
     const env = new Float64Array(n);
     for (let i = 0; i < n; i++) env[i] = BR.envelope(i * K.DT, clears);
     const rows = [];
     for (const [sid, role] of tracks) {
-      const k = BR.track(c, sid, role), fx = k.breathe ? BR.moving(k) : [];
+      const k = BR.track(c, sid, role), fx = k.breathe ? BR.riding(k) : [];
       if (!fx.length) continue;
-      if (BR.ANCHORS.includes(role)) { rows.push({ sid, fx, a: null }); continue; }
-      const x = osc(BR.rng(seed, sid, 'desire'), n, 90, 280), w = BR.ROLE_W[role] ?? 0.5, a = new Float64Array(n);
+      const pc = BR.pace(c, k, bpm);
+      if (BR.ANCHORS.includes(role)) { rows.push({ sid, fx, a: null, pc }); continue; }
+      const x = osc(BR.rng(seed, sid, 'desire'), n, 90, 280, 0, pc), w = (BR.ROLE_W[role] ?? 0.5) * k.prio, a = new Float64Array(n);
       for (let i = 0; i < n; i++) a[i] = smooth((x[i] + 0.3) / 0.9) * w;
-      rows.push({ sid, fx, a });
+      rows.push({ sid, fx, a, pc });
     }
     if (!rows.length) return { n, cur };
-    const total = new Float64Array(n), scale = new Float64Array(n), whole = new Float64Array(n), share = BR.budget(rows.filter(r => r.a).length);
+    const base = BR.budget(rows.filter(r => r.a).length), share = base * c.density;
+    const total = new Float64Array(n), scale = new Float64Array(n), whole = new Float64Array(n);
     for (const r of rows) if (r.a) for (let i = 0; i < n; i++) total[i] += r.a[i];
-    for (let i = 0; i < n; i++) { scale[i] = share / Math.max(share, total[i]); whole[i] = Math.min(1, total[i] * scale[i] / share); }
-    for (const { sid, fx, a } of rows) {
+    for (let i = 0; i < n; i++) { scale[i] = share / Math.max(share, total[i]); whole[i] = Math.min(1, total[i] * scale[i] / base); }
+    for (const { sid, fx, a, pc } of rows) {
       const o = {};
-      if (!a) {   // an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share of it was)
+      if (!a) {   // an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share of it was; slower, never faster)
         const lv = new Float64Array(n);
         for (let i = 0; i < n; i++) lv[i] = env[i] * whole[i];
-        const b = slew(lv, K.RATE * K.DT / K.ANCHOR);
+        const b = slew(lv, K.RATE * Math.min(1, pc[0]) * K.DT / K.ANCHOR);
         for (const f of fx) o[f] = b;
       } else {
         fx.forEach((f, j) => {
-          const y = osc(BR.rng(seed, sid, f), n, 90, 240, 2 * Math.PI * j / fx.length), w = new Float64Array(n);
-          for (let i = 0; i < n; i++) w[i] = env[i] * a[i] * scale[i] * (0.15 + 0.85 * smooth((y[i] + 1) / 2));
-          o[f] = slew(w, K.RATE * K.DT);
+          const y = osc(BR.rng(seed, sid, f), n, 90, 240, 2 * Math.PI * j / fx.length, pc), w = new Float64Array(n);
+          for (let i = 0; i < n; i++) w[i] = Math.min(1, env[i] * a[i] * scale[i] * (0.15 + 0.85 * smooth((y[i] + 1) / 2)));
+          o[f] = slew(w, K.RATE * pc[0] * K.DT);
         });
       }
-      o.vowel_pos = osc(BR.rng(seed, sid, 'vowel_pos'), n, 200, 400).map(v => 2 + 2 * v);
-      o.y1 = osc(BR.rng(seed, sid, 'y1'), n, 70, 200);
-      o.y2 = osc(BR.rng(seed, sid, 'y2'), n, 70, 200);
+      o.vowel_pos = osc(BR.rng(seed, sid, 'vowel_pos'), n, 200, 400, 0, pc, 2).map(v => 2 + 2 * v);
+      o.y1 = osc(BR.rng(seed, sid, 'y1'), n, 70, 200, 0, pc, 2);
+      o.y2 = osc(BR.rng(seed, sid, 'y2'), n, 70, 200, 0, pc, 2);
       cur[sid] = o;
     }
     return { n, cur };
@@ -3513,13 +3545,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // moved by its curves o, read between grid points, between (1 - depth) of the knobs and the knobs. q: the curves now
   BR.paramsAt = (k, o, t, depth = K.SWING) => {
     const at = arr => { if (!arr) return 0; const x = Math.max(0, Math.min(arr.length - 1, t / K.DT)), i = Math.min(Math.floor(x), arr.length - 2); if (i < 0) return arr[0]; const f = x - i; return arr[i] * (1 - f) + arr[i + 1] * f; };
-    const q = {};
+    const q = {}, hold = k.hold || [], amount = k.amount ?? 1, d = depth * amount;   // (the track's amount: its share of the swing)
     if (o) for (const f of BR.FX) if (o[f]) q[f] = at(o[f]);
-    const m = f => f in q ? 1 - depth * (1 - q[f]) : 1, pos = o ? at(o.vowel_pos) : 2, y1 = o ? at(o.y1) : 1, y2 = o ? at(o.y2) : 0;
-    const dist = k.dist * m('sub'), wq = k.wall * m('wall'), vq = k.vowel * m('vowel'), nq = (1 - k.width) / K.SPACE_NARROW * m('space');
-    return { q, sub_wet: k.hall * m('sub'), shelf_db: K.SUB_SHELF * dist, level_db: K.SUB_LEVEL * dist + K.WALL_LEVEL * wq,
+    const m = f => f in q ? 1 - d * (1 - q[f]) : 1, mk = n => hold.includes(n) ? 1 : m(BR.CURVE[n]);   // (a held knob: where it is set)
+    const pos = o && !hold.includes('vowel') ? at(o.vowel_pos) : 2, wd = o && !hold.includes('width'), y1 = wd ? at(o.y1) : 1, y2 = wd ? at(o.y2) : 0;
+    const dist = k.dist * mk('dist'), wq = k.wall * mk('wall'), vq = k.vowel * mk('vowel'), nq = (1 - k.width) / K.SPACE_NARROW * mk('width');
+    // the meter: how much of its knobs is on now (1: at them; 1 - depth x amount at the bottom of its swing)
+    const lvl = Object.keys(q).length ? Math.max(...Object.values(q).map(v => 1 - d * (1 - v))) : 1;
+    return { q, amount, lvl, sub_wet: k.hall * mk('hall'), shelf_db: K.SUB_SHELF * dist, level_db: K.SUB_LEVEL * dist + K.WALL_LEVEL * wq,
       lp_hz: BR.wallHz(wq), body_db: K.WALL_BODY * wq, f: BR.vowel(pos), g: K.VOWEL_DB.map(d => d * vq),
-      width: Math.max(0, 1 - K.SPACE_NARROW * nq * (0.6 + 0.4 * y1)), balance: K.SPACE_BAL * nq * y2, shadow: K.SHADOW_GAIN * k.shadow * m('shadow') };
+      width: Math.max(0, 1 - K.SPACE_NARROW * nq * (0.6 + 0.4 * y1)), balance: K.SPACE_BAL * nq * y2, shadow: K.SHADOW_GAIN * k.shadow * mk('shadow') };
   };
 
   // ---------------------------------------------------------------- the dark hall (mix/breath.hall_ir, the same arithmetic)
@@ -3672,9 +3707,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // ---------------------------------------------------------------- the curves, as the page needs them
   let memo = { key: null, val: null };
-  const curvesFor = (cfg, tracks, horizon, clears) => {
-    const key = JSON.stringify([cfg, tracks, Math.ceil(horizon), clears]);
-    if (memo.key !== key) memo = { key, val: BR.conduct(cfg, tracks, horizon, clears) };
+  const curvesFor = (cfg, tracks, horizon, clears, bpm) => {
+    const key = JSON.stringify([cfg, tracks, Math.ceil(horizon), clears, bpm]);
+    if (memo.key !== key) memo = { key, val: BR.conduct(cfg, tracks, horizon, clears, bpm) };
     return memo.val;
   };
   // what plays now: [{key, id, role, chain, part, semis, shadowIn}], the clock and, while the mix breathes, the curves.
@@ -3685,13 +3720,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (PB && PB.on) {
       const tracks = BR.runTracks(MX), { end } = BR.runStarts(MX), t = BR.runTime();
       const owners = PB.playing ? [...PB.voices.values()].map(v => ({ key: v, id: v.id, role: tracks.find(x => x[0] === v.id)?.[1] || v.part?.stem || v.id, chain: v.chain, part: v.part, semis: v.semis, shadowIn: v.xf.in })) : [];
-      return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, end * 60 / MX.bpm + 60, BR.clears(cfg, MX)) : null };
+      return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, end * 60 / MX.bpm + 60, BR.clears(cfg, MX), MX.bpm) : null };
     }
     run.open = false;
     const tracks = MX.order.filter(id => MX.slots[id]).map(id => [id, H.role(id)]);
     const t = (MX.on && Number.isFinite(MX.t0) ? Math.max(0, AC.currentTime - MX.t0) : 0) + BR.skip;
     const owners = MX.on ? tracks.filter(([id]) => MX.slots[id]._c).map(([id, role]) => ({ key: 'm:' + id, id, role, chain: MX.slots[id]._c, part: MX.slots[id], semis: (window.CRATE.TR || {}).semis ? window.CRATE.TR.semis(MX.slots[id].semis || 0, MX.slots[id]) : 0, shadowIn: MX.slots[id]._c.in })) : [];
-    return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, K.HORIZON, []) : null };
+    return { cfg, fx, on, swing, t, owners, curves: on ? curvesFor(cfg, tracks, K.HORIZON, [], MX.bpm) : null };
   };
 
   // ---------------------------------------------------------------- shadows
@@ -3797,9 +3832,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const cfgOf = MX => (MX.breath && typeof MX.breath === 'object' && MX.breath.v === 2 ? MX.breath : (MX.breath = BR.upgrade(MX, MX.breath)));
   // a knob of a track, 0..1 (the knobs of TR.P's br* numbers)
   BR.get = (id, n) => BR.track(H().MX.breath, id, H().role(id))[n];
+  // a track's modulation settings: their defaults (absent when at them) and ranges
+  BR.MOD = { amount: [1, 0, 1], speed: [1, K.SPEED_MIN, K.SPEED_MAX], prio: [1, K.PRIO_MIN, K.PRIO_MAX] };
   BR.put = (id, n, v) => {
     const MX = H().MX, b = cfgOf(MX), tr = (b.tracks = b.tracks || {}), t = (tr[id] = tr[id] || {});
     if (n === 'breathe') { if (v === false) t.breathe = false; else delete t.breathe; }
+    else if (n === 'hold') { const h = BR.KNOBS.filter(x => Array.isArray(v) && v.includes(x)); if (h.length) t.hold = h; else delete t.hold; }
+    else if (BR.MOD[n]) { const [d, lo, hi] = BR.MOD[n]; v = BR.num(v, d, lo, hi); if (Math.abs(v - d) < 1e-9) delete t[n]; else t[n] = v; }
     else { v = BR.num(v, BR.NEUTRAL[n], 0, 1); if (Math.abs(v - BR.NEUTRAL[n]) < 1e-9) delete t[n]; else t[n] = v; }
     if (!Object.keys(t).length) delete tr[id];
     if (!Object.keys(tr).length) delete b.tracks;
@@ -3810,17 +3849,30 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BR.setOn = id => { const k = BR.track(H().MX.breath, id, H().role(id)); return BR.KNOBS.filter(n => Math.abs(k[n] - BR.NEUTRAL[n]) > 1e-9); };
   BR.say = (n, v) => n === 'wall' ? (v ? `${(BR.wallHz(v) / 1000).toFixed(BR.wallHz(v) < 10000 ? 1 : 0)} kHz` : 'off') : `${Math.round(v * 100)}%`;
   // saved with the mix only once something of it was set (an older mix, or one never touched, saves as before)
-  BR.saved = MX => MX.breath && (MX.breath.on || MX.breath.seed || MX.breath.depth != null || MX.breath.clear || Object.keys(MX.breath.tracks || {}).length) ? MX.breath : undefined;
+  BR.saved = MX => MX.breath && (MX.breath.on || MX.breath.seed || MX.breath.depth != null || MX.breath.clear || MX.breath.rate != null || MX.breath.sync != null || MX.breath.density != null || Object.keys(MX.breath.tracks || {}).length) ? MX.breath : undefined;
   BR.adopt = (MX, b) => { MX.breath = b && typeof b === 'object' ? JSON.parse(JSON.stringify(b)) : undefined; };
   BR.sigPart = MX => { const b = BR.saved(MX); return b ? { breath: b } : {}; };
   BR.exportCfg = MX => BR.saved(MX);   // (the server maps an older mix's as the page does: mix/breath.track)
   const pct = v => Math.round(v * 100);
+  // the modulation's pace, as the top bar's choice: "r:<rate>" (free) or "s:<bars>" (with the bars)
+  BR.rateSay = r => `${+(r * 100).toFixed(2)} %/s`;
+  BR.paceTip = c => `how fast the modulation moves (${c.sync ? `with the bars: ${c.sync}-bar cycles` : `free: ${BR.rateSay(c.rate)}`}). Free: the most any knob moves in a second (2 %/s, a full swing in about a minute, is the default; 8 %/s at the most, so it always glides). With the bars: its slow swells last a cycle of whole bars and start on bar lines, so it repeats with the music (a cycle under ${K.SYNC_MIN} s is doubled)`;
+  BR.densTip = v => `how many tracks go deep at once: ${pct(v)}%. 100% is a few at a time (one, now and then two); lower, one at a time and not as deep; higher, many together`;
+  const paceHTML = c => {
+    const rates = [...new Set([...BR.RATES, c.rate])].sort((a, b) => a - b), bars = [...new Set([...BR.SYNC_BARS, ...(c.sync ? [c.sync] : [])])].sort((a, b) => a - b);
+    const opt = (v, label, on) => `<option value="${v}"${on ? ' selected' : ''}>${label}</option>`;
+    return `<select id="brpace" aria-label="Modulation speed" title="${BR.paceTip(c)}">
+      <optgroup label="free">${rates.map(r => opt('r:' + r, BR.rateSay(r), !c.sync && Math.abs(r - c.rate) < 1e-12)).join('')}</optgroup>
+      <optgroup label="with the bars">${bars.map(n => opt('s:' + n, `${n} bars`, c.sync === n)).join('')}</optgroup></select>`;
+  };
   BR.topHTML = () => {
     const MX = H().MX, c = BR.config(MX.breath), L = BL.LETTERS, n = (MX.snaps || []).length, sw = pct(BR.swing(c));
     const clear = c.clear !== null ? c.clear : n > 1 ? [L[n - 1]] : [];
     return `<span class="mxbr${c.on ? ' on' : ''}" title="spatial modulation: every track's Spatial FX knobs (Hall, Distance, Wall, Width, Vowel, Shadow: on each track's Spatial FX) move slowly between dry and where you set them, a few tracks at a time, starting dry. Off, they stay where you set them">
       <button id="bron" class="${c.on ? 'on' : ''}" aria-pressed="${c.on}">Modulate ${c.on ? 'on' : 'off'}</button>${c.on ? `
       <input type="range" id="brdepth" min="0" max="100" step="5" value="${sw}" aria-label="Modulation depth" title="how far below your settings it modulates: ${sw}% (100%: down to dry)">
+      ${paceHTML(c)}
+      <input type="range" id="brdens" min="${pct(K.DENSITY_MIN)}" max="${pct(K.DENSITY_MAX)}" step="25" value="${pct(c.density)}" aria-label="Modulation density" title="${BR.densTip(c.density)}">
       <button id="brseed" class="tbtn" title="other weather: the same knobs, modulating at other times (weather ${c.seed})">🎲</button>
       ${n > 1 ? `<span class="brclear" title="clear at: dry by the time the strip reaches these snapshots, and through their hold">${MX.snaps.map((_, i) => i ? `<button class="tbtn${clear.includes(L[i]) ? ' on' : ''}" data-brclear="${L[i]}" title="clear at ${esc(BL.said(i))}">${L[i]}</button>` : '').join('')}</span>` : ''}
       <button id="brskip" class="tbtn" title="move the mixer's modulation on a minute (it starts dry: to hear it without waiting)">+1 min</button>
@@ -3832,18 +3884,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const MX = H().MX, TR = window.TRACKS, p = MX.slots[id], k = BR.track(MX.breath, id, H().role(id)), set = BR.setOn(id), open = MX.brOpen === id;
     const stem = p && p.track != null && !BL.isRack(p) && !BL.isShot(p);
     const knobs = BR.KNOBS.filter(n => n !== 'shadow' || stem || set.includes('shadow'));
+    // its modulation (while the mix modulates, or once something of it is set): how far, how fast, its priority, which knobs move
+    const own = (BR.config(MX.breath).tracks || {})[id] || {}, modSet = ['amount', 'speed', 'prio', 'hold'].some(n => own[n] != null);
+    const mod = BR.config(MX.breath).on || modSet ? `<div class="brmod${k.breathe ? '' : ' mxoff'}" data-brmod="${id}"><span class="brmodh" title="how this track moves when the mix modulates">Modulation</span>
+      ${['amt', 'spd', 'prio'].map(x => `<div class="trdev" data-dev="br${x}">${TR.num(id, 'br' + x, { amt: 'amount', spd: 'speed', prio: 'priority' }[x])}</div>`).join('')}
+      <div class="brmoves" title="which knobs move when the mix modulates; one switched off stays where you set it while the others move">${knobs.map(n => `<button type="button" class="tbtn${set.includes(n) ? '' : ' unset'}" data-brhold="${id}" data-brknob="${n}" aria-pressed="${!k.hold.includes(n)}" title="${BR.NAME[n]} ${k.hold.includes(n) ? 'stays where you set it' : 'moves'} when the mix modulates${set.includes(n) ? '' : ' (not set: nothing to move yet)'}">${BR.NAME[n]}</button>`).join('')}</div></div>` : '';
     const pop = open ? `<div class="brpop" role="dialog" aria-label="Spatial FX on this track">
       ${knobs.map(n => `<div class="trdev${set.includes(n) ? '' : ' mxoff'}" data-dev="br${n}">${TR.num(id, 'br' + n, BR.NAME[n])}</div>`).join('')}
+      ${mod}
       <div class="brrow"><button type="button" class="trtoggle" data-brbreathe="${id}" aria-pressed="${k.breathe}" title="when the mix modulates, this track's knobs move with it; off, they stay where you set them">Modulates</button>
-      <button type="button" class="tbtn" data-brdef="${id}" title="every Spatial FX knob back to neutral: the track as it is">reset</button></div></div>` : '';
+      <button type="button" class="tbtn" data-brdef="${id}" title="every Spatial FX knob back to neutral (the track as it is) and its modulation settings back to their defaults">reset</button></div></div>` : '';
     const say = set.length ? set.map(n => `${BR.NAME[n]} ${BR.say(n, k[n])}`).join(', ') : 'nothing set';
     return `<div class="trdev brdev${set.length ? '' : ' mxoff'}" data-dev="breath"><button type="button" class="trtoggle brbtn" data-mxbr="${id}" aria-expanded="${open}" aria-pressed="${set.length > 0}" title="Spatial FX on this track: ${say}. Click for its knobs">Spatial FX</button>${BR.config(MX.breath).on ? `<i class="brmeter" data-brm="${id}"></i>` : ''}${pop}</div>`;   // (the meter while the mix breathes)
   };
   BR.paint = S => {
-    const out = document.getElementById('brnow'), tracks = (BR.now || {}).tracks || {}, deep = P => Math.max(0, ...Object.values(P.q));
+    const out = document.getElementById('brnow'), tracks = (BR.now || {}).tracks || {}, deep = P => Math.max(0, ...Object.values(P.q)) * (P.amount ?? 1);   // (how deep the conductor has it, times its amount)
     const now = Object.entries(tracks).map(([id, P]) => [id, deep(P)]).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]);
     if (out) out.textContent = !S.on ? '' : !S.owners.length ? 'stopped' : !Object.keys(tracks).length ? 'no knobs set' : now.length ? now.slice(0, 2).map(([id, v]) => `${H().role(id) === id ? id : (BL.KINDNAME[H().role(id)] || id)} ${pct(v)}%`).join(' · ') : 'dry';
-    document.querySelectorAll('[data-brm]').forEach(el => { const P = tracks[el.dataset.brm]; el.style.setProperty('--v', P ? deep(P).toFixed(3) : 0); });
+    document.querySelectorAll('[data-brm]').forEach(el => { const P = tracks[el.dataset.brm]; el.style.setProperty('--v', P && Object.keys(P.q).length ? P.lvl.toFixed(3) : 0); });   // (how much of its knobs is on: its amount and the depth counted)
   };
   const changed = (redraw = true) => { BR.softUntil = AC.currentTime + 3; H().save(); if (redraw) H().draw(); BR.kick(); };
   document.addEventListener('click', e => {
@@ -3860,16 +3918,25 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     }
     if (ds.mxbr) { MX.brOpen = MX.brOpen === ds.mxbr ? null : ds.mxbr; H().draw(); return; }
     if (ds.brbreathe) { BR.put(ds.brbreathe, 'breathe', !BR.get(ds.brbreathe, 'breathe')); changed(); return; }
+    if (ds.brhold) { const h = BR.get(ds.brhold, 'hold'), n = ds.brknob; BR.put(ds.brhold, 'hold', h.includes(n) ? h.filter(x => x !== n) : [...h, n]); changed(); return; }
     if (ds.brdef) { const b = cfgOf(MX); if (b.tracks) { delete b.tracks[ds.brdef]; if (!Object.keys(b.tracks).length) delete b.tracks; } changed(); return; }
   });
   document.addEventListener('change', e => {
     if (typeof st === 'undefined' || st.tab !== 'M' || !H()) return;
     const t = e.target, MX = H().MX;
     if (t.id === 'brdepth') { cfgOf(MX).depth = +t.value / 100; changed(); }
+    if (t.id === 'brdens') { const b = cfgOf(MX), v = BR.num(+t.value / 100, 1, K.DENSITY_MIN, K.DENSITY_MAX); if (Math.abs(v - 1) < 1e-9) delete b.density; else b.density = v; changed(); }
+    if (t.id === 'brpace') {
+      const b = cfgOf(MX), [kind, x] = t.value.split(':');
+      if (kind === 's') b.sync = +x;
+      else { delete b.sync; const r = BR.num(+x, K.RATE, K.RATE_MIN, K.RATE_MAX); if (Math.abs(r - K.RATE) < 1e-12) delete b.rate; else b.rate = r; }
+      changed();
+    }
   });
   document.addEventListener('input', e => {
     const t = e.target;
     if (t && t.id === 'brdepth') t.title = `how far below your settings it modulates: ${t.value}% (100%: down to dry)`;
+    if (t && t.id === 'brdens') t.title = BR.densTip(+t.value / 100);
   });
   window.BREATH = BR;
 })();
@@ -3992,6 +4059,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       case 'cut': return v.toFixed(1) + ' dB';
       case 'pct': return v + ' %';
       case 'wall': return v ? BREATH.say('wall', v / 100) : 'off';   // (Breath's wall: where its low-pass is)
+      case 'x': return BREATH.TIMES[v] + '×';   // (a Spatial FX track's speed or priority: one of the times offered)
       case 'note': return notes[v];
       default: return String(v);
     }
@@ -4110,7 +4178,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const d = drag;
       drag = null;
       if (e.type === 'pointerup' && d.moved && H.part(d.id) === d.p) TR.set(d.id, d.key, d.v);
-      else if (e.type === 'pointerup' && !d.moved && d.spec.unit !== 'note') {
+      else if (e.type === 'pointerup' && !d.moved && d.spec.unit !== 'note' && d.spec.unit !== 'x') {
         // a click: type the value (a moment later, so a double-click still resets)
         clearTimeout(typeT);
         typeT = setTimeout(() => type(d.id, d.key), 280);
@@ -4182,6 +4250,17 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     get: (p, id) => Math.round(BREATH.get(id, n) * 100),
     put: (p, id, v) => BREATH.put(id, n, v / 100),
   };
+  // its modulation (the menu's Modulation part): amount 0..100 %, speed and priority one of BREATH.TIMES
+  if (window.BREATH) {
+    const near = v => BREATH.TIMES.reduce((b, x, i) => Math.abs(Math.log(x / v)) < Math.abs(Math.log(BREATH.TIMES[b] / v)) ? i : b, 0);
+    const times = (key, n, tip) => ({ ...field(key, 0, BREATH.TIMES.length - 1, 1, BREATH.TIMES.indexOf(1), 'x'), tip,
+      get: (p, id) => near(BREATH.get(id, n)), put: (p, id, v) => BREATH.put(id, n, BREATH.TIMES[v]) });
+    TR.P.bramt = { ...field('bramt', 0, 100, 1, 100, 'pct'),
+      tip: 'how far this track swings when the mix modulates: 100% all the way between your settings and the bottom of the mix\'s depth (dry at 100% depth); 50% half as far; 0% it stays where you set it',
+      get: (p, id) => Math.round(BREATH.get(id, 'amount') * 100), put: (p, id, v) => BREATH.put(id, 'amount', v / 100) };
+    TR.P.brspd = times('brspd', 'speed', 'how fast this track moves beside the rest of the mix: 2× twice as fast, 0.5× half as fast (with the bars: its cycle is the mix\'s divided by this, in whole bars). Never faster than 8 % a second');
+    TR.P.brprio = times('brprio', 'prio', 'how strongly this track asks for its turn to go deep: higher, it goes deep more often and the others make way; lower, it holds back');
+  }
   TR.fxHTML = id => {
     const p = H.part(id), fx = H.MX.fx !== false;
     const device = (key, body, on = true) => `<div class="trdev${on ? '' : ' mxoff'}" data-dev="${key}">${body}</div>`;

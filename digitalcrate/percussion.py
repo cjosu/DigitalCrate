@@ -4,6 +4,8 @@ Pipeline per track:
   decode -> Demucs drums stem -> MDX23C DrumSep (kick/snare/toms/hh/ride/crash) used for LABELLING only
   -> onsets on the full drum stem; each hit = onset .. next onset; label = pieces striking together
   -> CLAP refines (tom vs hand drum vs wood/metal, snare vs rim/clap, closed/open hat vs shaker)
+  -> the drum check (drumcheck.py) listens to each hit: a "kick" with no low end or a cymbal ringing over it moves,
+     a doubtful one is flagged for review, a held bass note is dropped
   -> one-shots rendered from the drum stem (or the original mix when drums are alone)
   -> loops (1/2/4 bars): Breaks (drums alone in the mix), Full Kit, Tops (kick removed), Percussion; swing %.
 """
@@ -121,6 +123,24 @@ def _refine(fam, probs, dur):
             return "Shaker & Tamb"
         return "Hat Open" if (b == "hat_open" or dur > 0.28) else "Hat Closed"
     return fam
+
+
+_DRUM_MODEL = {}
+
+
+def _drum_model(con):
+    """The drum classifier learned from your labels (drumclass.py), as the drum check's second opinion; trained again
+    when the labels change."""
+    try:
+        n = con.execute("SELECT COUNT(*), MAX(ts) FROM drum_labels").fetchone()
+    except Exception:
+        return None
+    key = tuple(n)
+    if key not in _DRUM_MODEL:
+        from .drumcheck import learned
+        _DRUM_MODEL.clear()
+        _DRUM_MODEL[key] = learned(con)
+    return _DRUM_MODEL[key]
 
 
 def _tuning(y, fam):
@@ -279,13 +299,18 @@ def process_track(con, row, verbose=True):
     lg = scale * E @ T.T
     PR = np.exp(lg - lg.max(1, keepdims=True)); PR /= PR.sum(1, keepdims=True)
 
+    from . import drumcheck
+    dmodel = _drum_model(con)
     for it, e, pr in zip(items, E, PR):
         it["emb"], it["probs"], it["moods"] = e, pr, e @ M.T
         if it["kind"] == "oneshot":
             h = it["h"]
-            it["sub"] = _refine(h["fam"], pr, h["dur"]) if not h["combo"] else h["fam"]
+            sub = _refine(h["fam"], pr, h["dur"]) if not h["combo"] else h["fam"]
+            # the sound itself checked against the label (drumcheck.py): clear failures move, doubtful ones are
+            # flagged for review, a held low note (bass in the drum stem) isn't a drum hit at all
+            it["sub"], it["review"], it["keep"] = drumcheck.judge_hit(it["clip"], SR, sub, dmodel, e)
             it["quality"] = float(np.clip(h["score"] / 2.6, 0, 1))
-            it["group"] = "combo" if h["combo"] else "pure"
+            it["group"] = "combo" if " + " in it["sub"] or it["sub"] == "Other Combos" else "pure"
         else:
             if it["sub"] == "Full Kit" and pr[PK.index("hand_loop")] > pr[PK.index("kit_loop")]:
                 it["sub"] = "Percussion Loops"
@@ -294,7 +319,7 @@ def process_track(con, row, verbose=True):
 
     # dedupe + caps
     kept, cnt = [], {}
-    for it in sorted(items, key=lambda x: -x["quality"]):
+    for it in sorted((x for x in items if x.get("keep", True)), key=lambda x: -x["quality"]):
         key = it["sub"] if it["kind"] == "oneshot" else it["group"]
         cap = CAP["combo" if it.get("group") == "combo" else "pure"] if it["kind"] == "oneshot" else CAP[it["group"]]
         if cnt.get(key, 0) >= cap:
@@ -366,6 +391,9 @@ def _write(con, row, kept, tk, written):
              json.dumps(dict(zip(MOOD_PROMPTS, np.round(it["moods"], 4).tolist()))),
              "+".join(it["h"]["pieces"]) if it["kind"] == "oneshot" else it["sub"].lower(),
              str(path.relative_to(C.LIB_ROOT)), json.dumps(env), json.dumps(tags)))
+        if it.get("review"):
+            from .drumcheck import flag
+            flag(con, sid, sub, it["review"])
     con.execute("UPDATE tracks SET drums_done=1 WHERE id=?", (row["id"],))
     con.commit()
 

@@ -70,7 +70,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td{padding:4px 6px 4px 
   <section class="card"><h2>Past runs</h2><div id="past" class="sub">none yet</div></section>
 </div>
 <div>
-  <section class="card"><h2>Library</h2><div class="stats" id="stats"></div><div class="sub" id="bk" style="margin-top:10px"></div></section>
+  <section class="card"><h2>Library</h2><div class="stats" id="stats"></div><div class="sub" id="bk" style="margin-top:10px"></div><div class="sub" id="dc" style="margin-top:6px"></div></section>
   <section class="card"><h2>Mined by genre</h2>
     <div class="legend"><span><i style="background:var(--acc2)"></i>mined</span><span><i style="background:var(--acc)"></i>in the planned run</span></div>
     <table id="genres"></table></section>
@@ -97,6 +97,7 @@ async function load(){
   const P=A.paused,run=(A.jobs||[]).filter(j=>j.running).length,pb=$('pausebtn');
   pb.textContent=P?'▶ resume background work':'⏸ pause background work';pb.dataset.on=P?'1':'';
   $('pausemsg').textContent=P?(run?` pausing: ${run} job${run>1?'s':''} finishing the song ${run>1?'they are':'it is'} on…`:` paused · ${P.jobs.length} job${P.jobs.length===1?'':'s'} waiting to resume`+(P.jobs.length?': '+P.jobs.map(j=>j.kind+(j.args.length?' '+j.args.join(' '):'')).join(', '):'')):'';
+  const d=A.drumcheck;$('dc').innerHTML=d&&(d.review||d.auto)?`Drum check: ${d.auto} hit${d.auto===1?'':'s'} moved · ${d.review?`<a href="/drumlabel?queue=review">${d.review} to review</a>`:'nothing to review'}`:'';
   render();clearTimeout(timer);timer=setTimeout(load,(A.jobs||[]).some(j=>j.running)?3000:15000)}
 document.getElementById('pausebtn').onclick=async e=>{const on=e.currentTarget.dataset.on==='1';e.currentTarget.disabled=true;
   try{await fetch(on?'api/activity/resume':'api/activity/pause',{method:'POST',body:'{}'})}catch(err){}e.currentTarget.disabled=false;load()};

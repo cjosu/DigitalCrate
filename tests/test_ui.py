@@ -6611,14 +6611,22 @@ def test_breath_page_and_server_agree(page):
     # a big mix: 32 breathing tracks, where the budget grows past its fixed share (mix/breath.budget)
     many = [[f"t{i}", ("vocals", "other", "pad", "tops")[i % 4]] for i in range(32)] + [["bass", "bass"]]
     big = dict(v=2, on=True, seed=5, tracks={s: dict(hall=0.4, wall=0.5) for s, _ in many})
-    assert np.allclose(page.evaluate("[3,16,32,64].map(BREATH.budget)"), [B.budget(n) for n in (3, 16, 32, 64)], rtol=1e-12, atol=0)
-    for cfg, tracks in ((knobs, tracks), (older, tracks), (big, many)):
-        got = page.evaluate("""([cfg,tracks,clears])=>{const r=BREATH.conduct(cfg,tracks,400,clears),o={},k={},P={};
+    # every modulation control away from its default: the rate, density, each track's amount, speed, priority and
+    # held knobs; then the same synced to bars (16-bar cycles at 120 and at 97 bpm)
+    mods = dict(v=2, on=True, seed=9, depth=0.8, rate=0.05, density=0.6, tracks=dict(
+        vocals=dict(hall=0.5, dist=0.8, wall=0.6, width=0.6, vowel=0.5, amount=0.5, speed=2, prio=1.5, hold=["dist", "vowel"]),
+        other=dict(hall=0.3, width=0.4, vowel=0.6, speed=0.5, prio=3), bass=dict(hall=0.2, amount=0.4, speed=3), p=dict(width=0.5, hold=["width"])))
+    synced = dict(mods, sync=16, density=2.5, tracks=dict(mods["tracks"], other=dict(mods["tracks"]["other"], speed=3, hold=["width"])))
+    assert np.allclose(page.evaluate("[3,16,32,64].map(n=>BREATH.budget(n))"), [B.budget(n) for n in (3, 16, 32, 64)], rtol=1e-12, atol=0)
+    assert np.allclose(page.evaluate("[3,16].map(n=>BREATH.budget(n,0.6))"), [B.budget(n, 0.6) for n in (3, 16)], rtol=1e-12, atol=0)
+    for cfg, tracks, bpm in ((knobs, tracks, None), (older, tracks, None), (big, many, None), (mods, tracks, 120), (synced, tracks, 120),
+                             (synced, tracks, 97)):
+        got = page.evaluate("""([cfg,tracks,clears,bpm])=>{const r=BREATH.conduct(cfg,tracks,400,clears,bpm),o={},k={},P={};
             for(const [id,c] of Object.entries(r.cur)){o[id]={};for(const [n,v] of Object.entries(c))o[id][n]=Array.from(v)}
             for(const [id,role] of tracks){k[id]=BREATH.track(cfg,id,role);const p=BREATH.paramsAt(k[id],r.cur[id]||null,123.4,BREATH.swing(cfg));
-              P[id]={lp:p.lp_hz,wet:p.sub_wet,w:p.width,sh:p.shelf_db,g:p.g,shadow:p.shadow}}
-            return {cur:o,k,P,rng:[BREATH.rng(1,'vocals','desire')()]}}""", [cfg, tracks, clears])
-        t, cur = B.conduct(cfg, [tuple(x) for x in tracks], 400, [tuple(c) for c in clears])
+              P[id]={lp:p.lp_hz,wet:p.sub_wet,w:p.width,sh:p.shelf_db,g:p.g,f:p.f,bal:p.balance,shadow:p.shadow,pace:BREATH.pace(cfg,k[id],bpm)}}
+            return {cur:o,k,P,rng:[BREATH.rng(1,'vocals','desire')()]}}""", [cfg, tracks, clears, bpm])
+        t, cur = B.conduct(cfg, [tuple(x) for x in tracks], 400, [tuple(c) for c in clears], bpm)
         assert set(got["cur"]) == set(cur)
         for sid, c in cur.items():
             assert set(got["cur"][sid]) == set(c)
@@ -6626,16 +6634,22 @@ def test_breath_page_and_server_agree(page):
                 assert np.abs(np.array(got["cur"][sid][k]) - v).max() < 1e-9, (sid, k)
         for sid, role in tracks:
             k = B.track(cfg, sid, role)
-            assert {n: round(v, 12) for n, v in got["k"][sid].items() if n != "fx"} == {n: round(v, 12) for n, v in k.items() if n != "fx"}
+            same = lambda d: {n: v if isinstance(v, list) else round(v, 12) for n, v in d.items() if n != "fx"}
+            assert same(got["k"][sid]) == same(k)
             P = B.params(k, cur.get(sid), B.swing(cfg))
             at = (lambda a: float(np.interp(123.4, t, np.broadcast_to(a, t.shape)))) if sid in cur else float
             p = got["P"][sid]
+            nan = lambda xs: [np.nan if x is None else x for x in xs]
+            assert np.allclose(nan(p["pace"]), nan(B.pace(cfg, k, bpm)), rtol=1e-12, equal_nan=True)
             assert abs(p["wet"] - at(P["sub_wet"])) < 1e-9 and abs(p["sh"] - at(P["shelf_db"])) < 1e-9 and abs(p["shadow"] - at(P["shadow"])) < 1e-9
+            # (the balance is a product of two curves: the page reads each between grid points, so to 1e-4)
+            assert abs(p["bal"] - at(P["balance"])) < 1e-4 and all(abs(p["g"][j] - at(P["g"][..., j])) < 1e-9 for j in range(3))
+            assert all(abs(p["f"][j] - at(P["f"][..., j])) / p["f"][j] < 0.02 for j in range(3))
             lp = float(np.exp(np.interp(123.4, t, np.log(P["lp_hz"])))) if sid in cur and np.ndim(P["lp_hz"]) else float(P["lp_hz"])
             assert abs(p["lp"] - lp) / p["lp"] < 0.02
             assert abs(p["w"] - at(P["width"])) < 0.01
     assert got["rng"][0] == B._rng(1, "vocals", "desire")()
-    assert page.evaluate("JSON.stringify(BREATH.config(null))") == '{"v":2,"on":false,"depth":1,"seed":1,"clear":null,"tracks":{}}'
+    assert page.evaluate("JSON.stringify(BREATH.config(null))") == '{"v":2,"on":false,"depth":1,"seed":1,"clear":null,"tracks":{},"rate":0.02,"sync":null,"density":1}'
     ir = [np.array(x) for x in page.evaluate("(()=>{const d=BREATH.hallData(8000);return [Array.from(d[0].slice(0,4000)),Array.from(d[1].slice(-2000))]})()")]
     py = B.hall_ir(8000)
     assert np.abs(ir[0] - py[0, :4000]).max() < 1e-9 and np.abs(ir[1] - py[1, -2000:]).max() < 1e-9
@@ -6825,6 +6839,57 @@ def test_a_duplicated_track_keeps_its_spatial_fx(site, page):
     page.evaluate(f"CRATE.TR.set('{nid}','brhall',10)")
     saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
     assert saved[nid]["hall"] == 0.1 and saved["vocals"]["hall"] == 0.4
+
+
+def test_spatial_modulation_controls(site, page):
+    """The modulation's own controls: in the top bar (while it modulates) its speed, free or with the bars, and its
+    density; in a track's Spatial FX menu (only while the mix modulates or once set) its amount, speed and priority
+    as numbers and which knobs move. Each is saved only away from its default; a held knob stays where it is set while
+    the mix modulates; with no swing the meter shows the track at its knobs; a duplicate keeps them all."""
+    _mixer(site, page)
+    page.evaluate("CRATE.TR.set('vocals','brhall',40)")
+    page.click('[data-mxbr="vocals"]')
+    assert page.locator(".brpop .brmod").count() == 0 and page.locator("#brpace").count() == 0
+    page.click("#bron")
+    assert page.locator(".brpop .brmod").count() == 1
+    keys = page.evaluate("[...document.querySelectorAll('.brmod [data-v]')].map(e=>e.dataset.v.split(':')[1])")
+    assert keys == ["bramt", "brspd", "brprio"]
+    assert [page.inner_text(f'[data-v="vocals:{k}"] output') for k in keys] == ["100 %", "1×", "1×"]
+    assert page.locator('.brmod [data-brhold="vocals"]').count() == 6                   # (a stem track: Shadow too)
+    page.evaluate("CRATE.TR.set('vocals','bramt',50)")
+    page.evaluate("CRATE.TR.set('vocals','brspd',BREATH.TIMES.indexOf(2))")
+    page.evaluate("CRATE.TR.set('vocals','brprio',BREATH.TIMES.indexOf(0.5))")
+    assert page.inner_text('[data-v="vocals:brspd"] output') == "2×" and page.inner_text('[data-v="vocals:brprio"] output') == "0.5×"
+    page.click('[data-brhold="vocals"][data-brknob="hall"]')
+    assert page.get_attribute('[data-brhold="vocals"][data-brknob="hall"]', "aria-pressed") == "false"
+    page.select_option("#brpace", "s:32")
+    _set(page, "#brdens", 150, ("input", "change"))
+    saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath")
+    assert saved == {"v": 2, "on": True, "seed": 1, "sync": 32, "density": 1.5,
+                     "tracks": {"vocals": {"hall": 0.4, "amount": 0.5, "speed": 2, "prio": 0.5, "hold": ["hall"]}}}
+    # Hall held, the only knob set: the track sits at it while the mix modulates
+    page.evaluate("BREATH.skip=300;BREATH.kick()")
+    page.wait_for_function("BREATH.now&&BREATH.now.tracks.vocals&&Math.abs(BREATH.now.tracks.vocals.sub_wet-0.4)<1e-9")
+    assert page.evaluate("Object.keys(BREATH.now.tracks.vocals.q).length") == 0
+    # free again: a rate; back at the defaults, nothing of them saved
+    page.select_option("#brpace", "r:0.04")
+    b = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath")
+    assert b["rate"] == 0.04 and "sync" not in b
+    page.select_option("#brpace", "r:0.02")
+    _set(page, "#brdens", 100, ("input", "change"))
+    b = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath")
+    assert "rate" not in b and "density" not in b
+    # no swing (amount 0, nothing held): modulating, the meter shows the track at its knobs
+    page.click('[data-brhold="vocals"][data-brknob="hall"]')
+    page.evaluate("CRATE.TR.set('vocals','bramt',0)")
+    page.wait_for_function("(e=>e&&e.style.getPropertyValue('--v')==='1.000')(document.querySelector('[data-brm=\"vocals\"]'))")
+    # a duplicate keeps them
+    n = page.evaluate("CRATE.MX.order.length")
+    _more(page, "vocals"); page.click('[data-mxrow="vocals"] [data-mxdup]')
+    page.wait_for_function(f"CRATE.MX.order.length==={n + 1}")
+    nid = page.evaluate("CRATE.MX.order[CRATE.MX.order.indexOf('vocals')+1]")
+    tr = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
+    assert tr[nid] == tr["vocals"] == {"hall": 0.4, "amount": 0, "speed": 2, "prio": 0.5}
 
 
 def test_an_older_mix_with_breath_loads_as_it_sounded(site, page):

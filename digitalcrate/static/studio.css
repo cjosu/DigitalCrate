@@ -328,6 +328,11 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .brpop{position:absolute;z-index:60;top:100%;right:0;margin-top:4px;width:200px;background:var(--panel);border:1px solid var(--acc);border-radius:8px;padding:8px 10px;display:grid;gap:4px;font-size:12px;white-space:normal;box-shadow:0 6px 20px rgba(0,0,0,.5)}
 .brpop .trdev{border:0;padding:0}.brpop .trnum{flex:1;justify-content:space-between}.brpop .trdev.mxoff{opacity:.7}
 .brrow{display:flex;gap:6px;align-items:center;justify-content:space-between;margin-top:2px}
+/* (a track's modulation: a small part of its menu, shown while the mix modulates; which knobs move as small toggles) */
+.brmod{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:4px;margin-top:2px}.brmod.mxoff{opacity:.55}
+.brmodh{font-size:10px;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+.brmoves{display:flex;flex-wrap:wrap;gap:2px}.brmoves .tbtn{padding:0 4px;font-size:10px}.brmoves .tbtn[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.brmoves .tbtn.unset{opacity:.5}.mxbr select{padding:1px 3px;font-size:11px}
 /* (open: its row above the rows below it, and the device neither faded nor a stacking trap for the menu; the button
    shown open, as trim and pitch are) */
 .trk:has(.brpop){z-index:5}.brdev:has(.brpop){opacity:1;z-index:61;border-color:var(--acc)}

@@ -14,7 +14,7 @@ from . import config as C
 # around never runs five copies at once and fills memory. Two slots: one for what you start (mining, ingest, scout),
 # one for library passes, so a long pass never holds up your scouting. A job waiting for its slot says so in its log.
 FOREGROUND = {"process", "firstrun", "drums", "ingest", "ytscout", "shootout", "mangle", "transform"}
-BACKGROUND_PASSES = {"sections", "pads", "styles", "lyrics", "grain", "stems"}
+BACKGROUND_PASSES = {"sections", "pads", "styles", "lyrics", "grain", "stems", "drumcheck"}
 _SLOT = None
 
 
@@ -211,6 +211,14 @@ def main():
     so = sub.add_parser("shootout", help="render the stretch/repitch shootout (blind test at /shootout)")
     so.add_argument("--force", action="store_true"); so.add_argument("--results", action="store_true")
     so.add_argument("--tune", action="store_true", help="round 2: vocal tuning engines")
+    dc = sub.add_parser("drumcheck", help="check drum one-shots against their sound (a dry run unless --apply)")
+    dc.add_argument("--out", help="write every verdict to this JSON file")
+    dc.add_argument("--apply", nargs="?", const="http://127.0.0.1:8765", metavar="URL",
+                    help="send the moves and review flags to the running app (default http://127.0.0.1:8765)")
+    dc.add_argument("--undo", nargs="?", const="http://127.0.0.1:8765", metavar="URL",
+                    help="put back every hit the check moved, through the running app")
+    dc.add_argument("--calibrate", action="store_true", help="agreement with your drum labels, before and after")
+    dc.add_argument("--limit", type=int)
     a = ap.parse_args()
     _slot(a.cmd)
 
@@ -355,6 +363,9 @@ def main():
         else:
             from .pads import run as pads
             pads(a.redo, move=not a.no_move)
+    elif a.cmd == "drumcheck":
+        from .drumcheck import main as drumcheck
+        drumcheck(apply_to=a.apply, undo_at=a.undo, out=a.out, limit=a.limit, calib=a.calibrate)
     elif a.cmd == "loops":
         from .loopfind import run as loops
         loops(a.redo)

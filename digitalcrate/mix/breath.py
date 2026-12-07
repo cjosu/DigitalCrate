@@ -9,7 +9,8 @@ and the Live set sound alike.
     config(cfg)                             the mix's breath settings, completed (an older mix's kept as it was saved)
     track(cfg, slot, role)                  a track's knobs (an older mix's mapped to knobs, unchanged in sound)
     budget(n)                               how much depth n breathing tracks share (grows, sublinearly, past 7)
-    conduct(cfg, tracks, horizon, clears)   every breathing track's curves on a 1 s grid, deterministic from the seed
+    pace(cfg, knobs, bpm)                   how fast a track's curves move: free (a rate) or synced to bars
+    conduct(cfg, tracks, horizon, clears, bpm)  every breathing track's curves on a 1 s grid, deterministic from the seed
     params(knobs, curves, depth)            the knobs, held or moved by the curves, as the effects' settings
     hall_ir(sr)                             Hall's dark hall, the page's BREATH.hallIR sample for sample
     shadow_render(...)                      a part stretched into a wordless wash (cached beside its render)
@@ -72,6 +73,22 @@ NEUTRAL = dict(hall=0.0, dist=0.0, wall=0.0, width=1.0, vowel=0.0, shadow=0.0)
 CURVE = dict(hall="sub", dist="sub", wall="wall", width="space", vowel="vowel", shadow="shadow")
 SWING = 1.0          # breathing's depth by default: from the knobs down to dry and back
 
+# the modulation's own controls (docs/plans/spatial-fx.md, "Controlling the modulation"). Every default is the
+# conductor as it always was, so a mix saved before them sounds the same; each is clamped so the movement stays slow.
+# The mix's rate: the most a curve moves in a second (RATE by default), times a track's speed, never past
+# RATE_MIN..RATE_MAX (8% a second at the most: a full swing in 12 s, still a glide). The whole movement (its slow
+# sines and its slew) runs at rate / RATE times the default pace; the envelope (the intro, the clear points) does not.
+RATE_MIN, RATE_MAX = 0.0025, 0.08
+SPEED_MIN, SPEED_MAX = 0.25, 4.0     # a track's speed: times the mix's rate (or a synced cycle divided by it)
+PRIO_MIN, PRIO_MAX = 0.25, 4.0       # a track's priority: times its kind's weight (ROLE_W) for the budget
+DENSITY_MIN, DENSITY_MAX = 0.5, 3.0  # the mix's density: times the budget (how many tracks go deep at once)
+# synced: the slow sines are a cycle of whole bars and its halves and quarters, each starting on a bar line (the
+# vowel's drift and the stereo wander at twice the cycle), so the movement repeats with the bars. A cycle shorter than
+# SYNC_MIN seconds is doubled until it is not (still whole bars); its slew is as a free mix's whose slowest swell
+# (about SYNC_REF s at the default rate) lasts the cycle, within the same RATE_MIN..RATE_MAX.
+SYNC_BARS = (8, 16, 32, 64, 128)     # the cycles offered on the page
+SYNC_MAX_BARS, SYNC_MIN, SYNC_REF = 512, 30.0, 240.0
+
 M32 = 0xFFFFFFFF
 
 
@@ -95,13 +112,22 @@ def _rng(*keys):
     return nxt
 
 
-def _osc(r, t, lo, hi, offset=0.0):
-    """Three slow sines (periods lo..hi s, the slowest loudest), -1..1. offset: a phase added to the slowest."""
+def _osc(r, t, lo, hi, offset=0.0, pc=(1.0, None, None), mult=1.0):
+    """Three slow sines (periods lo..hi s, the slowest loudest), -1..1. offset: a phase added to the slowest.
+    pc: pace() (free: the periods divided by its speed; synced: the cycle times mult, its half and its quarter, each
+    starting on a bar line; the same draws either way)."""
     P = sorted((lo + (hi - lo) * r() for _ in range(3)), reverse=True)
-    ph = [2 * math.pi * r() for _ in range(3)]
-    ph[0] += offset
+    u = [r() for _ in range(3)]
+    s, cyc, bar = pc
     amp = (1.0, 0.6, 0.4)
-    return sum(a * np.sin(2 * np.pi * t / p + f) for a, p, f in zip(amp, P, ph)) / sum(amp)
+    if cyc:
+        P = [cyc * mult, cyc * mult / 2, cyc * mult / 4]
+        ph = [-2 * math.pi * math.floor(x * (p / bar)) * bar / p for x, p in zip(u, P)]
+        ph[0] += offset
+        return sum(a * np.sin(2 * np.pi * t / p + f) for a, p, f in zip(amp, P, ph)) / sum(amp)
+    ph = [2 * math.pi * x for x in u]
+    ph[0] += offset
+    return sum(a * np.sin(2 * np.pi * (t * s) / p + f) for a, p, f in zip(amp, P, ph)) / sum(amp)
 
 
 def _smooth(x):
@@ -137,6 +163,9 @@ def config(cfg):
     """The mix's breath settings, completed: {v, on, depth, seed, clear (letters or None: the last snapshot), tracks}.
     v 2 (knobs): tracks {slot: {hall, dist, wall, width, vowel, shadow, breathe}}; on: the mix breathes (the conductor
     moves every track's knobs); depth: how far below the knobs it breathes (1: down to dry; SWING by default).
+    The modulation's controls, each its default when absent: rate (the most a curve moves a second, RATE), sync
+    (None: free; a cycle in bars), density (times the budget, 1); per track amount (0..1, 1), speed and prio
+    (times, 1) and hold (the knobs that stay where they are set while the rest move, []).
     v 1 (a mix saved before the knobs: no "v"): on switched every track's effects on by its kind, the conductor
     moving them; depth (DEPTH by default) and tracks {slot: {fx, depth}} scaled them. track() maps it to knobs."""
     c = cfg if isinstance(cfg, dict) else {}
@@ -146,9 +175,12 @@ def config(cfg):
     except (TypeError, ValueError):
         seed = 1
     clear = c.get("clear")
+    sync = _num(c.get("sync"), 0.0, 0.0, SYNC_MAX_BARS) if not isinstance(c.get("sync"), bool) else 0.0
     return dict(v=v, on=c.get("on") is True, depth=_num(c.get("depth"), SWING if v == 2 else DEPTH, 0.0, 1.0), seed=seed,
                 clear=[x for x in clear if isinstance(x, str)] if isinstance(clear, list) else None,
-                tracks=c.get("tracks") if isinstance(c.get("tracks"), dict) else {})
+                tracks=c.get("tracks") if isinstance(c.get("tracks"), dict) else {},
+                rate=_num(c.get("rate"), RATE, RATE_MIN, RATE_MAX), sync=int(math.floor(sync + 0.5)) if sync >= 1 else None,
+                density=_num(c.get("density"), 1.0, DENSITY_MIN, DENSITY_MAX))
 
 
 def swing(cfg):
@@ -158,7 +190,8 @@ def swing(cfg):
 
 
 def track(cfg, sid, role):
-    """A track's knobs: {hall, dist, wall, width, vowel, shadow, breathe}, neutral unless set, each clamped to 0..1.
+    """A track's knobs: {hall, dist, wall, width, vowel, shadow, breathe, amount, speed, prio, hold}, neutral (or
+    their defaults) unless set, each clamped to its range.
     An older mix (v 1) with breath on maps to the knobs at the depth its effects reached (the mix's depth times the
     track's, an anchor's times ANCHOR), breathing; its effects' list stays with them ("fx": the conductor shares the
     budget out as it did). Off, it had no effects: neutral."""
@@ -168,8 +201,12 @@ def track(cfg, sid, role):
     if c["v"] == 2:
         k = {n: _num(own.get(n), NEUTRAL[n], 0.0, 1.0) for n in KNOBS}
         k["breathe"] = own.get("breathe") is not False
+        hold = own.get("hold")
+        k.update(amount=_num(own.get("amount"), 1.0, 0.0, 1.0), speed=_num(own.get("speed"), 1.0, SPEED_MIN, SPEED_MAX),
+                 prio=_num(own.get("prio"), 1.0, PRIO_MIN, PRIO_MAX),
+                 hold=[n for n in KNOBS if n in hold] if isinstance(hold, list) else [])
         return k
-    k = dict(NEUTRAL, breathe=True)
+    k = dict(NEUTRAL, breathe=True, amount=1.0, speed=1.0, prio=1.0, hold=[])
     if not c["on"]:
         return k
     fx = track_fx(role, own.get("fx"))
@@ -196,10 +233,35 @@ def moving(k):
     return [f for f in FX if f in on]
 
 
-def budget(n):
+def riding(k):
+    """The curves a track's knobs ride while the mix breathes: moving()'s, less those whose every set knob is held."""
+    if "fx" in k:
+        return list(k["fx"])
+    hold = k.get("hold") or ()
+    on = {CURVE[n] for n in KNOBS if abs(k[n] - NEUTRAL[n]) > 1e-9 and n not in hold}
+    return [f for f in FX if f in on]
+
+
+def pace(cfg, k, bpm=None):
+    """How fast a track's curves move: (speed, cycle). Free (cycle None): speed is the mix's rate times the track's
+    speed, within RATE_MIN..RATE_MAX, over RATE (1: as it always was). Synced (the mix's sync bars, and a tempo): the
+    cycle in seconds is the mix's bars divided by the track's speed, rounded to whole bars, doubled until it is at
+    least SYNC_MIN; speed (for the slew) SYNC_REF / cycle, within the same limits. -> (speed, cycle s, bar s)"""
+    c = config(cfg)
+    sp = k.get("speed", 1.0)
+    if c["sync"] and bpm and bpm > 0:
+        bar = 240.0 / bpm
+        cyc = max(1, math.floor(c["sync"] / sp + 0.5)) * bar
+        while cyc < SYNC_MIN:
+            cyc *= 2
+        return max(RATE_MIN, min(RATE_MAX, RATE * SYNC_REF / cyc)) / RATE, cyc, bar
+    return max(RATE_MIN, min(RATE_MAX, c["rate"] * sp)) / RATE, None, None
+
+
+def budget(n, density=1.0):
     """How much "deep" n budgeted breathing tracks share: BUDGET up to BUDGET_N of them (as it always was), then
-    BUDGET * (n / BUDGET_N) ** BUDGET_P, at most BUDGET_MAX."""
-    return min(BUDGET_MAX, BUDGET * max(1.0, n / BUDGET_N) ** BUDGET_P)
+    BUDGET * (n / BUDGET_N) ** BUDGET_P, at most BUDGET_MAX; times the mix's density."""
+    return min(BUDGET_MAX, BUDGET * max(1.0, n / BUDGET_N) ** BUDGET_P) * density
 
 
 def envelope(t, clears=()):
@@ -211,12 +273,13 @@ def envelope(t, clears=()):
     return e
 
 
-def conduct(cfg, tracks, horizon=HORIZON, clears=()):
+def conduct(cfg, tracks, horizon=HORIZON, clears=(), bpm=None):
     """Every breathing track's curves on the 1 s grid from 0 to horizon: how far its knobs ride now, 0 (dry) .. 1.
     cfg: config(); tracks: [(slot id, role)]; clears: [(second, dry seconds)]. A track breathes when the mix does,
     its own breathe is on and a knob is set. An anchor (ANCHORS) has no desire of its own: it follows how deep the
     whole mix is breathing, outside the budget. The budget (budget()) grows, slower than they do, with the number of
-    tracks that share it.
+    tracks that share it, times the mix's density. A track's priority scales its kind's weight, its speed and the
+    mix's rate (or sync: bpm needed, else free) its pace (pace()), its hold leaves those curves out (riding()).
     -> (t, {slot: {curve: 0..1, "vowel_pos": 0..4, "y1", "y2": -1..1}}); a slot that doesn't breathe is left out."""
     c = config(cfg)
     n = int(math.ceil(max(1.0, float(horizon)) / DT)) + 1
@@ -228,35 +291,37 @@ def conduct(cfg, tracks, horizon=HORIZON, clears=()):
     rows = []
     for sid, role in tracks:
         k = track(c, sid, role)
-        fx = moving(k) if k["breathe"] else []
+        fx = riding(k) if k["breathe"] else []
         if not fx:
             continue
+        pc = pace(c, k, bpm)
         if role in ANCHORS:
-            rows.append((sid, fx, None))
+            rows.append((sid, fx, None, pc))
             continue
-        x = _osc(_rng(seed, sid, "desire"), t, 90, 280)
-        rows.append((sid, fx, _smooth((x + 0.3) / 0.9) * ROLE_W.get(role, 0.5)))
+        x = _osc(_rng(seed, sid, "desire"), t, 90, 280, 0.0, pc)
+        rows.append((sid, fx, _smooth((x + 0.3) / 0.9) * (ROLE_W.get(role, 0.5) * k["prio"]), pc))
     if not rows:
         return t, {}
     budgeted = [r[2] for r in rows if r[2] is not None]
-    total, share = sum(budgeted), budget(len(budgeted))
+    base = budget(len(budgeted))
+    total, share = sum(budgeted), base * c["density"]
     scale = share / np.maximum(share, total)
-    whole = np.minimum(1.0, total * scale / share)       # how deep the mix as a whole is breathing: the anchors follow it
+    whole = np.minimum(1.0, total * scale / base)        # how deep the mix as a whole is breathing: the anchors follow it
     out = {}
-    for sid, fx, a in rows:
+    for sid, fx, a, pc in rows:
         cur = {}
-        if a is None:   # an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share was)
-            b = _slew(env * whole, RATE * DT / ANCHOR)
+        if a is None:   # an anchor: as the whole mix breathes (slewed as an older mix's ANCHOR share was; slower, never faster)
+            b = _slew(env * whole, RATE * min(1.0, pc[0]) * DT / ANCHOR)
             for f in fx:
                 cur[f] = b
         else:
             level = env * a * scale
             for j, f in enumerate(fx):
-                s = 0.15 + 0.85 * _smooth((_osc(_rng(seed, sid, f), t, 90, 240, 2 * math.pi * j / len(fx)) + 1) / 2)
-                cur[f] = _slew(level * s, RATE * DT)
-        cur["vowel_pos"] = 2 + 2 * _osc(_rng(seed, sid, "vowel_pos"), t, 200, 400)
-        cur["y1"] = _osc(_rng(seed, sid, "y1"), t, 70, 200)
-        cur["y2"] = _osc(_rng(seed, sid, "y2"), t, 70, 200)
+                s = 0.15 + 0.85 * _smooth((_osc(_rng(seed, sid, f), t, 90, 240, 2 * math.pi * j / len(fx), pc) + 1) / 2)
+                cur[f] = _slew(np.minimum(1.0, level * s), RATE * pc[0] * DT)
+        cur["vowel_pos"] = 2 + 2 * _osc(_rng(seed, sid, "vowel_pos"), t, 200, 400, 0.0, pc, 2.0)
+        cur["y1"] = _osc(_rng(seed, sid, "y1"), t, 70, 200, 0.0, pc, 2.0)
+        cur["y2"] = _osc(_rng(seed, sid, "y2"), t, 70, 200, 0.0, pc, 2.0)
         out[sid] = cur
     return t, out
 
@@ -272,21 +337,29 @@ def vowel(pos):
 
 def params(k, cur=None, depth=SWING):
     """A track's effects' settings from its knobs k (track()): held there (cur None: the vowel at "a", no wander), or
-    moved by its curves (conduct(), arrays on its grid) between the knobs and (1 - depth) of them.
+    moved by its curves (conduct(), arrays on its grid) between the knobs and (1 - depth x its amount) of them; a held
+    knob (k's hold) stays at the knob (Vowel held: at "a"; Width held: no wander).
     -> sub_wet (Hall's equal-power dry/wet), shelf_db, level_db, lp_hz, body_db, f (3,) Hz, g (3,) dB, width,
     balance, shadow (gain): floats held, arrays (f, g: (n, 3)) moving."""
+    hold = k.get("hold") or ()
     if cur is None:
         m, pos, y1, y2 = {f: 1.0 for f in FX}, 2.0, 1.0, 0.0
     else:
-        m = {f: 1 - depth * (1 - cur[f]) if f in cur else 1.0 for f in FX}
+        d = depth * k.get("amount", 1.0)   # (the track's amount: how much of the mix's swing it takes)
+        m = {f: 1 - d * (1 - cur[f]) if f in cur else 1.0 for f in FX}
         pos, y1, y2 = cur["vowel_pos"], cur["y1"], cur["y2"]
-    dist, wq, vq = k["dist"] * m["sub"], k["wall"] * m["wall"], k["vowel"] * m["vowel"]
-    nq = (1 - k["width"]) / SPACE_NARROW * m["space"]   # (how narrow, as an older mix's space curve: 1 = half width)
-    return dict(sub_wet=k["hall"] * m["sub"], shelf_db=SUB_SHELF * dist, level_db=SUB_LEVEL * dist + WALL_LEVEL * wq,
+        if "vowel" in hold:
+            pos = 2.0
+        if "width" in hold:
+            y1, y2 = 1.0, 0.0
+    mk = {n: 1.0 if n in hold else m[CURVE[n]] for n in KNOBS}   # (a held knob: where it is set)
+    dist, wq, vq = k["dist"] * mk["dist"], k["wall"] * mk["wall"], k["vowel"] * mk["vowel"]
+    nq = (1 - k["width"]) / SPACE_NARROW * mk["width"]   # (how narrow, as an older mix's space curve: 1 = half width)
+    return dict(sub_wet=k["hall"] * mk["hall"], shelf_db=SUB_SHELF * dist, level_db=SUB_LEVEL * dist + WALL_LEVEL * wq,
                 lp_hz=np.maximum(WALL_FLOOR, WALL_TOP * (WALL_HZ / WALL_TOP) ** (wq / WALL_AT)), body_db=WALL_BODY * wq,
                 f=vowel(pos), g=np.stack([np.asarray(d * vq, float) for d in VOWEL_DB], -1),
                 width=np.maximum(0.0, 1 - SPACE_NARROW * nq * (0.6 + 0.4 * y1)), balance=SPACE_BAL * nq * y2,
-                shadow=SHADOW_GAIN * k["shadow"] * m["shadow"])
+                shadow=SHADOW_GAIN * k["shadow"] * mk["shadow"])
 
 
 # ---------------------------------------------------------------- Submerge's hall
@@ -456,7 +529,7 @@ def automation(cfg, sections, starts, end, dry, bpm, labels, step=2.0, breathe=T
     if not rows:
         return {}
     horizon = end * 60 / bpm
-    t, cur = conduct(c, tracks, horizon + DT, clear_points(c, starts, dry, bpm, labels)) if breathe else (None, {})
+    t, cur = conduct(c, tracks, horizon + DT, clear_points(c, starts, dry, bpm, labels), bpm) if breathe else (None, {})
     at = np.unique(np.concatenate([np.arange(0, horizon, step), [horizon]]))
     out = {}
     for sid, k in rows:

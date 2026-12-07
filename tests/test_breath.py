@@ -93,7 +93,7 @@ def test_clear_points_and_which_tracks_breathe():
     t, cur = B.conduct(cfg, TRACKS, 600)
     assert set(cur) == {"vocals"} and set(cur["vocals"]) == {"vowel", "space", "vowel_pos", "y1", "y2"}
     assert B.conduct(dict(cfg, on=False), TRACKS, 600)[1] == {}          # the mix not breathing: knobs held
-    assert B.config(None) == dict(v=2, on=False, depth=B.SWING, seed=1, clear=None, tracks={})
+    assert B.config(None) == dict(v=2, on=False, depth=B.SWING, seed=1, clear=None, tracks={}, rate=B.RATE, sync=None, density=1.0)
     # a knob that is not a number is neutral; out of range, clamped
     k = B.track(dict(v=2, tracks=dict(x=dict(hall="a lot", wall=float("nan"), width=-3, vowel=9))), "x", "other")
     assert (k["hall"], k["wall"], k["width"], k["vowel"], k["breathe"]) == (0, 0, 0, 1, True)
@@ -123,6 +123,156 @@ def test_knobs_held_and_breathing():
         assert np.allclose(M["sub_wet"], 0.4 * (1 - depth * (1 - cur["sub"])))     # from (1 - depth) of it to the knob
         assert M["lp_hz"][0] >= (20000 if depth == 1 else B.WALL_HZ) and abs(M["lp_hz"][2] - B.WALL_HZ) < 1e-6
     assert np.allclose(M["f"][1], B.VOWELS[2]) and np.allclose(M["f"][2], B.VOWELS[4])
+
+
+def test_modulation_controls_default_to_as_it_always_was():
+    """Every modulation control at its default (written out or absent) is the conductor as it was, number for number;
+    out of range or not a number, each is clamped or its default."""
+    same = dict(ALL, rate=B.RATE, density=1, tracks={s: dict(k, amount=1, speed=1, prio=1, hold=[]) for s, k in ALL["tracks"].items()})
+    t, a = B.conduct(ALL, TRACKS, 900, [(400.0, 30.0)], 120)
+    _, b = B.conduct(same, TRACKS, 900, [(400.0, 30.0)], 120)
+    assert all(np.array_equal(a[s][f], b[s][f]) for s in a for f in a[s])
+    c = B.config(dict(v=2, rate=9, sync=-3, density="x"))
+    assert (c["rate"], c["sync"], c["density"]) == (B.RATE_MAX, None, 1.0)
+    assert B.config(dict(v=2, sync=True))["sync"] is None and B.config(dict(v=2, sync=31.6))["sync"] == 32
+    k = B.track(dict(v=2, tracks=dict(x=dict(amount=3, speed=0, prio=99, hold=["wall", "nope", "hall"]))), "x", "other")
+    assert (k["amount"], k["speed"], k["prio"], k["hold"]) == (1, B.SPEED_MIN, B.PRIO_MAX, ["hall", "wall"])
+
+
+def _rate(x):
+    return np.abs(np.diff(x)).max() / B.DT
+
+
+def test_speed_free_and_its_limits():
+    """The mix's rate sets the most a curve moves a second, times a track's speed, never past RATE_MAX; the slow sines
+    run as much faster (a faster mix moves more in the same time)."""
+    base = dict(ALL, seed=4)
+    _, slow = B.conduct(base, TRACKS, 1200)
+    _, fast = B.conduct(dict(base, rate=0.04), TRACKS, 1200)
+    for s in fast:
+        for f in B.FX:
+            if f in fast[s] and s not in ("bass", "drums"):
+                assert _rate(fast[s][f]) <= 0.04 + 1e-12
+    tv = lambda cur: sum(np.abs(np.diff(cur[s][f])).sum() for s in cur for f in B.FX if f in cur[s])
+    assert tv(fast) > 1.3 * tv(slow)
+    # a track's speed multiplies the mix's rate, within RATE_MIN..RATE_MAX
+    cfg = dict(base, rate=0.08, tracks=dict(base["tracks"], vocals=dict(base["tracks"]["vocals"], speed=4)))
+    assert B.pace(cfg, B.track(cfg, "vocals", "vocals")) == (B.RATE_MAX / B.RATE, None, None)
+    _, cur = B.conduct(cfg, TRACKS, 1200)
+    assert max(_rate(cur["vocals"][f]) for f in B.FX) <= B.RATE_MAX + 1e-12
+    assert _rate(cur["bass"]["sub"]) <= B.RATE / B.ANCHOR + 1e-12               # (an anchor: never faster than it was)
+    for f in ("y1", "y2", "vowel_pos"):                                     # (the wander, unslewed: still slow)
+        assert _rate(cur["vocals"][f]) < (4 if f == "vowel_pos" else 2) * 2 * np.pi / (70 / 4)
+    cfg = dict(base, rate=B.RATE_MIN, tracks=dict(base["tracks"], vocals=dict(base["tracks"]["vocals"], speed=0.25)))
+    assert B.pace(cfg, B.track(cfg, "vocals", "vocals"))[0] == B.RATE_MIN / B.RATE
+
+
+def test_speed_synced_to_bars():
+    """Synced, the slow sines are a cycle of whole bars (its half and quarter), each starting on a bar line, so after
+    the intro the movement repeats every cycle (the vowel's drift and the stereo wander every two); a track's speed
+    divides the cycle (whole bars); a cycle under SYNC_MIN seconds is doubled until it is not."""
+    k1 = dict(speed=1.0)
+    assert B.pace(dict(v=2, sync=32), k1, 120) == (B.SYNC_REF / 64 if B.SYNC_REF / 64 <= 4 else 4, 64.0, 2.0)
+    assert B.pace(dict(v=2, sync=8), k1, 120)[1] == 32.0                    # 8 bars, 16 s: doubled to 16 bars
+    assert B.pace(dict(v=2, sync=32), dict(speed=3), 120)[1] == 22.0 * 2    # 32 / 3: 11 bars, 22 s: doubled
+    assert B.pace(dict(v=2, sync=32), k1, None) == (1.0, None, None)        # (no tempo: free)
+    assert B.pace(dict(v=2, sync=128), dict(speed=0.25), 60)[0] == B.RATE_MIN / B.RATE
+    cfg = dict(ALL, seed=6, sync=32)
+    t, cur = B.conduct(cfg, TRACKS, 1200, (), 120)
+    for s, c in cur.items():
+        for f in B.FX:
+            if f in c:
+                x = c[f]
+                assert _rate(x) <= (B.RATE / B.ANCHOR if s in ("bass", "drums") else B.RATE_MAX) + 1e-12 and x[: int(B.INTRO_DRY)].max() == 0
+                assert np.abs(x[600:900] - x[600 + 64:900 + 64]).max() < 1e-6, (s, f)   # every 64 s (32 bars)
+        for f in ("vowel_pos", "y1", "y2"):
+            assert np.abs(c[f][:900] - c[f][128:1028]).max() < 1e-9
+    # each swell starts on a bar line: an oscillator's sines all cross zero rising on bar lines, so shifted by any
+    # whole number of its quarter cycles (whole bars here) the movement is the same shape, never a fraction of a bar off
+    tt = np.arange(0, 256.0, 0.5)
+    x = B._osc(B._rng(1, "x"), tt, 90, 280, 0.0, (1.0, 64.0, 2.0))
+    assert np.abs(x[:256] - x[128:384]).max() < 1e-9                         # (64 s: the cycle)
+    _, other = B.conduct(dict(cfg, seed=7), TRACKS, 1200, (), 120)
+    assert not np.allclose(other["vocals"]["sub"], cur["vocals"]["sub"])   # (still the seed's weather)
+
+
+def test_amount_per_track():
+    """A track's amount: how much of the mix's swing it takes. 0: held at its knobs while the rest move; half: never
+    below half the depth's way down."""
+    tr = dict(vocals=dict(hall=0.6, wall=0.6, amount=0), other=dict(hall=0.5, amount=0.5), p=dict(hall=0.4))
+    cfg = dict(v=2, on=True, seed=2, depth=1, tracks=tr)
+    t, cur = B.conduct(cfg, TRACKS, 1200)
+    sw = B.swing(cfg)
+    P = B.params(B.track(cfg, "vocals", "vocals"), cur["vocals"], sw)
+    assert np.allclose(P["sub_wet"], 0.6) and np.allclose(P["lp_hz"], P["lp_hz"][0])
+    P = B.params(B.track(cfg, "other", "other"), cur["other"], sw)
+    assert P["sub_wet"].min() >= 0.25 - 1e-12 and P["sub_wet"].max() > 0.26
+    P = B.params(B.track(cfg, "p", "pad"), cur["p"], sw)
+    assert P["sub_wet"].min() < 0.05
+
+
+def test_which_knobs_move():
+    """A held knob stays where it is set while the track's others move; Hall and Distance ride one curve, but each can
+    be held on its own; every set knob held, the track does not breathe; Vowel held sits at "a", Width held does not
+    wander."""
+    tr = dict(vocals=dict(hall=0.6, dist=0.8, vowel=0.5, width=0.6, hold=["hall", "vowel", "width"]),
+              other=dict(wall=0.5, hold=["wall"]))
+    cfg = dict(v=2, on=True, seed=3, tracks=tr)
+    t, cur = B.conduct(cfg, TRACKS, 900)
+    assert set(cur) == {"vocals"} and set(cur["vocals"]) == {"sub", "vowel_pos", "y1", "y2"}
+    P = B.params(B.track(cfg, "vocals", "vocals"), cur["vocals"], 1.0)
+    assert np.allclose(P["sub_wet"], 0.6) and P["shelf_db"].min() < -5 and P["shelf_db"].max() > -1
+    assert np.allclose(P["f"], B.VOWELS[2]) and np.allclose(P["width"], 0.6) and np.allclose(P["balance"], 0)
+    assert np.allclose(B.params(B.track(cfg, "other", "other"), None)["lp_hz"], B.params(B.track(cfg, "other", "other"), cur.get("other"))["lp_hz"])
+    assert B.riding(B.track(cfg, "vocals", "vocals")) == ["sub"] and B.moving(B.track(cfg, "vocals", "vocals")) == ["sub", "vowel", "space"]
+
+
+def test_density_and_priority():
+    """Density scales the budget: fewer tracks deep at once below 1, more above; a track's priority scales its kind's
+    weight: favored it goes deeper more often, held back less."""
+    def deep_at_once(cfg):
+        n = []
+        for seed in range(1, 6):
+            t, cur = B.conduct(dict(cfg, seed=seed), TRACKS, 1800)
+            n.append(_deep(cur, 0.3))
+        return np.concatenate(n)
+    few, norm, many = (deep_at_once(dict(ALL, density=d)) for d in (0.5, 1, 3))
+    assert (few >= 2).mean() < (norm >= 2).mean() < (many >= 2).mean() and many.max() >= 3
+    for seed in range(1, 4):
+        t, cur = B.conduct(dict(ALL, seed=seed, density=0.5), TRACKS, 1800)
+        tot = sum(np.maximum.reduce([c[f] for f in B.FX if f in c]) for s, c in cur.items() if dict(TRACKS)[s] not in B.ANCHORS)
+        assert tot.max() <= 0.5 * B.budget(5) * 1.0 + 1e-9
+    assert B.budget(16, 2) == 2 * B.budget(16)
+    mean = lambda cfg, s: np.mean([B.conduct(dict(cfg, seed=x), TRACKS, 1800)[1][s]["sub"].mean() for x in range(1, 6)])
+    up = dict(ALL, tracks=dict(ALL["tracks"], other=dict(ALL["tracks"]["other"], prio=4)))
+    down = dict(ALL, tracks=dict(ALL["tracks"], vocals=dict(ALL["tracks"]["vocals"], prio=0.25)))
+    assert mean(up, "other") > 1.5 * mean(ALL, "other") and mean(down, "vocals") < 0.6 * mean(ALL, "vocals")
+    t, cur = B.conduct(up, TRACKS, 1800)
+    assert all(c[f].max() <= 1 for c in cur.values() for f in B.FX if f in c)
+
+
+def test_automation_carries_the_modulation_controls():
+    """The Live export's breakpoints follow the conductor with every control set away from its default (sync at the
+    export's tempo)."""
+    sections = [dict(label=L, order=["vocals", "other", "bass"], slots=dict(vocals=dict(stem="vocals"), other=dict(stem="other"),
+                bass=dict(stem="bass"))) for L in "ABC"]
+    starts, end, dry, bpm = [0, 128, 256], 384, 32, 120
+    for clock in (dict(rate=0.05), dict(sync=16)):
+        cfg = dict(v=2, on=True, seed=5, density=0.7, **clock, tracks=dict(
+            vocals=dict(hall=0.5, dist=0.6, wall=0.5, amount=0.6, speed=2, prio=1.5, hold=["dist"]),
+            other=dict(hall=0.4, width=0.5, speed=0.5, prio=0.5), bass=dict(hall=0.3, amount=0.5, speed=3)))
+        a = B.automation(cfg, sections, starts, end, dry, bpm, list("ABC"))
+        t, cur = B.conduct(cfg, [("vocals", "vocals"), ("other", "other"), ("bass", "bass")], end * 60 / bpm + B.DT,
+                           B.clear_points(cfg, starts, dry, bpm, list("ABC")), bpm)
+        for sid in ("vocals", "other", "bass"):
+            P = B.params(B.track(cfg, sid, sid), cur[sid], B.swing(cfg))
+            for lane in ("sub_wet", "shelf_db", "width"):
+                for beat, v in a[sid][lane]:
+                    want = np.interp(beat * 60 / bpm, t, np.broadcast_to(P[lane], t.shape))
+                    assert abs(v - want) < 1e-9, (clock, sid, lane)
+        assert a["vocals"]["fx"] == ["sub", "wall"] and len(set(v for _, v in a["vocals"]["shelf_db"])) == 1   # (Distance held)
+        held = [v for b_, v in a["vocals"]["sub_wet"] if b_ < 96 and b_ > 40]   # (before the clear: the amount's floor)
+        assert min(held) >= 0.5 * (1 - 0.6) - 1e-9
 
 
 def test_hall_is_dark_long_and_soft():

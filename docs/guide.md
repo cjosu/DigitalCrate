@@ -8,7 +8,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
 
 - [First session](#first-session)
 - [Browse](#browse) · [Sketchpad](#sketchpad) · [Drum lane](#drum-lane) · [Chords](#chords) · [Pads](#pads) ·
-  [Drum Racks from songs](#drum-racks-from-songs)
+  [Drum Racks from songs](#drum-racks-from-songs) · [Drum check](#drum-check)
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
   [mixing and effects](#mixing-and-effects) · [Spatial FX](#spatial-fx) · [the dice and fits](#the-dice-and-fits) ·
   [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
@@ -263,9 +263,27 @@ dry and where you set them, never past them, a few tracks at a time:
   gives other weather: the same knobs modulating at other times. Nothing is random while it plays, so the same
   settings move the same way every time and in the Live set.
 - It starts dry each time you press play and comes in over the first minute. **+1 min** moves it on, to hear it
-  without waiting. The readout says what is moving now, and each track's Spatial FX device has a meter.
+  without waiting. The readout says what is moving now, and each track's Spatial FX device has a meter of how much
+  of its knobs is on (full: at your settings; a track with a small amount stays near the top).
 - A track's **Modulates** switch (in its Spatial FX menu) takes it out of the modulation: its knobs stay where
   they are.
+- **Speed** (the menu beside Depth) sets how fast it moves. **Free**, it is the most any knob moves in a second:
+  2%/s to begin with (a full swing in about a minute), from 0.5%/s to 8%/s. **With the bars**, its slow swells last
+  a cycle of 8 to 128 bars (and halves and quarters of it), each starting on a bar line, so the movement repeats with
+  the music. A cycle shorter than 30 seconds is doubled until it isn't, so it never turns into a wobble.
+- **Density** (the second slider) sets how many tracks go deep at once: 100% (to begin with) is a few at a time;
+  lower, one at a time and not as deep; higher (up to 300%), many together.
+- While the mix modulates, each track's Spatial FX menu has a **Modulation** part:
+
+  | Control | What it does | Range |
+  | --- | --- | --- |
+  | **amount** | how far this track swings: 100% all the way between your settings and the bottom of the depth, 0% it stays where you set it | 0 to 100% (100%) |
+  | **speed** | how fast this track moves beside the rest; with the bars, its cycle is the mix's divided by it, in whole bars | 0.25× to 4× (1×) |
+  | **priority** | how strongly it asks for its turn to go deep: higher, it goes deep more often and the others make way | 0.25× to 4× (1×) |
+  | **Hall** … **Shadow** | which knobs move; one switched off stays where you set it while the others move | all on |
+
+  However the speeds combine, no knob moves faster than 8% of its setting a second, and the bass, drums and racks
+  never faster than they always did. Every setting saves only when you change it, so older mixes sound the same.
 - In the **play strip**, the modulation follows the run as auto plays it, and moving the master moves it too. With
   two or more snapshots, the letters at the top choose where it **clears**: dry by the time the strip reaches that
   snapshot and through its hold. With none chosen it clears at the last snapshot, so the strip ends as dry as it
@@ -647,6 +665,41 @@ quantized 1–4 bar pattern, save it as a sample, or export the slices as a Drum
 **🥁** next to a song, album or artist opens its drum hits as a playable rack. Drop the pads you don't want and export
 an Ableton Drum Rack (`.adg`).
 
+## Drum check
+
+Drum one-shots are labeled by which separated drum pieces strike, and that often goes wrong: a "Kick" that is a
+conga, a "Shaker" that is a kick, a kick with a cymbal ringing over it filed as a plain kick. The drum check listens
+to each hit and compares it with its subtype:
+
+- **Kick:** most of the energy under 150 Hz. A hit filed as something else with three quarters of its energy down
+  there and nothing ringing above it is a kick alone.
+- **Cymbal:** energy above 5 kHz still ringing 120-500 ms after the hit. A kick or snare with one becomes
+  **Kick + Cymbal** or **Snare + Cymbal**; a closed hat that rings is an open hat. Tambourines ring too, so **Shaker &
+  Tamb** is left alone.
+- **Not a drum:** a low note that holds, without a kick's falling pitch, is bass in the drum stem.
+- When the sound rules out the filed piece, the drum classifier learned from your labels (below) names what it is, if
+  it clearly favors one piece that fits the sound.
+
+Each hit comes out **clean**, **combo** (another piece is there too), **wrong** (it's something else) or
+**borderline**. Only clear cases move; borderline ones stay where they are and wait for you. Hits you moved yourself
+are never touched, and a hit you labeled goes where your label says.
+
+- **Review:** the **Processing** page shows how many hits wait for review, linking to `/drumlabel?queue=review`.
+  Each plays with the reason it was flagged. Mark every piece you hear and press Enter: the hit is filed under the
+  subtype your label names, and the label also trains the classifier. **Not sure** or **Not a drum** leaves it
+  where it is.
+- **Mining** runs the check on every new hit: clear failures are filed right, borderline ones join the review queue,
+  and held bass notes are dropped.
+- **Your library:** `digitalcrate drumcheck` is a dry run. It writes nothing and prints, per subtype, how many hits are
+  clean, would move and where, and would be flagged, with examples. `--out FILE` saves every verdict.
+  `drumcheck --apply` sends the moves and flags to the running app, which makes them as it makes your own moves
+  (files into their new folders, favorites, collections and sketches following). It won't while a job is running.
+- **Undo:** `digitalcrate drumcheck --undo` puts back every hit the check moved, each with its old subtype, folder and
+  category override as before. A hit you've moved again since stays where you put it.
+- **Drum labels:** `/drumlabel` without the queue is the original labeling round, a stratified handful of hits. The
+  check was tuned against those labels: it agrees with them on the whole set of pieces in 37% of hits, against 24%
+  for the filed subtypes, and it gets more right on every piece. See [docs/plans/drum-check.md](plans/drum-check.md).
+
 ## Search
 
 - **≈ by sound:** describe it ("dusty piano chords, melancholy, -drums"); commas mean AND, `-word` pushes away.
@@ -823,7 +876,8 @@ flowchart LR
 
 - **Mining:** Essentia (tempo, key) and Beat This! (beats, downbeats). Stems (Demucs, MelBand RoFormer) only when drums
   or bass are present. Candidates are scored 0–1 for cleanliness; ≥ 0.40 is kept.
-- **Drums:** Demucs drums → MDX23C DrumSep → one-shots, combinations and 1/2/4-bar loops.
+- **Drums:** Demucs drums → MDX23C DrumSep → one-shots, combinations and 1/2/4-bar loops. Each one-shot's
+  subtype is checked against its sound ([Drum check](#drum-check)).
 - **Source policy:** sample-based producers (Burial, Gas, Madlib…) are reference only, never sampled; hip-hop is
   vocals only. Extend it in `digitalcrate.toml`.
 - **Compatibility:** harmony (Camelot + chroma) × tempo × role and sound.
@@ -878,6 +932,7 @@ notes [--limit N]                  measure one-shots' and pads' notes and tuning
 policy                             apply the source policy to every track
 loops [--redo]                     find sustain loops in pads, drones and held chords
 pads [--redo] [--no-move]          label chords of sustained samples; move non-pads to Strings & Orchestral
+drumcheck [--out F] [--apply] [--undo]   check drum one-shots against their sound (dry run by default)
 pads --mine [--limit N]            look at mined songs again for pads only (adds, removes nothing)
 grain [--recut]                    score stem samples for separation grain; --recut: cut grainy ones again
 stems [--random N] [--limit N]     prepare songs for Mashup (favorites' sources + N random, 40 by default)

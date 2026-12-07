@@ -4,8 +4,8 @@ A deleted sample leaves the library and the page, but nothing is lost yet: its f
 _data/trash/, and its database rows are kept in the `trash` table, so `restore` puts everything back as it was.
 `digitalcrate trash --empty` deletes the trashed files for good.
 
-What's removed with a sample: its favourite (and the Favorites/ link), variations, category correction, lyrics and
-drum labels. Your listening history is kept (it's only a log). Edits you made from it are separate samples and stay. Songs aren't re-mined unless you ask
+What's removed with a sample: its favourite (and the Favorites/ link), variations, category correction, lyrics,
+drum labels and drum-check notes. Your listening history is kept (it's only a log). Edits you made from it are separate samples and stay. Songs aren't re-mined unless you ask
 for --reprocess, so deleted cuts don't come back on their own.
 """
 import json
@@ -18,7 +18,7 @@ from .db import connect
 TRASH = C.DATA_DIR / "trash"
 # tables holding per-sample rows, and the column that points at the sample
 SIDE = [("favorites", "path"), ("collection_items", "path"), ("variants", "sample_id"), ("overrides", "sample_id"), ("words", "sample_id"),
-        ("drum_labels", "sample_id"), ("embeddings", "path")]
+        ("drum_labels", "sample_id"), ("drum_review", "sample_id"), ("embeddings", "path")]
 
 
 def _db():
