@@ -216,11 +216,12 @@ def song_map(meta, bar0, ns, L, k=1):
     bt = np.asarray(meta["bars"], float)
     nb = len(bt) - 1
     prof = g["prof"]
-    own = {}
-    if g.get("conf", 0) >= STEADY:
-        lo, hi = int(np.floor(bar0)) - 1, int(np.ceil(bar0 + ns)) + 1
-        near = [o for o in meta.get("onsets") or () if o[1] >= STRONG and bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
-        own = _slots(near, bt)
+    # the bar's own hits are anchors whatever the groove's confidence (they are measured, not inferred: a wobbly song
+    # needs them most); the confidence only decides whether a slot with no hit of its own follows the profile
+    lo, hi = int(np.floor(bar0)) - 1, int(np.ceil(bar0 + ns)) + 1
+    near = [o for o in meta.get("onsets") or () if o[1] >= STRONG and bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
+    own = _slots(near, bt)
+    steady = g.get("conf", 0) >= STEADY
     out, hits = [], []
     for j in range(L + 1):
         pos = bar0 + j * ns / L
@@ -229,7 +230,7 @@ def song_map(meta, bar0, ns, L, k=1):
         b = min(max(bar, 0), nb - 1)
         six = (bt[b + 1] - bt[b]) / 16
         hit = (bar, slot) in own
-        dev = own[bar, slot][0] if hit else prof[slot] + g.get("lag", 0.0)
+        dev = own[bar, slot][0] if hit else (prof[slot] if steady else 0.0) + g.get("lag", 0.0)
         out.append(float(np.interp(pos, np.arange(nb + 1), bt)) + dev * six)
         hits.append(hit)
     return out, hits
