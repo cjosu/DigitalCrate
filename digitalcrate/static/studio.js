@@ -2233,18 +2233,18 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const hlp = ctx.createBiquadFilter(), hlp2 = ctx.createBiquadFilter();   // the high knob's low-pass (EQ_LP), parked open
     for (const f of [hlp, hlp2]) { f.type = 'lowpass'; f.frequency.value = ctx.sampleRate / 2; f.Q.value = BL.Q; }
     const vin = vbus || gbus ? ctx.createGain() : vol;
-    inp.connect(core); core.connect(lo); hg.connect(lo); hgo.connect(lo);   // (core feeds a harmonics path only while it is up: BL.harmWire)
+    inp.connect(core); core.connect(lo);   // (a harmonics path is wired in only while it is up: BL.harmWire)
     lo.connect(mid); mid.connect(hi); hi.connect(hlp); hlp.connect(hlp2); hlp2.connect(duck); duck.connect(vin); vol.connect(dest);
     if (vin !== vol) vin.connect(vol);
     if (vbus) vol.connect(vkey);
     if (gbus) vol.connect(gkey);
     send.gain.value = 0;
-    send.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl);
+    // (the delay's loop is wired only while the delay is on, BL.dlyLoop: a loop with a delay in it is rendered every block)
     vol.connect(key); key.connect(bus.in); bus.env.connect(dk);
     const rsend = ctx.createGain(); rsend.gain.value = 0;
     if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
     const c = { in: inp, core, out, dest, group, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
-      hin: { drive: harmonics.in, oct: octave.in }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true,
+      hin: { drive: harmonics.in, oct: octave.in }, hout: { drive: hg, oct: hgo }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true,
       dlyOn: false, dlyTimer: null,
       vkey, vduck, vdk, vb, vbk, vducked: false, vbanded: false, gkey, glow, gbk, gbanded: false };
     c.vouts = () => [c.dest, key, ...(vbus ? [vkey] : []), ...(gbus ? [gkey] : []), ...(bus.rev ? [rsend] : []), ...(c.dlyOn ? [send] : [])];   // (what the volume feeds)
@@ -2301,7 +2301,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (c.gbanded) wireAmounts(drums, 'disconnect');
       if (vin !== vol) vin.disconnect();
       if (c._br && window.BREATH) window.BREATH.detach(c);
-      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, dl, fb, lp, rsend,
+      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, c.dl, fb, lp, rsend,
         vkey, vduck, vdk, ...vb, ...vbk, gkey, glow, ...gbk]
         .forEach(n => n.disconnect());
       c.vducked = c.vbanded = c.gbanded = false; c.hon = { drive: false, oct: false };
@@ -2329,11 +2329,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.send.gain.setTargetAtTime(s.send, t, T); c.dl.delayTime.setTargetAtTime(Math.min(1.9, s.delay), t, T);
     if (s.send > 0) {
       if (c.dlyTimer !== null) { clearTimeout(c.dlyTimer); c.dlyTimer = null; }
-      if (!c.dlyOn) { if (!c.idle) c.vol.connect(c.send); c.lp.connect(c.dest); c.dlyOn = true; }
+      if (!c.dlyOn) { BL.dlyLoop(c, true, Math.min(1.9, s.delay)); if (!c.idle) c.vol.connect(c.send); c.lp.connect(c.dest); c.dlyOn = true; }
     } else if (c.dlyOn && c.dlyTimer === null) {
       c.dlyTimer = setTimeout(() => {
         try { if (!c.idle) c.vol.disconnect(c.send); } catch (e) {}
         try { c.lp.disconnect(c.dest); } catch (e) {}
+        BL.dlyLoop(c, false);
         c.dlyOn = false;
         c.dlyTimer = null;
       }, 4000);
@@ -2350,11 +2351,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.applyDucks(s, t, T);
   };
 
-  // A harmonics path (a 4x oversampled shaper and its filters) costs as much as the rest of the chain: core feeds it
-  // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is cut off again
+  // A harmonics path (a 4x oversampled shaper and its filters) costs as much as the rest of the chain: it is wired in
+  // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is taken out again
+  // (left in, fed silence, its nodes would still be visited every block)
   BL.harmWire = (c, kind, on) => {
-    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hon[kind] = true; } return; }
-    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); } catch (e) { } c.hon[kind] = false; }, 500);
+    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hout[kind].connect(c.lo); c.hon[kind] = true; } return; }
+    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); c.hout[kind].disconnect(c.lo); } catch (e) { } c.hon[kind] = false; }, 500);
+  };
+
+  // The delay's feedback loop, wired only while the delay is on: a loop with a delay in it is rendered every block
+  // whether it is heard or not. Off, it is taken apart once the delay has rung out (4 s after its send went to 0, its
+  // output already cut); on again, a new delay line, empty (not what was left in the old one), at its time.
+  BL.dlyLoop = (c, on, time) => {
+    if (on === !!c.loop) return;
+    if (on) {
+      const dl = c.dl = c.lp.context.createDelay(2); dl.delayTime.value = time || 0;
+      c.send.connect(dl); dl.connect(c.lp); c.lp.connect(c.fb); c.fb.connect(dl);
+    } else for (const f of [() => c.send.disconnect(c.dl), () => c.lp.disconnect(c.fb), () => c.fb.disconnect(), () => c.dl.disconnect()]) try { f(); } catch (e) { }
+    c.loop = on;
   };
 
   // A muted chain (its volume at 0: nothing of it reaches the mix or a send, all of them after the volume) idles: once

@@ -6818,7 +6818,7 @@ HARM_WIRING = r"""async () => {
     if (breath) BREATH.setStage(BREATH.attach(c), { ...BREATH.NEUTRAL_P, sub_wet: 0.5, shelf_db: -6, level_db: -3, lp_hz: 3000, body_db: 2, g: [3, -2, 1], width: 0.6, balance: 0.2 }, 0, 0.005);
     BL.applyChain(c, { gain: 1, eq: [2, -1, -3], send: 0, delay: 0.1, harm: part.harm, hk: part.hk, rev: 0, key: false, duck: 0 }, 0);
     const wired = { ...c.hon };
-    if (old) for (const k of ['drive', 'oct']) if (!c.hon[k]) c.core.connect(c.hin[k]);   // as it was: both paths always fed
+    if (old) for (const k of ['drive', 'oct']) if (!c.hon[k]) { c.core.connect(c.hin[k]); c.hout[k].connect(c.lo); }   // as it was: both paths always in
     s.start(0);
     const r = await ctx.startRendering();
     return { y: [r.getChannelData(0), r.getChannelData(1)], wired, hall: !!(c._br && c._br.cv) };
@@ -6955,6 +6955,52 @@ def test_audio_buffer_setting(site, page):
     page.wait_for_function("typeof S!=='undefined'&&typeof AC!=='undefined'")
     assert page.evaluate("AC.baseLatency") < 0.012
     page.evaluate("localStorage.removeItem('dcAudioBuf')")
+
+
+def _visited(browser, page, ms=2000):
+    """How many audio nodes the render visits each block (a trace of the page's audio thread): a node merely silent
+    still costs its visit, so this is what a mix costs over time."""
+    browser.start_tracing(page=page, categories=["webaudio", "disabled-by-default-webaudio.audionode"])
+    page.wait_for_timeout(ms)
+    ev = json.loads(browser.stop_tracing())
+    ev = ev["traceEvents"] if isinstance(ev, dict) else ev
+    q = sum(1 for e in ev if e.get("name") == "RealtimeAudioDestinationHandler::Render" and e.get("ph") == "X")
+    n = sum(1 for e in ev if e.get("name") == "AudioHandler::ProcessIfNecessary" and e.get("ph") == "X")
+    assert q > 50
+    return n / q
+
+
+def test_a_playing_mix_costs_the_same_over_time(site, page, browser):
+    """The bug: a big mix played fine for minutes, then went silent. A mix with Spatial FX (Hall) breathing, a
+    one-shot hitting and a delay on: what the render visits each block stays the same as it plays on (several minutes
+    of breathing skipped through), so nothing piles up. A harmonics path at 0 and a delay that is off are not in the
+    graph at all (left in, fed silence, they were still visited every block), and a delay switched on again starts
+    from an empty line."""
+    _mixer(site, page)
+    sid = _one_shot(page)
+    page.evaluate(f"CRATE.MX.slots['{sid}'].steps=[0,4,8,12]")
+    page.wait_for_function("CRATE.MX.on&&CRATE.MX.mast&&CRATE.MX.mast.chain", timeout=10000)
+    ids = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c)")
+    page.evaluate("ids=>ids.forEach(id=>{BREATH.put(id,'hall',0.6);BREATH.put(id,'dist',0.5)})", ids)
+    page.click("#bron")
+    page.evaluate("CRATE.TR.set('vocals','dly',50)")
+    page.wait_for_function("CRATE.MX.slots.vocals._c.loop===true")
+    page.wait_for_timeout(3000)
+    first = _visited(browser, page)
+    for k in range(1, 7):                                                         # six minutes on
+        page.evaluate(f"BREATH.skip={60 * k}")
+        page.wait_for_timeout(1500)
+    last = _visited(browser, page)
+    assert last <= 1.1 * first, (first, last)
+    hon = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c).map(id=>[CRATE.MX.slots[id].harm||0,CRATE.MX.slots[id]._c.hon])")
+    assert all(not h["drive"] and not h["oct"] for a, h in hon if not a), hon
+    assert page.evaluate("CRATE.MX.order.filter(id=>id!=='vocals'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c&&CRATE.MX.slots[id]._c.loop).length") == 0
+    # the delay off: its loop out once it has rung out; on again, a new (empty) line
+    page.evaluate("CRATE.TR.set('vocals','dly',0)")
+    page.wait_for_function("CRATE.MX.slots.vocals._c.loop===false", timeout=6000)
+    page.evaluate("window.__dl=CRATE.MX.slots.vocals._c.dl;CRATE.TR.set('vocals','dly',50)")
+    assert page.evaluate("CRATE.MX.slots.vocals._c.loop===true&&CRATE.MX.slots.vocals._c.dl!==__dl")
+    page.evaluate("BREATH.skip=0")
 
 
 def test_a_cleared_mix_lets_go_of_its_breath(site, page):
