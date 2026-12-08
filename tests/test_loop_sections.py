@@ -299,6 +299,7 @@ def test_expanded_editor_has_stable_actions_and_readable_cards(section_page):
     assert page.locator('.brpop,.trpop').count()==0
     assert page.locator('.trwave').bounding_box()['height']==56
     assert page.locator('.trdock [data-dev="eq"]').bounding_box()['height']<224
+    page.click('[data-eqband="drums:1"]')  # a fresh track starts flat: band 1 is a low cut, the bells (2 to 7) carry the gain
     for key in ['eq8Gain','dt','rev']:
         target=page.locator(f'[data-v="drums:{key}"]')
         assert target.is_visible() and target.bounding_box()['height']>=28
@@ -378,6 +379,7 @@ def test_rack_uses_same_editor_actions_and_preserves_keyboard_focus(section_page
     page.click('[data-tredit="rack1:fx"]')
     assert page.locator('[data-tredit="rack1:shape"]').is_disabled()
     assert page.locator('[data-tredit="rack1:pitch"]').is_enabled()
+    page.click('[data-eqband="rack1:1"]')  # band 1 (index 0) is the low cut; a bell has the Gain
     assert page.locator('[data-v="rack1:eq8Gain"]').is_visible()
     fx=page.locator('[data-tredit="rack1:fx"]')
     fx.focus();page.keyboard.press('Enter')
@@ -492,15 +494,15 @@ def test_graph_points_edit_eq_and_headers_reorder_real_stages(section_page):
     assert page.locator('[data-eqband]').count()==8
     page.click('[data-eqband="drums:5"]')
     assert page.evaluate('CRATE.MX.slots.drums.eq8 || null') is None
-    assert page.locator('[data-eqon="drums"]').get_attribute('aria-pressed')=='false'
-    page.click('[data-eqband="drums:3"]')
-    page.locator('[data-eqpoint="drums:3"]').focus();page.keyboard.press('ArrowUp')
+    assert page.locator('[data-eqon="drums"]').get_attribute('aria-pressed')=='true'  # flat default: every band on
+    page.click('[data-eqband="drums:7"]')
+    page.locator('[data-eqpoint="drums:7"]').focus();page.keyboard.press('ArrowUp')
     assert page.evaluate('CRATE.MX.slots.drums.eq8 || null') is None
-    assert page.locator('[data-eqpoint="drums:3"]').evaluate('(e)=>e===document.activeElement')
+    assert page.locator('[data-eqpoint="drums:7"]').evaluate('(e)=>e===document.activeElement')
     page.evaluate('CRATE.TR.eqPaint()')
-    assert page.locator('[data-eqpoint="drums:3"]').evaluate('(e)=>e===document.activeElement')
-    page.click('[data-eqband="drums:0"]')
-    point=page.locator('[data-eqpoint="drums:0"]')
+    assert page.locator('[data-eqpoint="drums:7"]').evaluate('(e)=>e===document.activeElement')
+    page.click('[data-eqband="drums:1"]')
+    point=page.locator('[data-eqpoint="drums:1"]')
     box=point.bounding_box();x=box['x']+box['width']/2;y=box['y']+box['height']/2
     page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+30,y-12,steps=5)
     page.keyboard.press('Escape');page.mouse.up()
@@ -509,10 +511,10 @@ def test_graph_points_edit_eq_and_headers_reorder_real_stages(section_page):
     box=point.bounding_box();x=box['x']+box['width']/2;y=box['y']+box['height']/2
     page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+30,y-12,steps=5);page.mouse.up()
     bands=page.evaluate('CRATE.MX.slots.drums.eq8')
-    assert len(bands)==8 and bands[0]['hz']>200 and bands[0]['gain']>0
+    assert len(bands)==8 and bands[1]['hz']>80 and bands[1]['gain']>0 and bands[0]['type']=='highpass' and bands[7]['type']=='lowpass'
     assert page.evaluate('CRATE.MX.slots.drums.fxOrder || null') is None
     assert page.evaluate('CRATE.MX.slots.drums._s.src===graphSource')
-    page.click('[data-eqband="drums:3"]')
+    page.click('[data-eqband="drums:7"]')
     assert page.locator('[data-v="drums:eq8Res"]').is_visible()
     assert page.locator('[data-v="drums:eq8Gain"]').count()==0
     page.locator('[data-fxgrip="drums:rev"]').drag_to(page.locator('[data-fxgrip="drums:eq"]'))
@@ -634,3 +636,81 @@ def test_eq8_and_order_reach_layers_and_export_payload(section_page):
     assert sent and sent[0]['sections'][0]['slots']['drums']['eq8']==state['eq8']
     assert sent[0]['sections'][0]['slots']['drums']['fxOrder']==state['fxOrder']
     assert 'Duck export limitation' in page.inner_text('#toast')
+
+
+def test_a_track_can_be_renamed_in_place_or_from_its_menu(section_page):
+    page=section_page
+    name=page.locator('[data-mxrow="drums"] .trname')
+    assert name.inner_text().strip()=='Drums'
+    name.dblclick()
+    box=page.locator('[data-mxrenin="drums"]')
+    assert box.evaluate('(e)=>e===document.activeElement')
+    box.fill('Kick bus');page.keyboard.press('Enter')
+    assert page.locator('[data-mxrenin]').count()==0
+    assert page.locator('[data-mxrow="drums"] .trname').inner_text().strip()=='Kick bus'
+    assert page.evaluate('CRATE.MX.names')=={'drums':'Kick bus'} and page.evaluate('CRATE.MX.roles.drums')=='drums'
+    assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))['names']=={'drums':'Kick bus'}
+    assert 'Kick bus' in page.locator('#mxgroove').inner_text()
+    assert 'Kick bus' in page.locator('[data-mxwave="drums"]').get_attribute('aria-label')
+    said=page.evaluate("(()=>{const b={order:['drums'],roles:{drums:'drums'},slots:{drums:{stem:'drums',track:1,bar0:0,n:2,k:1}}};const r=BLEND.snapSummary({order:['drums'],roles:{drums:'drums'},slots:{}},b);return [r.lines.join(' '),r.kinds[0].name]})()")
+    assert said==['new: Kick bus','Kick bus']                                       # the strip's rows name it too
+    # Esc leaves it; leaving the field keeps it; the menu item opens the same input; empty goes back to the role's word
+    page.locator('[data-mxrow="drums"] .trname').dblclick();page.locator('[data-mxrenin="drums"]').fill('nope');page.keyboard.press('Escape')
+    assert page.evaluate('CRATE.MX.names.drums')=='Kick bus' and page.locator('[data-mxrenin]').count()==0
+    page.click('[data-mxrow="drums"] [data-trmore]');page.click('[data-mxrename="drums"]')
+    page.locator('[data-mxrenin="drums"]').fill('Loop two');page.click('#mxplay')
+    assert page.evaluate('CRATE.MX.names.drums')=='Loop two'
+    page.click('#mxplay')
+    # kept across a deal, and across a reload
+    page.click('[data-mxroll="drums"]')
+    page.wait_for_function("CRATE.MX.slots.drums.buf && !CRATE.MX.slots.drums._loading")
+    assert page.evaluate('CRATE.MX.names.drums')=='Loop two'
+    page.reload();page.click('#tabM')
+    page.wait_for_selector('[data-mxrow="drums"]')
+    assert page.locator('[data-mxrow="drums"] .trname').inner_text().strip()=='Loop two'
+    # empty takes the custom name away
+    page.locator('[data-mxrow="drums"] .trname').dblclick();page.locator('[data-mxrenin="drums"]').fill('');page.keyboard.press('Enter')
+    assert page.locator('[data-mxrow="drums"] .trname').inner_text().strip()=='Drums' and page.evaluate('CRATE.MX.names')=={}
+    # the export carries the names
+    page.evaluate("CRATE.MX.names.drums='For Live'")
+    sent=[]
+    def grab(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={'dest':'x','als':'y.als','tracks':1,'layout':'scene','sections':1,'scenes':1,'effects':'dry','areas':0})
+    page.route('**/api/stems/export',grab)
+    page.click('#mxexport')
+    for _ in range(40):
+        if sent:break
+        page.wait_for_timeout(100)
+    assert sent and sent[0]['names']=={'drums':'For Live'}
+
+
+def test_speed_doubles_or_halves_a_part_from_the_menu_and_the_keys(section_page):
+    page=section_page
+    page.click('[data-mxrow="drums"] [data-trmore]')
+    assert page.locator('[data-mxspeed="drums"]').input_value()=='1'
+    page.select_option('[data-mxspeed="drums"]','2')
+    page.wait_for_function("CRATE.MX.slots.drums.speed===2 && CRATE.MX.slots.drums.k===2 && !CRATE.MX.slots.drums._loading && CRATE.MX.slots.drums.buf")
+    assert "×2" in page.locator('[data-mxrow="drums"] .trsrc .sub').inner_text()
+    assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))['slots']['drums']['k']==2
+    wave=page.locator('[data-mxwave="drums"]');wave.focus()
+    page.keyboard.press('*')                                             # no further than ×2
+    page.wait_for_timeout(300)
+    assert page.evaluate('CRATE.MX.slots.drums.k')==2
+    page.keyboard.press(':')
+    page.wait_for_function("CRATE.MX.slots.drums.k===1 && !CRATE.MX.slots.drums.speed && !CRATE.MX.slots.drums._loading")
+    page.locator('[data-mxwave="drums"]').focus();page.keyboard.press(':')
+    page.wait_for_function("CRATE.MX.slots.drums.k===0.5 && CRATE.MX.slots.drums.speed===0.5 && !CRATE.MX.slots.drums._loading && CRATE.MX.slots.drums.buf")
+    assert ":2" in page.locator('[data-mxrow="drums"] .trsrc .sub').inner_text()
+    page.keyboard.press('Meta+z')                                         # undone: back to ×1
+    page.wait_for_function("CRATE.MX.slots.drums.k===1")
+    # a one-shot goes 12 st (tape): the pitch and the speed together, the dial still reads it
+    page.click('[data-mxrow="drums"] [data-trmore]');page.click('[data-mxshot="drums"]')
+    page.wait_for_function("CRATE.MX.roles.drums==='oneshot' && CRATE.MX.slots.drums.buf && !CRATE.MX.slots.drums._loading")
+    page.click('[data-mxrow="drums"] [data-trmore]')
+    page.select_option('[data-mxspeed="drums"]','2')
+    page.wait_for_function("CRATE.MX.slots.drums.speed===2")
+    assert page.evaluate('CRATE.MX.slots.drums.off')==12 and '+12' in page.locator('[data-v="drums:st"]').inner_text()
+    page.locator('[data-mxrow="drums"] .trname').focus();page.keyboard.press(':');page.keyboard.press(':')
+    page.wait_for_function("CRATE.MX.slots.drums.speed===0.5")
+    assert page.evaluate('CRATE.MX.slots.drums.off')==-12

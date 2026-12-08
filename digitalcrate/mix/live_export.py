@@ -10,6 +10,7 @@ from . import core
 from .core import DRUM_ROLES
 from .prep import library
 from .groove import target
+from .align import apply as align_apply
 from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
 from .fits import info
 from .strip import _skip_plays, section_label, section_name
@@ -206,7 +207,7 @@ def track_tag(nums, sid, lane=0):
 
 
 def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi",
-           hold=None, trans=None, breath=None, nums=None, groove=None):
+           hold=None, trans=None, breath=None, nums=None, groove=None, names=None):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -281,6 +282,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     snapshot's letter (what the breath's clear points name); name, its own name if it has one, which the scenes and
     locators then carry instead of the letter (strip.section_name)
 
+    names: {slot id: the name Colin gave the track}: a Live track takes it in place of its role's word.
     nums: {slot id: n}, the mixer's track numbers (kept for the life of the mix): each Live track's name starts with its
     slot's, "3 Vocals · ...", a slot's second track "3b", its Shadow track "3 Shadow · ..." (track_tag)
 
@@ -374,6 +376,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     used = dict(eq=set(), delay=set(), reverb=set())
     ir_ = []
     rendered_harmonics = set()
+
+    n_align = align_skipped = 0
+
+    def aligned(f, al):
+        """The part's file with its phase alignment (align.apply) rendered in: its own file beside it."""
+        import soundfile as sf
+        ms, pol = round(float(al.get("ms") or 0), 1), -1 if al.get("pol") == -1 else 1
+        g = f.with_name(f"{f.stem} al{ms:+g}{'-' if pol < 0 else ''}.wav")
+        if not g.exists():
+            y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+            sf.write(str(g), align_apply(y.T, sr, dict(ms=ms, pol=pol)).T, sr, subtype="FLOAT")
+        return g
 
     def baked(f, p, sid):
         """The part's file with this slot's effects rendered in (f itself when it has none in use)."""
@@ -557,10 +571,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                         f = g
                 ar = []
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (drum rack)"
-            elif role == "skip":  # a drum skipper: its cycle as one loop (always audio, whatever racks says)
+            elif role == "skip":  # a step slicer: its cycle as one loop (always audio, whatever racks says)
                 if not _skip_plays(p):
                     continue
-                f = parts / (_safe(f"Drum skipper - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
+                f = parts / (_safe(f"Step Slicer - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
                 beats = skip_loop(p, bpm, f, groove=gv)
                 if mode == "rendered":
                     g = baked(f, p, sid)
@@ -568,7 +582,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                         f.unlink(missing_ok=True)
                         f = g
                 ar = []
-                label = f"{p.get('artist', '')} — {p.get('title', '')} (drum skipper)"
+                label = f"{p.get('artist', '')} — {p.get('title', '')} (step slicer)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
                 k, n = float(p.get("k") or 1), int(p.get("n") or 4)
@@ -597,6 +611,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
                                       + f" b{b0 + 1:g}-{b0 + src_bars(n, k):g} {semis:+g}st{variant} {src.stem}.wav")
                 _copy_fresh(src, f)
+                al = p.get("align") if role == "bass" and isinstance(p.get("align"), dict) else None
+                if al and (al.get("ms") or al.get("pol") == -1):
+                    if mode == "rendered":   # (the loop moved and flipped in the file; the Live-devices form keeps the render as it is)
+                        f = aligned(f, al)
+                        n_align += 1
+                    else:
+                        align_skipped += 1
                 if mode == "rendered":
                     f = baked(f, p, sid)
                 label = f"{m['artist']} — {m['title']} · " + (f"{len(cut)} pieces" if cut else f"bars {b0 + 1:g}–{b0 + src_bars(n, k):g}")
@@ -609,7 +630,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             db = float(p.get("db") or 0)
             if tk not in tracks:
                 order.append(tk)
-                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack", "skip": "Drum skipper"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
+                tracks[tk] = dict(label=(names or {}).get(sid) or {"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack", "skip": "Step Slicer"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, lane=lanes[si, sid] if plan else 0,
                                    tag=track_tag(nums, sid, lanes[si, sid] if plan else 0), **(_export_fx(p) if effects else {}))
@@ -810,6 +831,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         res["groove"] = grooves
     if br_out or br_note:
         res["breath"] = dict(br_out or dict(tracks=0, shadows=0), **({"note": br_note} if br_note else {}))
+    if n_align or align_skipped:   # (a bass part's phase alignment: in the audio of a rendered set; not in the Live-devices form)
+        res["align"] = dict(clips=n_align, form="rendered" if n_align else "none",
+                            **({"note": f"{align_skipped} bass clips not aligned: the Live-devices form plays the render as it is"}
+                               if align_skipped else {}))
     if n_fades:   # (how many clips fade, and how: a Utility's envelope you can change in Live, or in the audio)
         res["fades"] = dict(clips=n_fades, form="rendered" if mode == "rendered" or fade_note.get("ok") is False else "envelope",
                             **({"note": fade_note["note"]} if fade_note.get("note") else {}))

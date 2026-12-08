@@ -1,4 +1,4 @@
-"""The drum skipper track in a real browser, against a real server and two synthetic drums stems; no mining or models."""
+"""The Step Slicer track (the role id stays skip) in a real browser, against a real server and two synthetic drums stems; no mining or models."""
 import json
 import os
 import socket
@@ -148,8 +148,10 @@ def test_a_skipper_is_dealt_with_defaults_and_its_lane_shows_one_loop_a_step(pag
     assert page.locator(f'[data-sklane="{sid}"] [data-skdie]').count() == 4                # a die a row
     page.click(f'[data-tredit="{sid}:fx"]')                                                   # the track's effects editor, as on every track
     assert page.locator(f'[data-mxrow="{sid}"] #treditor .trfxrail').count() == 1
-    assert page.locator('[data-sklen]').count() == 0 and page.locator('dialog').count() == 0
-    assert "Drum skipper" in page.locator(f'[data-mxrow="{sid}"] .trname').inner_text()
+    assert page.locator(f'[data-sklen="{sid}"]').input_value() == "1" and page.locator('dialog').count() == 0   # (its length, as a stem track's)
+    assert "Step Slicer" in page.locator(f'[data-mxrow="{sid}"] .trname').inner_text()
+    assert "4 layers" in page.locator(f'[data-skcount="{sid}"] option:checked').inner_text() and "layer" in page.locator(f'[data-skdie="{sid}:0"]').get_attribute("title")
+    assert "drum skipper" not in page.locator(f'[data-mxrow="{sid}"]').inner_html().lower()
     page.locator(f'[data-mxrow="{sid}"]').screenshot(path=str(tmp_path / "drum-skipper-row.png"))   # (a look, for whoever runs it)
 
 
@@ -324,3 +326,50 @@ def test_a_row_can_be_taken_out_and_the_density_holds(page):
         page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.length<4")
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.length") == 1
     assert page.locator(f'[data-skx="{sid}:0"]').is_disabled()                                  # the last loop stays
+
+
+def settled(page, sid, n, count=4):
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.n==={n}&&p.loops.length==={count}&&p.loops.every(l=>l._buf&&Math.abs(l._buf.duration-{n}*4*60/CRATE.MX.bpm)<0.2)&&!p._loading}})()", timeout=60000)
+
+
+def test_the_length_cuts_every_layer_and_repeats_or_cuts_the_sequence(page):
+    sid = add_skipper(page)
+    s0 = seq(page, sid)
+    page.select_option(f'[data-sklen="{sid}"]', "2")
+    settled(page, sid, 2)
+    assert seq(page, sid) == s0 + s0                                                            # repeated to 2 × 16 steps
+    assert page.locator(f'[data-sklane="{sid}"] .mxskc').count() == 4 * 32
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.every(l=>l.n===2)") and page.evaluate(f"CRATE.MX.slots['{sid}'].density") == 0.85
+    assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["n"] == 2   # saved
+    time.sleep(0.7)
+    page.click(f'[data-mxroll="{sid}"]')                                                        # the die keeps the length
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.n===2&&p.loops.length===4&&p.loops.every(l=>l._buf)&&!p._loading&&p.seq.length===32}})()", timeout=60000)
+    time.sleep(0.7)
+    page.select_option(f'[data-sklen="{sid}"]', "1")                                            # shorter: the first bar stays
+    settled(page, sid, 1)
+    assert len(seq(page, sid)) == 16
+    page.keyboard.press("Meta+z")                                                               # ⌘Z: the length back
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].n===2 && CRATE.MX.slots['{sid}'].seq.length===32")
+    page.wait_for_function(f"document.querySelector('[data-sklen=\"{sid}\"]')?.value==='2'")
+
+
+def test_speed_doubles_or_halves_every_layer_and_the_die_keeps_it(page):
+    sid = add_skipper(page)
+    k0 = page.evaluate(f"CRATE.MX.slots['{sid}'].loops.map(l=>l.k)")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]')
+    page.select_option(f'[data-mxspeed="{sid}"]', "2")
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p.speed===2&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.map(l=>l.k)") == [k * 2 for k in k0]
+    assert "×2" in page.locator(f'[data-mxrow="{sid}"] .trsrc .sub').inner_text()
+    page.locator(f'[data-sklane="{sid}"]').focus()
+    page.keyboard.press("*")                                                                    # no further than ×2
+    time.sleep(0.3)
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].speed") == 2
+    page.keyboard.press(":")                                                                    # back to ×1
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return !p.speed&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.map(l=>l.k)") == k0
+    page.keyboard.press(":")
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p.speed===0.5&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
+    page.click(f'[data-mxroll="{sid}"]')                                                         # a deal keeps the speed: its layers' k are dealt × :2
+    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p.speed===0.5&&p.loops.length===4&&p.loops.every(l=>l._buf&&[0.25,0.5,1].includes(l.k))&&!p._loading}})()", timeout=60000)
+    assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["speed"] == 0.5

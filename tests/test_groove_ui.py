@@ -163,3 +163,28 @@ def test_the_facts_line_shows_the_songs_own_swing(ctx):
     swing["v"] = None
     page.select_option("#mxgroove", "")
     page.wait_for_function(f"!({line}).includes('swing')&&!({line}).includes('· straight')", timeout=30000)
+
+
+def test_the_bass_line_shows_its_alignment_and_the_menu_item_turns_it_off(ctx):
+    page, _, _ = ctx
+    asked = []
+
+    def align(route):
+        asked.append(json.loads(route.request.post_data or "{}"))
+        route.fulfill(json={"ms": 2.1, "pol": -1, "corr": 0.6})
+    page.route("**/api/stems/align", align)
+    fill(page)
+    line = ("(()=>{const M=CRATE.MX,id=M.order.find(i=>M.roles[i]==='bass');"
+            "return (document.querySelector(`[data-mxrow=\"${id}\"] .trsrc .sub`)||{}).textContent||''})()")
+    page.wait_for_function(f"({line}).includes('· aligned +2.1 ms, inverted')", timeout=30000)
+    req = asked[-1]
+    assert req["kick"]["stem"] == "drums" and req["bass"]["stem"] == "bass" and req["bpm"] == req["kick"]["bpm"]
+    assert page.evaluate("(()=>{const M=CRATE.MX,id=M.order.find(i=>M.roles[i]==='bass');return JSON.stringify(JSON.parse(localStorage.dcStems).slots[id].align)})()") == '{"ms":2.1,"pol":-1}'
+    row = "document.querySelector(`[data-mxrow=\"${CRATE.MX.order.find(i=>CRATE.MX.roles[i]==='bass')}\"]`)"
+    page.evaluate(f"{row}.querySelector('[data-trmore]').click()")
+    assert page.evaluate(f"{row}.querySelector('[data-mxalign]').getAttribute('aria-pressed')") == "true"
+    page.evaluate(f"{row}.querySelector('[data-mxalign]').click()")
+    page.wait_for_function(f"!({line}).includes('aligned')", timeout=30000)
+    assert page.evaluate("(()=>{const M=CRATE.MX,id=M.order.find(i=>M.roles[i]==='bass');return [M.slots[id].alignOff,M.slots[id].align]})()") == [True, None]
+    page.evaluate(f"{row}.querySelector('[data-trmore]').click()")
+    assert page.evaluate(f"{row}.querySelector('[data-mxalign]').getAttribute('aria-pressed')") == "false"

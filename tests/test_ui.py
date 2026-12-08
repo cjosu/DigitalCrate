@@ -2620,12 +2620,13 @@ def test_effects_are_numbers_in_selected_track_chain(site, page):
     page.wait_for_function("Math.abs(CRATE.MX.slots.bass._c.fb.gain.value-0.6)<0.02")
     assert page.evaluate("CRATE.MX.slots.drums._c.fb.gain.value") == pytest.approx(0.35, abs=0.01)   # untouched: as it was fixed
     _device(page,'vocals','eq')
+    page.click('[data-eqband="vocals:1"]')   # (flat by default: band 1 is a low cut; band 2 is the first bell, which has the Gain)
     box = page.locator('[data-v="vocals:eq8Gain"]').bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y - 30); page.mouse.move(x + 25, y - 30)   # up, then right: both mean more
-    page.wait_for_function("CRATE.MX.slots.vocals._c.eq8[0].gain.value>2")                 # heard while dragging
+    page.wait_for_function("CRATE.MX.slots.vocals._c.eq8[1].gain.value>2")                 # heard while dragging
     page.mouse.up()
-    assert page.evaluate("CRATE.MX.slots.vocals.eq8[0].gain") == 7.5                            # 55 px of 220 for 24 dB
+    assert page.evaluate("CRATE.MX.slots.vocals.eq8[1].gain") == 7.5                            # 55 px of 220 for 24 dB
     # a line under the number shows where it sits (from the middle for a ± value)
     assert page.evaluate("(()=>{const e=document.querySelector('[data-v=\"vocals:eq8Gain\"]');return [e.style.getPropertyValue('--a'),e.style.getPropertyValue('--w')]})()") == ["50.0%", "25.0%"]
     # ⇧ makes a drag five times finer
@@ -2649,8 +2650,8 @@ def test_effects_are_numbers_in_selected_track_chain(site, page):
     assert page.locator("input.trtype").count() == 0
     _device(page,'vocals','eq')
     page.click('[data-mxrow="vocals"] [data-mxeqon]')
-    page.wait_for_function("Math.abs(CRATE.MX.slots.vocals._c.eq8[0].gain.value)<0.1")
-    assert page.evaluate("CRATE.MX.slots.vocals.eq8[0].gain") == 7.5 and page.locator('[data-mxrow="vocals"] .trdev[data-dev="eq"].mxoff').count() == 1
+    page.wait_for_function("Math.abs(CRATE.MX.slots.vocals._c.eq8[1].gain.value)<0.1")
+    assert page.evaluate("CRATE.MX.slots.vocals.eq8[1].gain") == 7.5 and page.locator('[data-mxrow="vocals"] .trdev[data-dev="eq"].mxoff').count() == 1
     assert page.evaluate("CRATE.MX.slots.bass.dly") == pytest.approx(0.4)
     assert page.locator('[data-mxrow] input[data-mxeq], [data-mxrow] input[data-mxdly], [data-mxrow] select[data-mxdt], [data-mxrow] input[data-mxrev], [data-mxrow] input[data-mxduck]').count() == 0
     page.set_viewport_size({"width": 1280, "height": 800})

@@ -1,4 +1,4 @@
-"""One-shot loops, drum racks and drum skippers rendered to audio: shot_source, oneshot_warp, oneshot_loop, rack_*, skip_*."""
+"""One-shot loops, drum racks and step slicers rendered to audio: shot_source, oneshot_warp, oneshot_loop, rack_*, skip_*."""
 import hashlib
 import json
 from pathlib import Path
@@ -329,7 +329,7 @@ def _skip_shape(p):
 
 
 def skip_loop(p, bpm, out, groove=None):
-    """A drum skipper's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
+    """A step slicer's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
     place (a drums part rendered whole at the tempo, n bars long) as a slice with 4 ms linear fades at both ends,
     reaching 2 ms past the step each side, summed (wrapping round the loop). Two steps on one loop sum to the loop
     itself; a hop is a crossfade; a rest (-1, an index with no loop, anything else) adds nothing. A loop that cannot be
@@ -390,7 +390,7 @@ def skip_loop(p, bpm, out, groove=None):
 
 
 def skip_render(p, bpm, groove=None):
-    """A drum skipper slot's cycle as one loop at bpm (skip_loop), cached by what it plays: the play strip plays it, as it
+    """A step slicer slot's cycle as one loop at bpm (skip_loop), cached by what it plays: the play strip plays it, as it
     plays the other parts' rendered loops. groove: the mixer's groove (skip_loop; straight is one too). -> the WAV"""
     from .groove import clean_groove
     groove = clean_groove(groove)

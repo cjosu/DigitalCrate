@@ -2062,7 +2062,7 @@ def test_a_drum_skipper_in_the_strip_and_layers(tmp_path):
 
 
 def test_a_drum_skipper_exports_as_audio(tmp_path, monkeypatch, stems_scratch):
-    """A skipper slot is always an audio track, whatever racks says, labelled (drum skipper); one with nothing playing has none."""
+    """A skipper slot is always an audio track, whatever racks says, labelled (step slicer); one with nothing playing has none."""
     import soundfile as sf
     stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
     N = int(round(4 * 60 / 100 * SR))
@@ -2077,10 +2077,10 @@ def test_a_drum_skipper_exports_as_audio(tmp_path, monkeypatch, stems_scratch):
     for racks in ("midi", "audio"):
         r = stems.export("Unit skip", 100, "C", [A], reveal=False, effects="dry", racks=racks)
         ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit skip" / r["als"])
-        trk = [t for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Drum skipper")]
+        trk = [t for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Step Slicer")]
         assert r["tracks"] == 5 and len(trk) == 1
         (clip,) = list(trk[0].iter("AudioClip"))
-        assert "(drum skipper)" in clip.find("Name").get("Value") and clip.find("Loop/LoopEnd").get("Value") == "4"
+        assert "(step slicer)" in clip.find("Name").get("Value") and clip.find("Loop/LoopEnd").get("Value") == "4"
         assert abs(sf.info(clip.find("SampleRef/FileRef/Path").get("Value")).frames / SR - 4 * 60 / 100) < 1e-3
     A["slots"]["sk1"] = dict(sk, seq=[-1] * 16)
     assert stems.export("Unit skip", 100, "C", [A], reveal=False, effects="dry")["tracks"] == 4

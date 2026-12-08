@@ -807,6 +807,8 @@ class Handler(SimpleHTTPRequestHandler):
                                   groove=SM.clean_groove(req.get("groove")))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
                                            whole=req["stem"] == "drums" and not with_tops))
+                if what == "align":  # a bass part's phase against the drums part: {kick, bass: render requests, bpm}
+                    return self._json(SM.align_parts(req["kick"], req["bass"], float(req["bpm"])))
                 if what == "shadow":  # a part stretched into a slow wash (mix/breath.py): the same arguments as render
                     cut, xf = req.get("cut"), req.get("xf") or 0
                     if isinstance(cut, str):
@@ -837,12 +839,13 @@ class Handler(SimpleHTTPRequestHandler):
                                                 hold=req.get("hold"), trans=req.get("trans") if isinstance(req.get("trans"), list) else None,
                                                 breath=req.get("breath") if isinstance(req.get("breath"), dict) else None,
                                                 nums=req.get("nums") if isinstance(req.get("nums"), dict) else None,
+                                                names=req.get("names") if isinstance(req.get("names"), dict) else None,
                                                 groove=req.get("groove") if isinstance(req.get("groove"), str) else None))
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     rack = req.get("rack") or {}
                     f = SM.rack_render(rack, float(req.get("bpm") or 100), groove=rack.get("groove"))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
-                if what == "skiploop":  # a drum skipper's cycle as one loop at the tempo (the play strip plays it)
+                if what == "skiploop":  # a step slicer's cycle as one loop at the tempo (the play strip plays it)
                     skip = req.get("skip") or {}
                     f = SM.skip_render(skip, float(req.get("bpm") or 100), groove=skip.get("groove"))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
