@@ -2233,7 +2233,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const hlp = ctx.createBiquadFilter(), hlp2 = ctx.createBiquadFilter();   // the high knob's low-pass (EQ_LP), parked open
     for (const f of [hlp, hlp2]) { f.type = 'lowpass'; f.frequency.value = ctx.sampleRate / 2; f.Q.value = BL.Q; }
     const vin = vbus || gbus ? ctx.createGain() : vol;
-    inp.connect(core); core.connect(lo); core.connect(harmonics.in); hg.connect(lo); core.connect(octave.in); hgo.connect(lo);
+    inp.connect(core); core.connect(lo); hg.connect(lo); hgo.connect(lo);   // (core feeds a harmonics path only while it is up: BL.harmWire)
     lo.connect(mid); mid.connect(hi); hi.connect(hlp); hlp.connect(hlp2); hlp2.connect(duck); duck.connect(vin); vol.connect(dest);
     if (vin !== vol) vin.connect(vol);
     if (vbus) vol.connect(vkey);
@@ -2244,6 +2244,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const rsend = ctx.createGain(); rsend.gain.value = 0;
     if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
     const c = { in: inp, core, out, dest, group, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
+      hin: { drive: harmonics.in, oct: octave.in }, hon: { drive: false, oct: false }, hoff: {},
       dlyOn: false, dlyTimer: null,
       vkey, vduck, vdk, vb, vbk, vducked: false, vbanded: false, gkey, glow, gbk, gbanded: false };
     const tops = { filters: [vduck], amounts: [vdk], levels: [vbus?.env] };
@@ -2289,6 +2290,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     // Disconnect the shared envelope inputs and the delay feedback loop when a chain is retired.
     c.drop = () => {
       clearTimeout(c.dlyTimer);
+      Object.values(c.hoff).forEach(clearTimeout);
       c.dlyTimer = null;
       c.dlyOn = false;
       bus.env.disconnect(dk);
@@ -2300,7 +2302,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, dl, fb, lp, rsend,
         vkey, vduck, vdk, ...vb, ...vbk, gkey, glow, ...gbk]
         .forEach(n => n.disconnect());
-      c.vducked = c.vbanded = c.gbanded = false;
+      c.vducked = c.vbanded = c.gbanded = false; c.hon = { drive: false, oct: false };
     };
     return c;
   };
@@ -2335,12 +2337,20 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.fb.gain.setTargetAtTime(s.fb ?? 0.35, t, T);
     c.hg.gain.setTargetAtTime(oct ? 0 : BL.HARM.drive.gain * harm, t, T);
     c.hgo.gain.setTargetAtTime(oct ? BL.HARM.oct.gain * harm : 0, t, T);
+    BL.harmWire(c, 'drive', !oct && harm > 0); BL.harmWire(c, 'oct', oct && harm > 0);
     c.rsend.gain.setTargetAtTime(s.rev || 0, t, T);
     c.key.gain.setTargetAtTime(s.key ? 1 : 0, t, T);
     c.dk.gain.setTargetAtTime(-s.duck, t, T);
     const want = s.duck > 0;
     if (want !== c.ducked) { if (want) c.dk.connect(c.duck.gain); else c.dk.disconnect(c.duck.gain); c.ducked = want; }
     c.applyDucks(s, t, T);
+  };
+
+  // A harmonics path (a 4x oversampled shaper and its filters) costs as much as the rest of the chain: core feeds it
+  // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is cut off again
+  BL.harmWire = (c, kind, on) => {
+    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hon[kind] = true; } return; }
+    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); } catch (e) { } c.hon[kind] = false; }, 500);
   };
 
   // a part's mix settings as applyChain takes them. stem: what its slot plays.
@@ -5307,6 +5317,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    p._next=k})}
  function play(on){heard();MX.on=on;stopBtn();clearInterval(osT);osLive.forEach(x=>{try{x.stop()}catch(e){}});osLive.clear();
   if(on){AC.resume();MX.t0=AC.currentTime+0.05;MX.order.forEach(id=>{if(MX.slots[id])MX.slots[id]._next=null});MX.order.forEach(startSrc);osT=setInterval(osTick,50);osTick()}else MX.order.forEach(s=>stopSrc(s));draw()}  // (draw starts the play lines)
+ // the audio falling behind: rendering the graph takes longer than playing it (a mix too heavy for this computer). The
+ // browser then plays gaps or silence while the page plays on, so say so once a mix. Measured as the audio clock against
+ // the wall clock over 4 s: behind by 2% three times running, or 15% once.
+ const LAG={c:null,w:0,n:0,said:null};
+ setInterval(()=>{const pb=BLEND.pb,on=AC.state==='running'&&!document.hidden&&(MX.on||!!(pb&&pb.playing)),c=AC.currentTime,w=performance.now()/1000;
+  if(!on||LAG.c==null){LAG.c=on?c:null;LAG.w=w;LAG.n=0;return}
+  const dw=w-LAG.w,lag=dw>0?1-(c-LAG.c)/dw:0;LAG.c=c;LAG.w=w;LAG.n=lag>0.02?LAG.n+1:0;
+  const key=MX.opened||MX.name||'';if(LAG.said===key||!(LAG.n>=3||lag>0.15))return;LAG.said=key;LAG.lag=lag;
+  const t=$('toast');t.textContent=`⚠ this mix is too heavy to play in real time on this computer: the audio runs ${Math.round(lag*100)}% slow, so it can stutter or go silent (reload the page if it stays silent). Spatial FX's Hall is the heaviest part, on muted tracks too`;
+  t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,12000)},4000);
  // Ask for the current parts in parallel. Only the latest sync may swap audio into a slot.
  const cutKey=p=>p&&p.cut&&p.cut.length?p.cut.map(c=>(c[0]==null?'_':c[0])+'+'+c[1]+(c[2]?'r':'')+(c[3]&&c[3]!==1?'s'+c[3]:'')+(c[4]>1?'x'+c[4]:'')).join(',')+(p.xf?'~'+p.xf:''):'';
  const renderKey=(p,bpm,semis)=>[p.track,p.bar0,p.n,p.k||1,bpm,semis,!!p.legacyLoop,p.cond||0,cutKey(p)].join('|')+(p.pr&&p.pr.length?'|p'+TR.prKey(p.pr):'');
