@@ -72,6 +72,22 @@ def _is_rack(p):
     return bool(p) and p.get("track") is None and isinstance(p.get("pads"), list)
 
 
+def _is_skip(p):
+    return bool(p) and p.get("track") is None and isinstance(p.get("loops"), list)
+
+
+def _skip_plays(p):
+    if not _is_skip(p):
+        return False
+    loops, seq = p["loops"], p.get("seq") or []
+    return any(isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(loops) and loops[i] for i in seq)
+
+
+def _skip_sig(p):
+    loops = [[x.get("track"), x.get("bar0"), x.get("n"), _or(x.get("k"), 1), _or(x.get("semis"), 0)] for x in (y or {} for y in p["loops"])]
+    return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)], sort_keys=True)
+
+
 def _is_shot(p):
     return bool(p) and p.get("track") is None and not isinstance(p.get("pads"), list) and _js(p.get("sample"))
 
@@ -82,7 +98,7 @@ def _rack_plays(p):
 
 def audible(p):
     """BL.audible: there, not muted, holding a song part, a rack with something to play or a one-shot track with steps."""
-    return bool(p) and p.get("mute") is not True and (p.get("track") is not None or _rack_plays(p)
+    return bool(p) and p.get("mute") is not True and (p.get("track") is not None or _rack_plays(p) or _skip_plays(p)
                                                      or (_is_shot(p) and len(p.get("steps") or []) > 0))
 
 
@@ -109,6 +125,10 @@ def _harm_amt(p):
 
 def part_sig(p):
     """BL.partSig: everything a one-shot track sets (two parts with the same are the same audio and the same mix)."""
+    if _is_skip(p):
+        return json.dumps(["skip", _skip_sig(p), _js(p.get("mute")), _or(p.get("db"), 0),
+                           _or(p.get("eq"), [0, 0, 0]), _or(p.get("dly"), 0), _or(p.get("dt"), "1/8"), 0.35 if p.get("fb") is None else p.get("fb"),
+                           p.get("eqOn") is not False, p.get("dlyOn") is not False, _or(p.get("rev"), 0), p.get("revOn") is not False])
     if not (p and (p.get("track") is not None or _js(p.get("sample")) or _js(p.get("pads")))):
         return None
     pads = p.get("pads")
@@ -146,6 +166,8 @@ def same_audio(a, b):
     """BL.sameAudio: the same audio on both sides (one voice keeps looping; its level and effects glide)."""
     if _is_shot(a) or _is_shot(b):
         return audible(a) and audible(b) and _is_shot(a) and _is_shot(b) and a.get("stem") == b.get("stem") and part_sig(a) == part_sig(b)
+    if _is_skip(a) or _is_skip(b):
+        return audible(a) and audible(b) and _is_skip(a) and _is_skip(b) and _skip_sig(a) == _skip_sig(b)
     if _is_rack(a) or _is_rack(b):
         return audible(a) and audible(b) and _is_rack(a) and _is_rack(b) and _rack_sig(a) == _rack_sig(b)
     semis = lambda p: _num(p.get("off")) + _num(p.get("ct")) / 100

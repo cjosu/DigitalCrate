@@ -11,13 +11,13 @@ from .core import DRUM_ROLES
 from .prep import library
 from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
 from .fits import info
-from .strip import section_label, section_name
-from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell
+from .strip import _skip_plays, section_label, section_name
+from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell, skip_loop
 
 
 # ---------------------------------------------------------------- to Ableton Live (docs/plans/mashup-ableton.md)
 
-ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", rack="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
+ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", rack="Percussion", skip="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
 
 
 def _copy_fresh(src, g):
@@ -533,6 +533,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                         f = g
                 ar = []
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (drum rack)"
+            elif role == "skip":  # a drum skipper: its cycle as one loop (always audio, whatever racks says)
+                if not _skip_plays(p):
+                    continue
+                f = parts / (_safe(f"Drum skipper - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
+                beats = skip_loop(p, bpm, f)
+                if mode == "rendered":
+                    g = baked(f, p, sid)
+                    if g != f:
+                        f.unlink(missing_ok=True)
+                        f = g
+                ar = []
+                label = f"{p.get('artist', '')} — {p.get('title', '')} (drum skipper)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
                 k, n = float(p.get("k") or 1), int(p.get("n") or 4)
@@ -572,7 +584,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             db = float(p.get("db") or 0)
             if tk not in tracks:
                 order.append(tk)
-                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
+                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack", "skip": "Drum skipper"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, lane=lanes[si, sid] if plan else 0,
                                    tag=track_tag(nums, sid, lanes[si, sid] if plan else 0), **(_export_fx(p) if effects else {}))
@@ -613,7 +625,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 sp = plan["spans"][si, sid]
                 tr["clips"][-1].update(start=sp["start"], end=sp["end"], offset=sp["start"] % beats, span=sp)
             if "shadow" in (br_auto.get(sid) or {}).get("fx", ()) and p.get("track") is not None and f is not None \
-                    and role not in ("oneshot", "vox", "pad", "rack") and int(p["track"]) in lib:
+                    and role not in ("oneshot", "vox", "pad", "rack", "skip") and int(p["track"]) in lib:
                 import soundfile as sf
                 sh = BRm.shadow_render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
                                        xf=p.get("xf") or 0, pr=ar or None)
@@ -727,7 +739,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     for t_ in out_tracks:
         (t_.get("harm") or {}).pop("made_up", None)
     if "glue" in extras and glue:
-        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops", "rack") and sid in tracks]
+        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops", "rack", "skip") and sid in tracks]
         if members:  # a group's tracks sit together, after their group track: the tops move up beside the drums
             at = order.index(members[0])
             order[:] = [s_ for s_ in order[:at] if s_ not in members] + members + [s_ for s_ in order[at:] if s_ not in members]

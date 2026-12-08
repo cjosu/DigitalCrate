@@ -404,3 +404,24 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .eq8graph{display:block;width:100%;height:104px;background:#10151c;touch-action:none;border:1px solid var(--line);box-sizing:border-box}.eq8graph text{font:9px ui-monospace,monospace;fill:#9aa7b8;user-select:none}.eq8grid{fill:none;stroke:#293241;stroke-width:.6}.eq8curve{fill:none;stroke:#edb160;stroke-width:1.7}.eq8curve.bypassed{opacity:.4}.eq8point{cursor:move}.eq8point circle{fill:#121820;stroke:#8c98ab;stroke-width:1}.eq8point.enabled circle{fill:#d6a15c;stroke:#e7b979}.eq8point.enabled text{fill:#111}.eq8point.selected circle{stroke:#fff;stroke-width:2}.eq8point:focus{outline:none}.eq8point:focus circle{stroke:#fff;stroke-width:2}
 .eq8bands{display:flex;gap:4px;min-height:24px;align-items:center}.eq8bands button{width:29px;min-height:22px;padding:0;font-size:11px;position:relative}.eq8bands button::before{content:'';display:inline-block;width:4px;height:4px;margin-right:3px;border:1px solid #8994a7;border-radius:50%}.eq8bands button.enabled::before{background:var(--acc);border-color:var(--acc)}.eq8bands button.selected{outline:1px solid #dbe4ef;outline-offset:-1px}
 .eq8fields{display:flex;align-items:center;gap:4px;min-height:32px}.trdock .eq8fields .trnum{min-width:64px;flex-direction:column;align-items:flex-start;gap:0;padding:1px 4px;min-height:32px}.trdock .eq8fields .trnum:first-child{min-width:80px}.trdock .eq8fields .trnum>span{font-size:12px}.trdock .eq8fields .trnum output{font-size:14px}.eq8type{display:flex;flex-direction:column;font-size:12px;gap:0;min-width:104px}.eq8type select{font-size:12px;height:24px;max-width:112px;padding:0 2px}.eq8on{min-width:35px;min-height:28px!important;font-size:12px!important}.eq8on[aria-pressed=true]{border-color:var(--acc)}.eq8unavailable{font-size:12px;min-width:64px;color:var(--mute)}
+/* the drum skipper's lane: a row a loop (its song at the left, its picture under the steps), the step cells over it */
+.mxsklane{position:relative;display:grid;grid-auto-rows:22px;gap:1px;padding:4px 0;box-sizing:border-box;background:#0e1013;outline:none}
+.mxsklane:focus-visible{outline:1px solid var(--acc);outline-offset:-1px}
+.mxsklane>.sub{align-self:center;padding-left:8px}
+.mxskr{display:grid;grid-template-columns:112px minmax(0,1fr);gap:1px;min-height:0}
+.mxskl{font:600 10px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--trcol,var(--PERC));border-left:2px solid var(--trcol,var(--PERC));overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 4px 0 3px;display:flex;align-items:center;min-height:0}
+.mxsks{position:relative;display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));min-height:0;background:#11141a;border-radius:2px;overflow:hidden}
+.mxskw{position:absolute;inset:0;width:100%;height:100%;opacity:.55;pointer-events:none}
+.mxskc{position:relative;z-index:1;min-width:0;box-shadow:inset 1px 0 0 #ffffff0c;cursor:pointer}
+.mxskc.q{box-shadow:inset 1px 0 0 #ffffff26}.mxskc.b{box-shadow:inset 1px 0 0 #ffffff59}
+.mxskc:hover{box-shadow:inset 0 0 0 1px var(--mute)}
+.mxskc.on{background:#ffffff3a;box-shadow:inset 0 0 0 1px #ffffff8c}
+.mxskc.ghost{background:#ffffff1f;box-shadow:inset 0 0 0 1px #ffffff4d}
+.mxskc.sel{background:#7fb0c936;box-shadow:inset 0 0 0 1.5px var(--acc2)}
+.mxskc.on.moving{opacity:.35}
+.mxsklane.dragging,.mxsklane.dragging .mxskc{cursor:grabbing}
+.skrun{gap:3px}.skrun .mxlab{font-size:11px;color:var(--mute)}.skrun input[type=number]{width:34px;padding:1px 2px;font-size:11px}
+.mxskl{gap:3px}.mxskl .skdie{flex:none;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--trcol,var(--PERC));opacity:.7;cursor:pointer}.mxskl .skdie:hover{opacity:1}.mxskl .skdie .die{width:13px;height:13px}
+.skdens{display:inline-flex;align-items:center;gap:4px}.skdens .mxlab{font-size:11px;color:var(--mute)}.skdens input[type=range]{width:64px}.skdens output{font-size:11px;color:var(--mute);min-width:30px}
+.mxskl .skname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mxskl .skx{flex:none;margin-left:auto;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--mute);font-size:12px;line-height:14px;cursor:pointer;opacity:.6}.mxskl .skx:hover{opacity:1;color:var(--ink)}.mxskl .skx:disabled{opacity:.2;cursor:default}

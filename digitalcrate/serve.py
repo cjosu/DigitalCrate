@@ -795,7 +795,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "outcome":
                     return self._json(dict(logged=SM.outcomes(req.get("out") or [])))
                 if what == "render":
-                    with_tops = req["stem"] in SM.DRUM_ROLES and SM.tops_prepared(req["track"])
+                    with_tops = req["stem"] in SM.DRUM_ROLES and SM.tops_prepared(req["track"]) and req.get("whole") is not True
                     cut, xf = req.get("cut"), req.get("xf") or 0
                     if isinstance(cut, str):  # a stem one-shot's pieces as its sample names them (stems.cut_key, ~xf)
                         text, _, x = cut.partition("~")
@@ -838,6 +838,9 @@ class Handler(SimpleHTTPRequestHandler):
                                                 nums=req.get("nums") if isinstance(req.get("nums"), dict) else None))
                 if what == "rackloop":  # a drum rack's pattern as one loop at the tempo (the play strip plays it)
                     f = SM.rack_render(req.get("rack") or {}, float(req.get("bpm") or 100))
+                    return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
+                if what == "skiploop":  # a drum skipper's cycle as one loop at the tempo (the play strip plays it)
+                    f = SM.skip_render(req.get("skip") or {}, float(req.get("bpm") or 100))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "shotloop":  # a one-shot, vocal one-shot or pad slot's pattern as one loop (the play strip)
                     f = SM.shot_render(req.get("slot") or {}, float(req.get("bpm") or 100), req.get("key") or None)

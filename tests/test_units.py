@@ -1973,6 +1973,118 @@ def test_a_drum_rack_slot_renders_and_exports(tmp_path, monkeypatch, stems_scrat
     assert stems.export("Unit rack", 100, "C", [A], reveal=False, effects="dry", racks="audio")["tracks"] == 4
 
 
+def _skip_env(tmp_path, monkeypatch, stems_scratch):
+    """Two 1-bar stereo drum loops (a 100 Hz and a 1 kHz tone) standing in for the drums renders -> (stems, skip part, wavs)"""
+    import soundfile as sf
+    stems = stems_scratch
+    bpm = 120
+    N = int(round(4 * 60 / bpm * SR))
+    t = np.arange(N) / SR
+    made = []
+    wavs = {}
+    for track, hz in ((1, 100), (2, 1000)):
+        y = (0.5 * np.sin(2 * np.pi * hz * t)).astype(np.float32)
+        f = tmp_path / f"loop{track}.wav"
+        sf.write(str(f), np.stack([y, y * 0.5]).T, SR, subtype="FLOAT")
+        wavs[track] = np.stack([y, y * 0.5])
+    def fake(track, stem, bar0, n, bpm_, semis=0, k=1, **kw):
+        made.append((track, stem, kw.get("with_tops")))
+        if track not in wavs:
+            raise FileNotFoundError(track)
+        return tmp_path / f"loop{track}.wav"
+    from digitalcrate.mix import loops as L
+    monkeypatch.setattr(L, "render", fake)
+    monkeypatch.setattr(stems.C, "CACHE", tmp_path / "cache", raising=False)
+    monkeypatch.setattr(L.core, "CACHE", tmp_path / "cache")
+    part = dict(stem="skip", loops=[dict(track=1, bar0=4, n=1, k=1), dict(track=2, bar0=8, n=1, k=1)],
+                seq=[0] * 16, res=16, n=1, artist="A", title="T")
+    return stems, part, wavs, made, bpm
+
+
+def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scratch):
+    """The skipper's cycle: each step plays its loop's own samples at that place; neighbouring steps on one loop are that
+    loop exactly; a hop is a 4 ms crossfade; a rest or an index with no loop is silence; and its render is cached."""
+    import soundfile as sf
+    stems, part, wavs, made, bpm = _skip_env(tmp_path, monkeypatch, stems_scratch)
+    N = wavs[1].shape[1]
+    L = N // 16
+    X = int(round(0.004 * SR))
+    b2 = int(round(2 * N / 16))                                      # (where step 2 starts)
+    out = tmp_path / "skip.wav"
+    assert stems.skip_loop(part, bpm, out) == 4
+    y, sr = sf.read(str(out), dtype="float32")
+    assert sr == SR and y.shape == (N, 2) and all(m == (1, "drums", False) for m in made)
+    assert np.allclose(y.T, wavs[1], atol=1e-6)                      # one loop all through: that loop, seams and all
+    seq = [0, 0, 1, 1, -1, -1, 0, 5, -3, None, 1, 1, 1, 0, 0, 1]     # a hop, rests, indices with no loop
+    stems.skip_loop(dict(part, seq=seq), bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    at = lambda s: slice(s * L + X, (s + 1) * L - X)
+    assert np.allclose(y[:, at(0)], wavs[1][:, at(0)], atol=1e-6)
+    assert np.allclose(y[:, 0 * L + X:2 * L - X], wavs[1][:, X:2 * L - X], atol=1e-6)   # across the boundary of two steps on A
+    assert np.allclose(y[:, at(2)], wavs[2][:, at(2)], atol=1e-6)                      # a step on B
+    for s in (4, 5, 7, 8, 9):                                                          # rests (7: no loop 5; 8: negative; 9: None)
+        assert np.abs(y[:, at(s)]).max() == 0
+    hop = y[:, b2 - X // 2:b2 - X // 2 + X]                                            # A -> B: a crossfade over 4 ms
+    w = (np.arange(X) + 0.5) / X
+    want = wavs[1][:, b2 - X // 2:b2 - X // 2 + X] * (1 - w) + wavs[2][:, b2 - X // 2:b2 - X // 2 + X] * w
+    assert hop.shape[1] == X and np.allclose(hop, want, atol=1e-5)
+    stems.skip_loop(dict(part, loops=[dict(track=9, bar0=0, n=1, k=1)] + part["loops"][1:], seq=[0, 1] + [-1] * 14), bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T                                        # a loop that fails is silence
+    assert np.abs(y[:, :L - X]).max() == 0 and np.abs(y[:, L + X:2 * L - X]).max() > 0.1
+    assert stems.skip_loop(dict(part, n=1, seq=[]), bpm, out) == 4 and np.abs(sf.read(str(out))[0]).max() == 0
+
+    made.clear()
+    f1 = stems.skip_render(part, bpm)
+    n1 = len(made)
+    assert n1 == 1 and f1.name.startswith("sk-") and f1.exists()
+    assert stems.skip_render(dict(part, artist="other", db=-3), bpm) == f1 and len(made) == n1   # cached; mix fields don't count
+    assert stems.skip_render(dict(part, seq=[1] * 16), bpm) != f1
+
+
+def test_a_drum_skipper_in_the_strip_and_layers(tmp_path):
+    from digitalcrate import layers
+    from digitalcrate.mix import strip
+    sk = lambda **kw: dict(dict(stem="skip", loops=[dict(track=1, bar0=4, n=1, k=1), dict(track=2, bar0=8, n=1, k=1)],
+                                seq=[0, 1, -1, 0], res=8, n=1, db=-2), **kw)
+    rests = sk(seq=[-1, -1, -1, -1])
+    assert strip.audible(sk()) and not strip.audible(rests) and not strip.audible(sk(mute=True)) and not strip.audible(sk(seq=[7, None]))
+    assert strip.same_audio(sk(), sk(db=-9, artist="x")) and not strip.same_audio(sk(), sk(seq=[1, 0, -1, 0]))
+    assert not strip.same_audio(sk(), rests) and not strip.same_audio(rests, rests)           # (silent is not "the same audio")
+    assert not strip.same_audio(sk(), dict(stem="drums", track=1, bar0=4, n=1))
+    assert strip.part_sig(sk()) == strip.part_sig(sk(artist="y")) != strip.part_sig(sk(seq=[1, 0, -1, 0])) != strip.part_sig(sk(db=-9))
+    assert strip.part_sig(sk()) != strip.part_sig(rests)
+    assert layers.kind_of("skip") == "skip" and "skip" in layers.ROLES
+    k = layers.layer_key("skip", sk())
+    assert k.startswith("skip:skip:") and k == layers.layer_key("skip", sk(db=-9, mute=True)) != layers.layer_key("skip", sk(seq=[0]))
+    with pytest.raises(ValueError):
+        layers.save("skip", dict(stem="skip", loops=[], seq=[]), con=None)
+
+
+def test_a_drum_skipper_exports_as_audio(tmp_path, monkeypatch, stems_scratch):
+    """A skipper slot is always an audio track, whatever racks says, labelled (drum skipper); one with nothing playing has none."""
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    N = int(round(4 * 60 / 100 * SR))
+    y = (0.3 * np.sin(2 * np.pi * 200 * np.arange(N) / SR)).astype(np.float32)
+    f = tmp_path / "loop.wav"
+    sf.write(str(f), np.stack([y, y]).T, SR, subtype="FLOAT")
+    from digitalcrate.mix import loops as L
+    monkeypatch.setattr(L, "render", lambda *a, **kw: f)
+    sk = dict(stem="skip", loops=[dict(track=1, bar0=4, n=1, k=1), dict(track=1, bar0=8, n=1, k=1)], seq=[0, 1, 0, 1] * 4,
+              res=16, n=1, artist="Kit", title="Song", db=-2)
+    A["order"].append("sk1"); A["slots"]["sk1"] = sk
+    for racks in ("midi", "audio"):
+        r = stems.export("Unit skip", 100, "C", [A], reveal=False, effects="dry", racks=racks)
+        ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit skip" / r["als"])
+        trk = [t for t in ls.find("Tracks") if t.tag == "AudioTrack" and t.find("Name/EffectiveName").get("Value").startswith("Drum skipper")]
+        assert r["tracks"] == 5 and len(trk) == 1
+        (clip,) = list(trk[0].iter("AudioClip"))
+        assert "(drum skipper)" in clip.find("Name").get("Value") and clip.find("Loop/LoopEnd").get("Value") == "4"
+        assert abs(sf.info(clip.find("SampleRef/FileRef/Path").get("Value")).frames / SR - 4 * 60 / 100) < 1e-3
+    A["slots"]["sk1"] = dict(sk, seq=[-1] * 16)
+    assert stems.export("Unit skip", 100, "C", [A], reveal=False, effects="dry")["tracks"] == 4
+
+
 def _rack_lib(tmp_path, monkeypatch, stems):
     """Drum hits in a scratch library for the rack export tests: kick, hat, snare, and a take with 20 ms of silence
     before its hit."""
