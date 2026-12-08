@@ -125,18 +125,113 @@ def _declick(y, margin):
 
 
 GROOVE_TOL = 0.001   # seconds: a groove that moves no 16th this far leaves the part as it plays plain
-GROOVE_CTX = 0.15    # seconds of the song either side of a groove stretch that is stretched with it, then cut away
-GROOVE_CLAMP = (0.5, 2.0)     # a groove stretch's own stretch, as a share of the part's tempo stretch (a pathological map only)
-GROOVE_ATTACK = 0.02  # seconds: a drum hit's attack, never stretched in a warp (at least this much of each hit is kept as it is)
-GROOVE_SEAM = 0.006   # seconds: the equal-power blend from the kept part of a hit into its stretched end, in the quiet of its decay
-GROOVE_SQUEEZE = 0.3  # the least a drum hit's stretched end is squeezed to (a share of its length)
-GROOVE_HARD = 0.002  # seconds: a drum stretch fades out this long before the next attack (which starts where the hit starts)
-GROOVE_SOFT = 0.03   # seconds: the other stems join with an equal-power blend this long (as pitch areas do)
+GROOVE_FFT = {"drums": 512, "tops": 512}  # the warp's analysis window: short for drums and tops (their attacks land
+GROOVE_FFT_DEFAULT = 2048                 # within 3 ms and smear less), long for the others (their tones hold better)
+GROOVE_FADE_IN, GROOVE_FADE_OUT = 0.0005, 0.012  # seconds: where a warped loop comes round (its first anchor); the fade out
+#                      covers the few ms the engine smears the next attack back into the loop's end
+GROOVE_LEAD = 0.3    # seconds of the loop given to the engine before its first anchor and after its last, then cut away
 
 
 def groove_tag(groove):
     """A target groove for a cache key: its 16 numbers to 3 places, hashed."""
     return hashlib.sha1(",".join(f"{float(v):.3f}" for v in groove).encode()).hexdigest()[:8]
+
+
+def _pv_map(y, P, T, N, n_fft):
+    """y (channels, frames) bent to a time map in one continuous phase vocoder pass, as Live's Complex warping does:
+    output frame k (every hop) takes its spectrum from the input at the map's position for k·hop (P: input positions,
+    T: output positions, increasing, T covering 0..N), magnitudes interpolated between the two analysis frames
+    either side, phases carried on from frame to frame (identity phase locking: the bins round each spectral peak
+    turn with it, so tones stay whole instead of phasing). Where the map runs at the input's own pace the pass gives
+    the input back; where it does not, the stretch is smooth and, at the extreme, robotic, never a gap or a cut.
+    -> (channels, N)"""
+    import librosa
+    hop = n_fft // 4
+    out_times = np.arange(0, N + hop, hop, dtype=float)
+    steps = np.interp(out_times, T, P) / hop                   # the analysis frame (fractional) each output frame reads
+    phi_advance = hop * np.linspace(0, np.pi, n_fft // 2 + 1)  # expected phase advance a frame, per bin
+    # the input's attacks: at an output frame that reaches one, the vocoder starts again from the input's own
+    # spectrum and phases there (a phase reset), so a hit comes out as a hit, not a smear across the window
+    mono = np.ascontiguousarray(y.mean(0))
+    hits = set(int(f) for f in librosa.onset.onset_detect(y=mono, sr=C.SR, hop_length=hop, units="frames",
+                                                          wait=max(1, int(round(0.03 * C.SR / hop))), delta=0.03))
+    out = np.zeros((y.shape[0], N), np.float32)
+    for ch in range(y.shape[0]):
+        D = librosa.stft(np.ascontiguousarray(y[ch]), n_fft=n_fft, hop_length=hop)
+        D = np.pad(D, ((0, 0), (0, 2)))
+        Z = np.zeros((D.shape[0], len(steps)), np.complex64)
+        phase = np.angle(D[:, 0])
+        prev = -1.0
+        for k, st in enumerate(steps):
+            s0 = min(int(st), D.shape[1] - 2)
+            c0, c1 = D[:, s0], D[:, s0 + 1]
+            alpha = st - s0
+            crossed = [f for f in range(int(np.floor(prev)) + 1, int(np.floor(st)) + 1) if f in hits] if st > prev else []
+            prev = st
+            if crossed:  # (an attack in the frames this output frame has reached: the input frame itself, phases and all)
+                f = min(crossed[-1], D.shape[1] - 2)
+                c0, c1, alpha = D[:, f], D[:, f + 1], 0.0
+                phase = np.angle(c0)
+            mag = (1.0 - alpha) * np.abs(c0) + alpha * np.abs(c1)
+            a0 = np.angle(c0)
+            # identity phase locking: each bin follows the nearest spectral peak of this frame
+            pk = np.flatnonzero((mag[1:-1] > mag[:-2]) & (mag[1:-1] >= mag[2:])) + 1
+            if len(pk) > 1:
+                edges = (pk[:-1] + pk[1:]) // 2
+                owner = pk[np.searchsorted(edges, np.arange(len(mag)))]
+                locked = phase[owner] + (a0 - a0[owner])
+            else:
+                locked = phase
+            Z[:, k] = mag * np.exp(1j * locked)
+            dphase = np.angle(c1) - a0 - phi_advance
+            dphase -= 2.0 * np.pi * np.round(dphase / (2.0 * np.pi))
+            phase = locked + phi_advance + dphase
+        out[ch] = librosa.istft(Z, hop_length=hop, n_fft=n_fft, length=N)
+    return out
+
+
+def _warped(y, warp, a, b, N, stem):
+    """The plain loop y (N frames: the song's bars at the tempo) bent to the groove's map in one continuous pass, as
+    Live's Complex warping bends a clip to its markers: no slice moved, no cut, no join. warp: (S: the song's anchors
+    in its frames, T: where they go in the loop's frames, key, H: which anchors are the song's own hits). The plain
+    loop is read round from its first anchor to its last (it loops: what follows its end is its start), each hit
+    anchor a point of the map the phase vocoder follows exactly (_pv_map), the stretch between hits spread evenly.
+    Faded where it comes round. Exactly N frames, the first anchor at T[0]."""
+    S, T, _, H = warp
+    L = len(S) - 1
+    P = (np.asarray(S, float) - a) * (N / max(1, b - a))   # the anchors in the plain loop's frames
+    i0, i1 = int(round(P[0])), int(round(P[L]))
+    M = i1 - i0
+    if M < C.SR // 10 or N <= 0:
+        return None
+    # the engine settles over its first moments (a tone starts a quarter tone sharp for two 16ths), so it is given
+    # GROOVE_LEAD of the loop before its first anchor (the loop comes round: that audio is real) and as much room after
+    # its last, at the overall ratio, and only the middle is kept
+    lead = int(GROOVE_LEAD * C.SR)
+    lead_out = int(round(lead * N / M))
+    # the run-out is the loop's start, exactly as it follows (silence or a repeated tail there, and the engine moves
+    # the loop's stretch into that quiet and compresses the loop by a tenth); the next attack's smear, a few ms before
+    # it, is faded out at the loop's end (GROOVE_FADE_OUT)
+    src = y[:, np.arange(i0 - lead, i1 + lead) % N]
+    pin, pout = [0.0, float(lead)], [0.0, float(lead_out)]
+    for j in range(1, L):
+        if not H[j]:
+            continue
+        i, o = float(P[j] - i0 + lead), float(T[j] - T[0] + lead_out)
+        if i > pin[-1] and o > pout[-1] and i < M + lead and o < N + lead_out:
+            pin.append(i)
+            pout.append(o)
+    pin += [float(M + lead), float(M + 2 * lead)]
+    pout += [float(N + lead_out), float(N + 2 * lead_out)]
+    z = _pv_map(src, np.array(pin), np.array(pout), N + 2 * lead_out, GROOVE_FFT.get(stem, GROOVE_FFT_DEFAULT))
+    z = z[:, lead_out:lead_out + N]
+    z = np.pad(z, ((0, 0), (0, max(0, N - z.shape[1]))))
+    fi, fo = int(GROOVE_FADE_IN * C.SR), int(GROOVE_FADE_OUT * C.SR)
+    z[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
+    z[:, N - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
+    out = np.zeros((y.shape[0], N), np.float32)
+    out[:, (int(round(T[0])) + np.arange(N)) % N] = z
+    return out
 
 
 def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None,
@@ -162,7 +257,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     groove: the mixer's groove (16 numbers a bar, mix/groove.py): the song's 16ths (its own hits where it has strong
     ones, else its groove) moved to where the groove puts them, each stretch between two stretched on its own
     (fit_groove); a split's kit and tops through the one map. None, a song without a groove, a splice, or a groove
-    that moves no 16th by GROOVE_TOL: as before, the same file. Its own file otherwise ("|g" in the key)."""
+    that moves no 16th by GROOVE_TOL: as before, the same file. Its own file otherwise ("|pvg" in the key)."""
     import soundfile as sf
     from ..stretch import signalsmith
     if fade and any(fade):
@@ -236,7 +331,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         if pr:
             key += "|p" + pr_key(pr)
         if warp:
-            key += f"|g{(m.get('groove') or {}).get('v') or 1}" + warp[2]  # (the song's groove pass version: read again, rendered again)
+            key += f"|pvg{(m.get('groove') or {}).get('v') or 1}" + warp[2]  # (the song's groove pass version: read again, rendered again)
         return core.CACHE / f"{hashlib.sha1(key.encode()).hexdigest()[:16]}.wav"
 
     old_geometry = legacy and ns != min(src_bars(n, k), nb)
@@ -350,124 +445,6 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             out[:, (oa + np.arange(M)) % N] += z
         return out
 
-    def fit_groove(path, cleaned=None):
-        """The loop on the groove's map (warp): the song read round its anchors and each stretch between two anchors
-        (from one of the song's hits to the next, breaking too where a pitch area changes the shift) put in its place
-        in the loop. No slices moved about, no gaps, no cut but at an attack: the audio runs on from one hit to the next.
-        Drums and tops: a hit's attack and body are copied as they are, never stretched; only the quiet end of its decay
-        (the last half of the piece, more when it must shrink a lot, never the attack: GROOVE_ATTACK) is stretched by
-        Signalsmith to reach the next attack exactly, blended in over GROOVE_SEAM of the decay (where the ear cannot
-        tell), and faded GROOVE_HARD before the next attack (which starts where the hit really starts, a quiet place).
-        A hit too short to split, or one to be shifted in pitch, is stretched whole, with silence round it (no next hit
-        smeared back into it).
-        The other stems: each stretch made with GROOVE_CTX of the song either side, cut to its span and running
-        GROOVE_SOFT on into the next, which blends in over it (equal power, as pitch areas do). Round the loop point:
-        the last stretch's tail lands on the start. Exactly N frames."""
-        S, T, _, H = warp
-        ctx = int(GROOVE_CTX * C.SR)
-        lo, hi = int(np.floor(S.min())) - 2 * ctx, int(np.ceil(S.max())) + 2 * ctx
-        if cleaned is not None:
-            src = cleaned(lo, hi)
-        else:
-            src = sf.read(str(path), start=max(0, lo), frames=hi - max(0, lo), dtype="float32", always_2d=True)[0].T
-            src = np.pad(src, ((0, 0), (max(0, -lo), max(0, hi - lo - max(0, -lo) - src.shape[1]))))
-        s_at = S - lo
-        ratio = N / max(1, b - a)
-        segs = []  # [first step, end step, shift]: a stretch runs from one of the song's hits to the next (a cut is only
-        # ever at an attack, where the hit masks it; a step with no hit of its own rides inside the stretch, so the map is
-        # exact at every hit and smooth between), and breaks where a pitch area changes the shift
-        for j in range(L):
-            sh = _pr_at(pr, j)
-            if segs and not H[j] and segs[-1][2] == sh:
-                segs[-1][1] = j + 1
-            else:
-                segs.append([j, j + 1, sh])
-        o = [int(round(T[g[0]])) for g in segs] + [int(round(T[L]))]
-        out = np.zeros((src.shape[0], N), np.float32)
-        clamp = lambda r: min(max(r, GROOVE_CLAMP[0] * ratio), GROOVE_CLAMP[1] * ratio)
-
-        def stretched(piece, sm, t):
-            """piece stretched to t times its length with silence either side (a clean start), cut to its own span."""
-            z = signalsmith(np.ascontiguousarray(np.pad(piece, ((0, 0), (ctx, ctx)))), sm, t)
-            at, M = int(round(ctx * t)), int(round(piece.shape[1] * t))
-            z = z[:, at:at + M]
-            return np.pad(z, ((0, 0), (0, max(0, M - z.shape[1]))))
-
-        if stem in DRUM_ROLES:
-            A, F = int(GROOVE_ATTACK * C.SR), int(GROOVE_SEAM * C.SR)
-            fi, fo = int(0.0005 * C.SR), int(GROOVE_HARD * C.SR)
-            least = int(0.005 * C.SR)
-            for i, (s_, e_, sh) in enumerate(segs):
-                oa, ob = o[i], o[i + 1]
-                sa_, sb_ = int(round(s_at[s_])), int(round(s_at[e_]))
-                M, S_ = ob - oa, sb_ - sa_
-                if M <= 0 or S_ <= 0:
-                    continue
-                piece, sm = src[:, sa_:sb_].copy(), semis + sh
-                g = min(int(0.003 * C.SR), S_ // 4)  # (the piece ends in the quiet before the next attack: eased to nothing, so
-                piece[:, S_ - g:] *= np.linspace(1, 0, g, dtype=np.float32)  # the stretcher sees no step there)
-                a_ = min(A, S_ // 2)
-                # what is stretched: the last G of the piece (the quiet end of the decay), the attack and the body kept as
-                # they are; G is half the piece, more when the piece must shrink a lot (so the stretched end is never
-                # squeezed below GROOVE_SQUEEZE), never the attack
-                G = min(S_ - a_, max(S_ // 2, int(np.ceil((S_ - M) / (1 - GROOVE_SQUEEZE)))))
-                keep, f = S_ - G, min(F, (S_ - G) // 2, G // 2)
-                if not sm and abs(M / S_ - 1) <= 1e-3:
-                    z = np.pad(piece[:, :M], ((0, 0), (0, max(0, M - piece.shape[1]))))
-                elif not sm and G >= least and M - keep >= least:
-                    t = (M - keep) / G
-                    end = signalsmith(np.ascontiguousarray(np.pad(piece[:, keep - f:], ((0, 0), (ctx, ctx)))), 0.0, t)
-                    st = int(round((ctx + f) * t)) - f  # (its sample f is the input's `keep`: the seam is aligned where the
-                    end = end[:, max(0, st):max(0, st) + M - keep + f]  # stretched side has come up to full level)
-                    end = np.pad(end, ((0, 0), (0, max(0, M - keep + f - end.shape[1]))))
-                    z = np.zeros((piece.shape[0], M), np.float32)
-                    z[:, :keep] = piece[:, :keep]
-                    if f:
-                        q = np.linspace(0, np.pi / 2, f, dtype=np.float32)
-                        z[:, keep - f:keep] *= np.cos(q)
-                        end[:, :f] *= np.sin(q)
-                    z[:, keep - f:] += end
-                else:  # (too short to split, or shifted in pitch: as one, the attack with it)
-                    z = stretched(piece, sm, clamp(M / S_))
-                    z = np.pad(z[:, :M], ((0, 0), (0, max(0, M - z.shape[1]))))
-                if fi:
-                    z[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
-                w = min(fo, M)
-                z[:, M - w:] *= np.linspace(1, 0, w, dtype=np.float32)
-                out[:, (oa + np.arange(M)) % N] += z
-            return out
-        X = max(0, min(int(GROOVE_SOFT * C.SR), int(min(np.diff(o))) // 2))
-        q = np.linspace(0, np.pi / 2, X, dtype=np.float32)
-        fin, fout = np.sin(q), np.cos(q)
-        for i, (s_, e_, sh) in enumerate(segs):
-            oa, ob = o[i], o[i + 1]
-            sa_, sb_ = s_at[s_], s_at[e_]
-            r = clamp((ob - oa) / max(1.0, sb_ - sa_))
-            M = ob - oa + X
-            i0 = max(0, int(np.floor(sa_)) - ctx)
-            seg = src[:, i0:int(np.ceil(sa_ + M / r)) + ctx]
-            z = signalsmith(np.ascontiguousarray(seg), semis + sh, r)
-            st0 = max(0, int(round((sa_ - i0) * r)))
-            z = z[:, st0:st0 + M]
-            z = np.pad(z, ((0, 0), (0, M - z.shape[1])))
-            if X:
-                z[:, :X] *= fin
-                z[:, M - X:] *= fout
-            out[:, (oa + np.arange(M)) % N] += z
-        return out
-
-    def clean_span(path, lo, hi):
-        """The song from frame lo to hi (silence outside it) with what leaked in from the drums taken out, kept as
-        read_clean keeps its span."""
-        keep = core.CACHE / ("cl-" + hashlib.sha1(f"{track}|{stem}|{lo}|{hi}|{clean}|{CLEAN_V}".encode()).hexdigest()[:16] + ".flac")
-        if keep.exists():
-            return sf.read(str(keep), dtype="float32", always_2d=True)[0].T
-        y = sf.read(str(path), start=max(0, lo), frames=hi - max(0, lo), dtype="float32", always_2d=True)[0].T
-        y = _declick(np.pad(y, ((0, 0), (max(0, -lo), max(0, hi - lo - max(0, -lo) - y.shape[1])))), clean)
-        with _cache_output(keep) as tmp:
-            sf.write(str(tmp), y.T, C.SR, format="FLAC", subtype="PCM_24")
-        return y
-
     def read_clean(path):
         """read(), with what leaked in from the drums taken out (kept by its place in the song: a loop moved back to
         it, or at another tempo or pitch, doesn't work it out again)."""
@@ -481,13 +458,13 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             sf.write(str(tmp), y.T, C.SR, format="FLAC", subtype="PCM_24")
         return y
 
-    if warp:  # (a split: the kit and its tops through the one map, so they still take away sample for sample)
-        if split:
-            kit, tops = map(fit_groove, sources)
-            ref, y = kit, (kit - tops if stem == "drums" else tops)
-        else:
-            y = ref = fit_groove(source, (lambda lo, hi: clean_span(source, lo, hi)) if clean else None)
-    elif split:
+    if warp:  # (the loop as it plays plain, then bent to the groove in one continuous pass: _warped)
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
+        y = _warped(sf.read(str(plain), dtype="float32", always_2d=True)[0].T, warp, a, b, N, stem)
+        with _cache_output(out) as tmp:
+            sf.write(str(tmp), y.T, C.SR, subtype="PCM_16")
+        return out
+    if split:
         kit, tops = map(read, sources)
         ref = fit_length(kit)
         y = fit_length(kit - tops if stem == "drums" else tops)
