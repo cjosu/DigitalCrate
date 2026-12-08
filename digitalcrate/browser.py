@@ -410,7 +410,11 @@ function provHTML(i){const s=S[i];let h='';
  if(kids.length)h+=`<div class="prov">your edits of this sample (${kids.length}):${kids.map(j=>`<div class="prow"><button class="play" data-play="${j}">▶</button><div class="name">${esc(S[j][F.ops])} · ${S[j][F.dur]}s ${S[j][F.cam]||''}</div><div style="display:flex;gap:6px">${star(S[j][F.path],S[j][F.id],lbl(j))}<button data-go="${j}">→</button></div></div>`).join('')}</div>`;
  return h}
 // ---------- editor
-let ED=null;const AC=new (window.AudioContext||window.webkitAudioContext)();
+// the audio buffer (a setting, used from the next load): "stable", the default, asks for a bigger one, so a heavy mix
+// has time to render (on a Mac the system plays silence for a buffer that comes later than half its length); "low
+// latency" for playing pads and keys
+const AUDIO_LOW=(()=>{try{return localStorage.getItem('dcAudioBuf')==='low'}catch(e){return false}})();
+let ED=null;const AC=new (window.AudioContext||window.webkitAudioContext)({latencyHint:AUDIO_LOW?'interactive':'playback'});
 function edStop(){const P=ED&&ED.P;if(!P)return;clearTimeout(P.timer);const now=AC.currentTime;
  P.voices.forEach(v=>{try{v.g.gain.cancelScheduledValues(now);v.g.gain.setValueAtTime(v.g.gain.value,now);v.g.gain.linearRampToValueAtTime(0,now+0.02);v.src.stop(now+0.03)}catch(e){}});
  ED.P=null;setTimeout(()=>{typeof drawNP==='function'&&drawNP();typeof edButtons==='function'&&edButtons();edPaint()},0)}

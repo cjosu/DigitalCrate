@@ -6900,7 +6900,7 @@ HARM_WIRING = r"""async () => {
     if (breath) BREATH.setStage(BREATH.attach(c), { ...BREATH.NEUTRAL_P, sub_wet: 0.5, shelf_db: -6, level_db: -3, lp_hz: 3000, body_db: 2, g: [3, -2, 1], width: 0.6, balance: 0.2 }, 0, 0.005);
     BL.applyChain(c, { gain: 1, eq: [2, -1, -3], send: 0, delay: 0.1, harm: part.harm, hk: part.hk, rev: 0, key: false, duck: 0 }, 0);
     const wired = { ...c.hon };
-    if (old) for (const k of ['drive', 'oct']) if (!c.hon[k]) c.core.connect(c.hin[k]);   // as it was: both paths always fed
+    if (old) for (const k of ['drive', 'oct']) if (!c.hon[k]) { c.core.connect(c.hin[k]); c.hout[k].connect(c.lo); }   // as it was: both paths always in
     s.start(0);
     const r = await ctx.startRendering();
     return { y: [r.getChannelData(0), r.getChannelData(1)], wired, hall: !!(c._br && c._br.cv) };
@@ -6947,6 +6947,142 @@ def test_audio_falling_behind_says_so(site, page):
     page.wait_for_function("!document.getElementById('toast').hidden&&document.getElementById('toast').textContent.includes('too heavy')", timeout=15000)
     assert "30% slow" in page.text_content("#toast")
     page.evaluate("delete AC.currentTime; CRATE.MX.on = false")
+
+
+IDLE_TAP = r"""() => { const MX = CRATE.MX, ctx = MX.master.context, src = MX.master;
+  const sp = ctx.createScriptProcessor(1024, 2, 2), sink = ctx.createGain(); sink.gain.value = 0; window.__lv = []; let last = 0;
+  sp.onaudioprocess = e => { const a = e.inputBuffer.getChannelData(0); let s = 0, d = 0;
+    for (let i = 0; i < a.length; i++) { s += a[i] * a[i]; d = Math.max(d, Math.abs(a[i] - last)); last = a[i]; }
+    __lv.push([ctx.currentTime, Math.sqrt(s / a.length), d]); };
+  src.connect(sp); sp.connect(sink); sink.connect(ctx.destination); }"""
+
+
+def test_muted_tracks_idle_and_come_back(site, page):
+    """A muted track costs nothing: once its volume has glided to 0 its chain idles (its input on a silent sink, its
+    volume feeding nothing, its breath stage and hall with it) while its source plays on in time. Soloing idles the
+    rest the same way. Unmuted, it is wired back at once and glides in without a click (no jump in the waveform
+    bigger than the music's own), and a snapshot that has it playing brings it back too."""
+    _mixer(site, page)
+    page.wait_for_function("CRATE.MX.on&&CRATE.MX.mast&&CRATE.MX.mast.chain", timeout=10000)
+    page.evaluate("BREATH.put('vocals','hall',0.6)")
+    page.wait_for_function("(c=>c&&c._br&&c._br.cv)(CRATE.MX.slots.vocals._c)", timeout=10000)
+    idle = "CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c&&CRATE.MX.slots[id]._c.idle).sort()"
+    assert page.evaluate(idle) == []
+    page.click("#sncap")                                                          # A: everything playing
+    page.wait_for_function("CRATE.MX.snaps.length===1")
+    page.evaluate(IDLE_TAP)
+    page.click('[data-mxsolo="vocals"]')
+    others = sorted(page.evaluate("CRATE.MX.order.filter(id=>id!=='vocals'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c)"))
+    page.wait_for_function(f"JSON.stringify({idle})==={json.dumps(json.dumps(others, separators=(',', ':')))}", timeout=3000)
+    page.wait_for_timeout(1500)
+    t0 = page.evaluate("AC.currentTime")
+    lv = lambda a, b: [x for x in page.evaluate("__lv") if a <= x[0] < b]
+    solo = lv(t0 - 1, t0)
+    assert np.median([x[1] for x in solo]) > 0.005
+    page.click('[data-mxmute="vocals"]')                                          # all muted: silence, all idle
+    page.wait_for_function(f"{idle}.includes('vocals')", timeout=3000)
+    assert page.evaluate("CRATE.MX.slots.vocals._c._br.cv!=null")                 # (the stage stays, idle with it)
+    page.wait_for_timeout(500)
+    t1 = page.evaluate("AC.currentTime")
+    assert max(x[1] for x in lv(t1 - 0.4, t1)) < 1e-4
+    page.click("#sncap")                                                          # B: vocals muted
+    page.wait_for_function("CRATE.MX.snaps.length===2")
+    page.click('[data-mxmute="vocals"]')                                          # unmuted: back at once, no click
+    assert "vocals" not in page.evaluate(idle)
+    t2 = page.evaluate("AC.currentTime")
+    page.wait_for_timeout(1500)
+    back = lv(t2 + 0.3, t2 + 1.3)
+    assert np.median([x[1] for x in back]) > 0.5 * np.median([x[1] for x in solo])
+    steady = max(x[2] for x in solo + back)
+    assert max(x[2] for x in lv(t2 - 0.1, t2 + 0.3)) <= 1.5 * steady + 1e-3, (lv(t2 - 0.1, t2 + 0.3), steady)
+    # snapshots: B (vocals muted; a snapshot keeps no solo) idles it, A (all playing) brings every track back
+    page.click('[data-sn="1"]')
+    page.wait_for_function(f"CRATE.MX.snapSel===1&&JSON.stringify({idle})==='[\"vocals\"]'", timeout=5000)
+    page.click('[data-sn="0"]')
+    page.wait_for_function(f"CRATE.MX.snapSel===0&&{idle}.length===0", timeout=5000)
+    page.wait_for_timeout(1000)
+    t3 = page.evaluate("AC.currentTime")
+    assert np.median([x[1] for x in lv(t3 - 0.8, t3)]) > np.median([x[1] for x in solo])
+
+
+def test_a_chain_idles_after_its_scheduled_mute_and_wakes_at_once(page):
+    """Scheduled ahead (the strip applies a blend's settings at a time to come): a chain whose volume goes to 0 at t
+    idles only half a second after t; one whose volume goes up later is live at once, before its fade starts. Offline
+    nothing idles (no timers run alongside a render)."""
+    o = page.evaluate("""async () => {
+      const BL = BLEND, c = BL.mkChain(AC, AC.destination, BL.duckBus(AC)), out = [];
+      const mix = gain => ({ gain, eq: [0, 0, 0], send: 0, delay: 0.1, harm: 0, rev: 0, key: false, duck: 0 });
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      BL.applyChain(c, mix(0), AC.currentTime + 1); await wait(800); out.push(c.idle);
+      await wait(1000); out.push(c.idle);
+      BL.applyChain(c, mix(1), AC.currentTime + 2); out.push(c.idle);
+      c.drop();
+      const off = new OfflineAudioContext(1, 128, 44100), d = BL.mkChain(off, off.destination, BL.duckBus(off));
+      BL.applyChain(d, mix(0), 0); await wait(700); out.push(d.idle);
+      return out; }""")
+    assert o == [False, True, False, False]
+
+
+def test_audio_buffer_setting(site, page):
+    """The audio buffer is a setting by the mixer's FX: stable (the default, a bigger buffer, so a heavy mix has time to
+    render) or low latency. A click switches it for the next reload and says so; the page's context then has it."""
+    _mixer(site, page)
+    assert page.evaluate("AC.baseLatency") > 0.015                                # stable: the bigger buffer
+    assert "stable" in page.inner_text("#mxbuf")
+    page.click("#mxbuf")
+    assert page.evaluate("localStorage.getItem('dcAudioBuf')") == "low"
+    page.wait_for_function("document.getElementById('toast').textContent.includes('once you reload')")
+    assert "low latency" in page.inner_text("#mxbuf") and "↻" in page.inner_text("#mxbuf")
+    page.reload()
+    page.wait_for_function("typeof S!=='undefined'&&typeof AC!=='undefined'")
+    assert page.evaluate("AC.baseLatency") < 0.012
+    page.evaluate("localStorage.removeItem('dcAudioBuf')")
+
+
+def _visited(browser, page, ms=2000):
+    """How many audio nodes the render visits each block (a trace of the page's audio thread): a node merely silent
+    still costs its visit, so this is what a mix costs over time."""
+    browser.start_tracing(page=page, categories=["webaudio", "disabled-by-default-webaudio.audionode"])
+    page.wait_for_timeout(ms)
+    ev = json.loads(browser.stop_tracing())
+    ev = ev["traceEvents"] if isinstance(ev, dict) else ev
+    q = sum(1 for e in ev if e.get("name") == "RealtimeAudioDestinationHandler::Render" and e.get("ph") == "X")
+    n = sum(1 for e in ev if e.get("name") == "AudioHandler::ProcessIfNecessary" and e.get("ph") == "X")
+    assert q > 50
+    return n / q
+
+
+def test_a_playing_mix_costs_the_same_over_time(site, page, browser):
+    """The bug: a big mix played fine for minutes, then went silent. A mix with Spatial FX (Hall) breathing, a
+    one-shot hitting and a delay on: what the render visits each block stays the same as it plays on (several minutes
+    of breathing skipped through), so nothing piles up. A harmonics path at 0 and a delay that is off are not in the
+    graph at all (left in, fed silence, they were still visited every block), and a delay switched on again starts
+    from an empty line."""
+    _mixer(site, page)
+    sid = _one_shot(page)
+    page.evaluate(f"CRATE.MX.slots['{sid}'].steps=[0,4,8,12]")
+    page.wait_for_function("CRATE.MX.on&&CRATE.MX.mast&&CRATE.MX.mast.chain", timeout=10000)
+    ids = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c)")
+    page.evaluate("ids=>ids.forEach(id=>{BREATH.put(id,'hall',0.6);BREATH.put(id,'dist',0.5)})", ids)
+    page.click("#bron")
+    page.evaluate("CRATE.TR.set('vocals','dly',50)")
+    page.wait_for_function("CRATE.MX.slots.vocals._c.loop===true")
+    page.wait_for_timeout(3000)
+    first = _visited(browser, page)
+    for k in range(1, 7):                                                         # six minutes on
+        page.evaluate(f"BREATH.skip={60 * k}")
+        page.wait_for_timeout(1500)
+    last = _visited(browser, page)
+    assert last <= 1.1 * first, (first, last)
+    hon = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c).map(id=>[CRATE.MX.slots[id].harm||0,CRATE.MX.slots[id]._c.hon])")
+    assert all(not h["drive"] and not h["oct"] for a, h in hon if not a), hon
+    assert page.evaluate("CRATE.MX.order.filter(id=>id!=='vocals'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c&&CRATE.MX.slots[id]._c.loop).length") == 0
+    # the delay off: its loop out once it has rung out; on again, a new (empty) line
+    page.evaluate("CRATE.TR.set('vocals','dly',0)")
+    page.wait_for_function("CRATE.MX.slots.vocals._c.loop===false", timeout=6000)
+    page.evaluate("window.__dl=CRATE.MX.slots.vocals._c.dl;CRATE.TR.set('vocals','dly',50)")
+    assert page.evaluate("CRATE.MX.slots.vocals._c.loop===true&&CRATE.MX.slots.vocals._c.dl!==__dl")
+    page.evaluate("BREATH.skip=0")
 
 
 def test_a_cleared_mix_lets_go_of_its_breath(site, page):

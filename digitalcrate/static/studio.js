@@ -2245,20 +2245,21 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const hlp = ctx.createBiquadFilter(), hlp2 = ctx.createBiquadFilter();   // the high knob's low-pass (EQ_LP), parked open
     for (const f of [hlp, hlp2]) { f.type = 'lowpass'; f.frequency.value = ctx.sampleRate / 2; f.Q.value = BL.Q; }
     const vin = vbus || gbus ? ctx.createGain() : vol;
-    inp.connect(core); core.connect(lo); hg.connect(lo); hgo.connect(lo);   // (core feeds a harmonics path only while it is up: BL.harmWire)
+    inp.connect(core); core.connect(lo);   // (a harmonics path is wired in only while it is up: BL.harmWire)
     lo.connect(mid); mid.connect(hi); hi.connect(hlp); hlp.connect(hlp2); hlp2.connect(duck); duck.connect(vin); vol.connect(dest);
     if (vin !== vol) vin.connect(vol);
     if (vbus) vol.connect(vkey);
     if (gbus) vol.connect(gkey);
     send.gain.value = 0;
-    send.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl);
+    // (the delay's loop is wired only while the delay is on, BL.dlyLoop: a loop with a delay in it is rendered every block)
     vol.connect(key); key.connect(bus.in); bus.env.connect(dk);
     const rsend = ctx.createGain(); rsend.gain.value = 0;
     if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
     const c = { in: inp, core, out, dest, group,busRev:bus.rev, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
-      hin: { drive: harmonics.in, oct: octave.in }, hon: { drive: false, oct: false }, hoff: {},
+      hin: { drive: harmonics.in, oct: octave.in }, hout: { drive: hg, oct: hgo }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true, first: null,
       dlyOn: false, dlyTimer: null,
       vkey, vduck, vdk, vb, vbk, vducked: false, vbanded: false, gkey, glow, gbk, gbanded: false };
+    c.vouts = () => [c.dest, key, ...(vbus ? [vkey] : []), ...(gbus ? [gkey] : []), ...(bus.rev && !c.ordered ? [rsend] : []), ...(c.dlyOn && !c.ordered ? [send] : [])];   // (what the volume feeds; ordered, the reverb and delay sends hang off their ports)
     const tops = { filters: [vduck], amounts: [vdk], levels: [vbus?.env] };
     if (!vbus) tops.levels = null;
     const voice = { filters: vb, amounts: vbk, levels: vbus?.bands };
@@ -2302,7 +2303,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     // Disconnect the shared envelope inputs and the delay feedback loop when a chain is retired.
     c.drop = () => {
       clearTimeout(c.dlyTimer);
-      Object.values(c.hoff).forEach(clearTimeout);
+      Object.values(c.hoff).forEach(clearTimeout); clearTimeout(c.idleT); c.idleT = null; c.live = false;
+      if (c.sink) c.sink.disconnect();
       c.dlyTimer = null;
       c.dlyOn = false;
       bus.env.disconnect(dk);
@@ -2311,7 +2313,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (c.gbanded) wireAmounts(drums, 'disconnect');
       if (vin !== vol) vin.disconnect();
       if (c._br && window.BREATH) window.BREATH.detach(c);
-      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, dl, fb, lp, rsend,
+      [inp, core, ...harmonics.nodes, ...octave.nodes, lo, mid, hi, hlp, hlp2, duck, dk, vol, key, send, c.dl, fb, lp, rsend,
         vkey, vduck, vdk, ...vb, ...vbk, gkey, glow, ...gbk]
         .forEach(n => n.disconnect());
       c.vducked = c.vbanded = c.gbanded = false; c.hon = { drive: false, oct: false };
@@ -2342,7 +2344,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const next=Array.isArray(order)?BL.fxOrder(order):null;
       if(!force&&JSON.stringify(next)===JSON.stringify(c.ordered||null))return;
       const P=makePorts(),was=!!c.ordered;
-      clearLinks();clearTimeout(c.dlyTimer);c.dlyTimer=null;
+      clearLinks();if(c.first)disconnect(inp,c.first);clearTimeout(c.dlyTimer);c.dlyTimer=null;  // (the input's link too, which an idle chain's waking remade untracked)
       disconnect(was?P.delayIn:vol,send);disconnect(lp,was?P.delayOut:c.dest);c.dlyOn=false;
       if(!was&&next){
         [core,hg,hgo].forEach(n=>disconnect(n,eqInput));disconnect(eqOutput,duck);if(vin===vol)disconnect(duck,vin);
@@ -2355,12 +2357,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         [core,hg,hgo].forEach(n=>{disconnect(n,P.harmOut);n.connect(eqInput)});eqOutput.connect(duck);if(vin===vol)duck.connect(vin);
         if(vin!==vol){wirePath(path,'disconnect');c._duckOutput=null;wirePath(path,'connect')}else disconnect(duck,P.duckOut);
         disconnect(P.revIn,rsend);disconnect(rsend,c.orderedRev.in);vol.connect(rsend);if(bus.rev)rsend.connect(bus.rev.in);
-        if(c._br){disconnect(P.spIn,c._br.in);disconnect(c._br.out,P.spOut);P.spIn.connect(P.spOut);inp.connect(c._br.in);c._br.out.connect(core)}else inp.connect(core);
+        if(c._br){disconnect(P.spIn,c._br.in);disconnect(c._br.out,P.spOut);P.spIn.connect(P.spOut);if(!c.idle)inp.connect(c._br.in);c._br.out.connect(core)}else if(!c.idle)inp.connect(core);  // (idle: the input stays on its sink and wakes onto BL.feed)
       }
-      c.ordered=next;
+      c.ordered=next;c.first=null;
       if(next){
         const stages={spatial:[P.spIn,P.spOut],harm:[core,P.harmOut],eq:[eqInput,eqOutput],duck:[duck,P.duckOut],dly:[P.delayIn,P.delayOut],rev:[P.revIn,P.revOut]};
-        let from=inp;for(const key of next){const [a,b]=stages[key];link(from,a);from=b}link(from,vol);
+        let from=inp;for(const key of next){const [a,b]=stages[key];if(from===inp){c.first=a;if(c.idle){from=b;continue}}link(from,a);from=b}link(from,vol);
       }
     };
     const drop=c.drop;c.drop=()=>{drop();clearLinks();c.eq8?.forEach(n=>n.disconnect());if(c.ports)Object.values(c.ports).forEach(n=>n.disconnect());c.orderedRev?.in.disconnect()};
@@ -2372,9 +2374,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const T = 0.02, oct = s.hk === 'oct', harm = s.harm || 0;
     c.setEq8(s.eq8,t);c.setOrder(s.fxOrder);
     if(c.orderedRev&&c.ordered&&c.busRev&&(c.orderedRev.type!==c.busRev.type||c.orderedRev.decay!==c.busRev.decay))c.orderedRev.set(c.busRev.type,c.busRev.decay);
+    BL.idleWire(c, s.gain > 0, t);
     if (c.group && !!s.grouped !== c.grouped) {
       const dest = s.grouped ? c.group.in : c.group.rest;
-      for (const node of c.dlyOn&&!c.ordered ? [c.vol, c.lp] : [c.vol]) {
+      for (const node of [...(c.idle ? [] : [c.vol]), ...(c.dlyOn && !c.ordered ? [c.lp] : [])]) {   // (an idle chain's volume feeds nothing; an ordered chain's delay comes back through its port)
         node.disconnect(c.dest);
         node.connect(dest);
       }
@@ -2388,10 +2391,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.send.gain.setTargetAtTime(s.send, t, T); c.dl.delayTime.setTargetAtTime(Math.min(1.9, s.delay), t, T);
     if (s.send > 0) {
       if (c.dlyTimer !== null) { clearTimeout(c.dlyTimer); c.dlyTimer = null; }
-      if (!c.dlyOn) { (c.ordered?c.ports.delayIn:c.vol).connect(c.send);c.lp.connect(c.ordered?c.ports.delayOut:c.dest);c.dlyOn=true; }
+      if (!c.dlyOn) { BL.dlyLoop(c, true, Math.min(1.9, s.delay)); if (c.ordered) c.ports.delayIn.connect(c.send); else if (!c.idle) c.vol.connect(c.send); c.lp.connect(c.ordered?c.ports.delayOut:c.dest); c.dlyOn = true; }
     } else if (c.dlyOn && c.dlyTimer === null) {
       c.dlyTimer = setTimeout(() => {
-        try { (c.ordered?c.ports.delayIn:c.vol).disconnect(c.send);c.lp.disconnect(c.ordered?c.ports.delayOut:c.dest); } catch (e) {}
+        try { if (c.ordered) c.ports.delayIn.disconnect(c.send); else if (!c.idle) c.vol.disconnect(c.send); } catch (e) {}
+        try { c.lp.disconnect(c.ordered?c.ports.delayOut:c.dest); } catch (e) {}
+        BL.dlyLoop(c, false);
         c.dlyOn = false;
         c.dlyTimer = null;
       }, 4000);
@@ -2408,11 +2413,50 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.applyDucks(s, t, T);
   };
 
-  // A harmonics path (a 4x oversampled shaper and its filters) costs as much as the rest of the chain: core feeds it
-  // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is cut off again
+  // A harmonics path (a 4x oversampled shaper and its filters) costs as much as the rest of the chain: it is wired in
+  // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is taken out again
+  // (left in, fed silence, its nodes would still be visited every block)
   BL.harmWire = (c, kind, on) => {
-    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hon[kind] = true; } return; }
-    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); } catch (e) { } c.hon[kind] = false; }, 500);
+    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hout[kind].connect(c.lo); c.hon[kind] = true; } return; }
+    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); c.hout[kind].disconnect(c.lo); } catch (e) { } c.hon[kind] = false; }, 500);
+  };
+
+  // The delay's feedback loop, wired only while the delay is on: a loop with a delay in it is rendered every block
+  // whether it is heard or not. Off, it is taken apart once the delay has rung out (4 s after its send went to 0, its
+  // output already cut); on again, a new delay line, empty (not what was left in the old one), at its time.
+  BL.dlyLoop = (c, on, time) => {
+    if (on === !!c.loop) return;
+    if (on) {
+      const dl = c.dl = c.lp.context.createDelay(2); dl.delayTime.value = time || 0;
+      c.send.connect(dl); dl.connect(c.lp); c.lp.connect(c.fb); c.fb.connect(dl);
+    } else for (const f of [() => c.send.disconnect(c.dl), () => c.lp.disconnect(c.fb), () => c.fb.disconnect(), () => c.dl.disconnect()]) try { f(); } catch (e) { }
+    c.loop = on;
+  };
+
+  // A muted chain (its volume at 0: nothing of it reaches the mix or a send, all of them after the volume) idles: once
+  // the volume has glided to nothing, its input feeds a silent sink and its volume feeds nothing, so its breath stage,
+  // hall, EQ and the rest drop out of the render (a node merely silent still costs its visit each block; a big mix
+  // has hundreds). Its source plays on through the sink, in time; a delay already ringing rings out. Unmuted, it is
+  // all wired back as the volume starts to rise from 0 (no click; a hall goes on from the tail it had when it went
+  // idle). Only on a live context: offline, no timers run alongside.
+  BL.feed = c => c.ordered ? c.first : c._br ? c._br.in : c.core;   // (an ordered chain: its first stage's input, setOrder)
+  BL.idleWire = (c, on, t) => {
+    const ctx = c.in.context;
+    if (!(ctx instanceof AudioContext)) return;
+    if (on) {
+      clearTimeout(c.idleT); c.idleT = null;
+      if (!c.idle) return;
+      c.idle = false; try { c.in.disconnect(c.sink); } catch (e) { }
+      c.in.connect(BL.feed(c)); c.vouts().forEach(n => c.vol.connect(n));
+      return;
+    }
+    if (c.idle || c.idleT) return;
+    c.idleT = setTimeout(() => {
+      c.idleT = null; if (c.idle || !c.live) return;
+      if (!c.sink) { c.sink = ctx.createGain(); c.sink.gain.value = 0; c.sink.connect(ctx.destination); }
+      c.idle = true; try { c.in.disconnect(BL.feed(c)); } catch (e) { }
+      c.in.connect(c.sink); c.vol.disconnect();
+    }, 1000 * Math.max(0, t - ctx.currentTime) + 500);
   };
 
   // a part's mix settings as applyChain takes them. stem: what its slot plays.
@@ -3751,7 +3795,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const s = BR.stage(c.in.context);
     const a=c.ordered?c.ports.spIn:c.in,b=c.ordered?c.ports.spOut:c.core;
     try { a.disconnect(b); } catch (e) { }
-    a.connect(s.in); s.out.connect(b);
+    if (!c.idle || c.ordered) a.connect(s.in);   // (an idle chain's input stays on its sink, BLEND.idleWire; a port is always wired)
+    s.out.connect(b);
     c._br = s; s.idle = 0; s.fresh = true;   // (set at once the first time: it goes in before or as its part starts)
     return s;
   };
@@ -3760,7 +3805,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const a=c.ordered?c.ports.spIn:c.in,b=c.ordered?c.ports.spOut:c.core;
     try { a.disconnect(s.in); } catch (e) { }
     try { s.out.disconnect(b); } catch (e) { }
-    a.connect(b);
+    if (!c.idle || c.ordered) a.connect(b);
     [...s.all, ...(s.cv ? [s.cv] : [])].forEach(n => { try { n.disconnect(); } catch (e) { } });
     s.cv = null; c._br = null;
   };
@@ -5539,6 +5584,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    p._next=k})}
  function play(on){heard();MX.on=on;stopBtn();clearInterval(osT);osLive.forEach(x=>{try{x.stop()}catch(e){}});osLive.clear();
   if(on){AC.resume();MX.t0=AC.currentTime+0.05;MX.order.forEach(id=>{if(MX.slots[id])MX.slots[id]._next=null});MX.order.forEach(startSrc);osT=setInterval(osTick,50);osTick()}else MX.order.forEach(s=>stopSrc(s));draw()}  // (draw starts the play lines)
+ // the audio buffer setting (stable or low); audioNow, what the page's context was made with (AUDIO_LOW)
+ const audioNow=()=>{try{return AUDIO_LOW?'low':'stable'}catch(e){return 'low'}};  // (a page from before the setting: made low)
+ const audioBuf=()=>{try{return localStorage.getItem('dcAudioBuf')==='low'?'low':'stable'}catch(e){return audioNow()}};
  // the audio falling behind: rendering the graph takes longer than playing it (a mix too heavy for this computer). The
  // browser then plays gaps or silence while the page plays on, so say so once a mix. Measured as the audio clock against
  // the wall clock over 4 s: behind by 2% three times running, or 15% once.
@@ -5547,7 +5595,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(!on||LAG.c==null){LAG.c=on?c:null;LAG.w=w;LAG.n=0;return}
   const dw=w-LAG.w,lag=dw>0?1-(c-LAG.c)/dw:0;LAG.c=c;LAG.w=w;LAG.n=lag>0.02?LAG.n+1:0;
   const key=MX.opened||MX.name||'';if(LAG.said===key||!(LAG.n>=3||lag>0.15))return;LAG.said=key;LAG.lag=lag;
-  const t=$('toast');t.textContent=`⚠ this mix is too heavy to play in real time on this computer: the audio runs ${Math.round(lag*100)}% slow, so it can stutter or go silent (reload the page if it stays silent). Spatial FX's Hall is the heaviest part, on muted tracks too`;
+  const t=$('toast');t.textContent=`⚠ this mix is too heavy to play in real time on this computer: the audio runs ${Math.round(lag*100)}% slow, so it can stutter or go silent (reload the page if it stays silent). Spatial FX's Hall is the heaviest part${audioNow()==='low'?'; the 🛡 stable audio buffer (by FX) helps':''}`;
   t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,12000)},4000);
  // Ask for the current parts in parallel. Only the latest sync may swap audio into a slot.
  const cutKey=p=>p&&p.cut&&p.cut.length?p.cut.map(c=>(c[0]==null?'_':c[0])+'+'+c[1]+(c[2]?'r':'')+(c[3]&&c[3]!==1?'s'+c[3]:'')+(c[4]>1?'x'+c[4]:'')).join(',')+(p.xf?'~'+p.xf:''):'';
@@ -6210,7 +6258,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <button id="mxall" title="a new part in every unlocked slot, chosen to fit together">${TR.DIE} all</button>
     <button id="mxlayersbtn" class="${lyS().open?'on':''}" title="your favorite track parts (the heart on a track keeps one): put one in, tag, rename">Layers${lyS().list&&lyS().list.length?` <span class="sub">${lyS().list.length}</span>`:''}</button>
     <span class="mxrate"><button id="mxup" title="this combination works: teaches the recommendations">👍</button><button id="mxdown" title="this doesn't work: teaches the recommendations, and deals a new one">👎</button></span>
-    <button id="mxfx" class="${MX.fx!==false?'on':''}" title="all EQ, delay, reverb and harmonics on / off at once (your settings are kept)">FX ${MX.fx!==false?'on':'off'}</button>
+    <button id="mxfx" class="${MX.fx!==false?'on':''}" title="all EQ, delay, reverb and harmonics on / off at once (your settings are kept)">FX ${MX.fx!==false?'on':'off'}</button><button id="mxbuf" title="the audio buffer: stable (bigger: a heavy mix has time to render, played a little later) or low latency (pads and keys answer quicker). From the next reload">${audioBuf()==='low'?'⚡ low latency':'🛡 stable'}${audioBuf()!==audioNow()?' ↻':''}</button>
     <span class="mxrvb" title="the reverb every slot's REVERB send goes to"><span class="mxlab">reverb</span><select id="mxrvtype">${Object.keys(BLEND.REVERBS).map(k=>`<option ${k===MX.reverb.type?'selected':''}>${k}</option>`).join('')}</select><input type="range" id="mxrvdecay" min="0.3" max="6" step="0.1" value="${MX.reverb.decay}" title="decay time"><output>${(+MX.reverb.decay).toFixed(1)} s</output></span>
     ${BREATH.topHTML()}
     ${TR.viewSwitch()}
@@ -6256,7 +6304,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxrm||ds.mxshut){const id=ds.mxrm||ds.mxshut,at=MX.order.indexOf(id),focused=document.activeElement?.closest('[data-mxrow]')?.dataset.mxrow===id;retire(id);delete MX.slots[id];delete MX.roles[id];MX.order=MX.order.filter(x=>x!==id);
    if(TR.selected===id){const next=MX.order.slice(at).find(x=>has(MX.slots[x]))||MX.order.slice(0,at).reverse().find(x=>has(MX.slots[x]));TR.selected=null;if(next){TR.select(next);if(focused)document.querySelector(`[data-mxrow="${CSS.escape(next)}"] .trname`)?.focus({preventScroll:true})}}
    if(MX.find&&MX.find.stem===id)MX.find=null;await sync();return}
-
+  if(t.id==='mxbuf'){const v=audioBuf()==='low'?'stable':'low';try{localStorage.setItem('dcAudioBuf',v)}catch(e){}draw();toast(v===audioNow()?`back to the buffer playing now (${v==='low'?'low latency':'stable'})`:`the ${v==='low'?'low latency':'stable'} audio buffer is used once you reload the page`);return}
   if(t.id==='mxfx'){MX.fx=MX.fx===false;MX.order.forEach(id=>{if(MX.slots[id]){initHarm(id);apply(id)}});save();draw();return}
   if(ds.mxeqon){const p=MX.slots[ds.mxeqon];p.eqOn=p.eqOn===false;apply(ds.mxeqon);save();draw();return}
   if(ds.mxrevon){const p=MX.slots[ds.mxrevon];p.revOn=p.revOn===false;apply(ds.mxrevon);save();draw();return}

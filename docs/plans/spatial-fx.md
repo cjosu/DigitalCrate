@@ -291,10 +291,42 @@ filters about nothing. Now a chain feeds a harmonics path only while its harmoni
 glide to 0: the same samples, a browser test renders both wirings offline). Opening another mix lets go of the old
 one: its stages, convolvers and shadows go, and the graph and the load are the new mix's alone.
 
-What is left is mostly the halls, muted tracks' too (a muted track's hall runs on so it is full when the track comes
-back). They can't be shared: the wet gain moves after the convolution, and the hall goes through the track's own
-width, level, EQ, ducks, fader and sends. Idling a muted track's hall would take another 11 points off swell u, but
-a track unmuted would bring its hall in from nothing. When the audio clock falls behind the wall clock (2% for 12 s,
+That was not enough on the user's Mac: swell u still went silent, later, on snapshot A, where 5 tracks play and 27
+are muted. A node that is merely silent still costs its visit every block, and a big mix has hundreds. Now a muted
+track idles (`BLEND.idleWire`): half a second after its volume has glided to 0, its input feeds a silent sink (its
+source plays on, in time) and its volume feeds nothing, so its breath stage, hall, EQ and the rest drop out of the
+render. Unmuted (or a snapshot or solo that has it playing), it is wired back at once, as its volume starts to rise
+from 0, so it glides in without a click; its hall goes on from the tail it had when it went idle, not from what it
+would have heard while muted. A chain muted ahead of time (the strip schedules a blend's settings) idles only after
+that time; one coming back is live at once, before its fade. And the page's audio context asks for a bigger buffer
+(`latencyHint: 'playback'`, 1024 frames, 23 ms in Chromium; "interactive" is 256, 5.8 ms), a setting by the mixer's
+FX (🛡 stable, the default, or ⚡ low latency for playing pads and keys), used from the next reload. Swell u on
+snapshot A, the same measure:
+
+| | median | 99th pct |
+|---|---|---|
+| harmonics fix only, 5.8 ms buffer | 31-34% | 38-43% |
+| muted tracks idle, 5.8 ms buffer | 15-16% | 21-22% |
+| muted tracks idle, 23 ms buffer | 12-13% | 15-16% |
+
+Then snapshot F (28 tracks playing, 18 with Hall) played for minutes and went silent. Traced for ten minutes, nothing
+piles up: the nodes the render visits each block, the automation calls a second and the page's memory stay level.
+What moves is the halls: the mix swells, so the number of tracks with Hall up climbs from 1 to 13 or 14 over the first
+minutes and then wanders between 8 and 14, and each costs about 1.7% of a 23 ms callback on an M4 (on the render
+thread alone). Two more things were visited every block for nothing, and are now out of the graph while unused: a
+harmonics path's output at 0 (still wired into the EQ) and every chain's delay loop while its delay is off (a loop
+with a delay in it is rendered whether it is heard or not; on again, it starts from a new, empty line). That took
+the nodes visited each block from about 1030 to 610. Snapshot F, 23 ms buffer, minutes 1 to 10:
+
+| | median | 99th pct | most |
+|---|---|---|---|
+| before | 0.29-0.44 | 0.36-0.57 | 0.72 |
+| now | 0.22-0.37 | 0.28-0.44 | 0.44 |
+
+(At 5.8 ms the same, a little higher at the top: 0.37-0.52 at 12 halls.)
+
+The halls that are left can't be shared: the wet gain moves after the convolution, and the hall goes through the
+track's own width, level, EQ, ducks, fader and sends. When the audio clock falls behind the wall clock (2% for 12 s,
 or 15% in 4 s) a toast says the mix is too heavy; a render merely over half the buffer keeps the clock on time, so
 that can still go silent without one.
 
