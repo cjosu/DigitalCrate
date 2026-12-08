@@ -140,7 +140,7 @@ input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2
 .pbx.pbmaster{border-style:solid;background:#11141a}
 /* Mashup uses the full width. Tracks have a header, a waveform and an effects row. */
 body.mash .projbar{display:none}
-.mxtop{gap:8px 9px}.mxtop .mxfit{margin-left:4px}.mxrate{display:inline-flex;gap:3px}.mxsaveg{display:inline-flex;gap:6px;align-items:center;margin-left:auto}.mxtop #mxclear{color:var(--mute);min-width:76px;text-align:center}.mxtop #mxnew{min-width:58px;text-align:center}.mxtop #mxnew.ask,.mxtop #mxclear.ask{color:#fff;background:#a8452f;border-color:#a8452f}
+.mxtop{gap:8px 9px}.mxtop .mxfit{margin-left:4px}.mxrate{display:inline-flex;gap:3px}.mxsaveg{display:inline-flex;gap:6px;align-items:center;margin-left:auto}.mxsaveg .mxexl{font-size:11px;margin-right:-3px;white-space:nowrap}.mxtop #mxclear{color:var(--mute);min-width:76px;text-align:center}.mxtop #mxnew{min-width:58px;text-align:center}.mxtop #mxnew.ask,.mxtop #mxclear.ask{color:#fff;background:#a8452f;border-color:#a8452f}
 .mxmaster,.mxmaster label{display:inline-flex;align-items:center;gap:4px}.mxmaster>span{min-width:7ch;font-variant-numeric:tabular-nums;color:var(--mute)}
 /* a one-shot slot's timeline: 16 steps a bar, hits lit; the axis under it numbers the cycle's bars, tinted by fit */
 .trk .mxsteps{display:grid;grid-template-rows:20px minmax(0,1fr) 13px;background:#0e1013;height:58px}
@@ -205,6 +205,7 @@ body.mash .projbar{display:none}
 @media (prefers-reduced-motion:reduce){.die{transition:none}}
 .trsrc>.sub{margin-left:6px}.trname{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .trname::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--trcol)}
+.tkno{display:inline-block;min-width:15px;padding:0 3px;margin-right:5px;border:1px solid var(--line);border-radius:4px;font:10px/14px ui-monospace,Menlo,monospace;font-weight:400;color:var(--mute);text-align:center;vertical-align:1px}.trh>.tkno{margin-right:-4px}
 .trbars{font-size:11px;color:var(--mute)}.trgroup{display:inline-flex;align-items:center;gap:3px}
 .trh .tbtn{display:inline-flex;align-items:center;justify-content:center;min-width:23px;height:22px;padding:1px 5px}
 .trh .tbtn:disabled{opacity:.35}.trh select{padding:1px 3px;font-size:11px}

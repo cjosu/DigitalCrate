@@ -187,8 +187,20 @@ def _export_mutes(sections):
     return keep, solo, off_all
 
 
+def track_tag(nums, sid, lane=0):
+    """A Live track's number from the mixer's (nums: {slot id: n}): "3", a slot's second track "3b"; None when the
+    slot has none."""
+    try:
+        n = int((nums or {}).get(sid))
+    except (TypeError, ValueError):
+        return None
+    if n < 1:
+        return None
+    return f"{n}{chr(97 + lane) if 0 < lane < 26 else ''}"
+
+
 def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi",
-           hold=None, trans=None, breath=None):
+           hold=None, trans=None, breath=None, nums=None):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -261,7 +273,10 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
 
     sections: [{label, name, order: [slot ids], roles: {id: stem}, slots: {id: part with its mix settings}}]: label, the
     snapshot's letter (what the breath's clear points name); name, its own name if it has one, which the scenes and
-    locators then carry instead of the letter (strip.section_name)"""
+    locators then carry instead of the letter (strip.section_name)
+
+    nums: {slot id: n}, the mixer's track numbers (kept for the life of the mix): each Live track's name starts with its
+    slot's, "3 Vocals · ...", a slot's second track "3b", its Shadow track "3 Shadow · ..." (track_tag)"""
     from ..als import write_mashup
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
@@ -528,7 +543,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, lane=lanes[si, sid] if plan else 0,
-                                   **(_export_fx(p) if effects else {}))
+                                   tag=track_tag(nums, sid, lanes[si, sid] if plan else 0), **(_export_fx(p) if effects else {}))
                 roles_of[tk] = role
                 amount = max(0.0, min(1.0, float(p.get("harm") or 0)))
                 if "harmonics" in extras and amount > 0:
@@ -648,7 +663,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             sk = f"{tk}~sh"
             tracks[sk] = dict(label=f"Shadow · {tracks[tk]['label']}"[:80], category=tracks[tk].get("category"), volume=tracks[tk]["volume"],
                               db=tracks[tk]["db"], drums=False, clips=sh, names=set(), mute=tracks[tk].get("mute"), solo=False,
-                              lane=0, breath=dict(a, ir=br_ir), shadow_gain=ev)
+                              lane=0, breath=dict(a, ir=br_ir), shadow_gain=ev, tag=tracks[tk].get("tag"))
             order.insert(order.index(tk) + 1, sk)
             br_out["shadows"] += 1
     elif br_note is None and br_cfg["on"]:
@@ -658,9 +673,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     out_tracks = []
     for sid in order:
         tr = tracks[sid]
+        tag = tr.pop("tag", None)
         if len(tr["names"]) == 1:  # one song throughout: name the track after it
             tr["label"] = f"{tr['label']} · {next(iter(tr['names']))}"[:80]
-        if tr.get("lane"):   # (a slot's second track: where its parts overlap or its devices differ)
+        if tag:   # (its number from the mixer, a second track's with its letter)
+            tr["label"] = f"{tag} {tr['label']}"[:80]
+        elif tr.get("lane"):   # (a slot's second track: where its parts overlap or its devices differ)
             tr["label"] = f"{tr['label'][:75]} ({tr['lane'] + 1})"
         out_tracks.append(tr)
     scenes = [section_name(sec, si) for si, sec in enumerate(sections)] if layout != "arrangement" else None

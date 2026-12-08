@@ -2005,6 +2005,80 @@ def test_a_track_added_on_one_snapshot_copies_to_others(site, page):
     page.click("#pbback")
 
 
+def test_tracks_keep_their_numbers(site, page):
+    """Each track has a number for the life of the mix, on its row, the copy picker and the play strip's cards. An older
+    mix without numbers is numbered as it opens (in the mixer's order, then the snapshots') and isn't shown as changed;
+    a duplicate takes the next number, a removed track leaves a gap, snapshots and a save keep them all."""
+    _shot_strip(site, page)
+    def badges():
+        page.wait_for_function("[...document.querySelectorAll('[data-mxrow]')].filter(r=>r.querySelector('.trh>.tkno')).map(r=>r.dataset.mxrow).join()===CRATE.MX.order.join()")
+        return page.evaluate("[...document.querySelectorAll('[data-mxrow] .trh>.tkno')].map(b=>+b.dataset.tkno)")
+    assert page.evaluate("[CRATE.MX.num,CRATE.MX.numNext]") == [{"os": 1, "pd": 2}, 3] and badges() == [1, 2]
+    page.fill("#mxname", "numbered")
+    page.click("#mxsave")
+    page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
+    post = lambda path, body: json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + path, data=json.dumps(body).encode(), method="POST")))
+    state = {m["name"]: m["state"] for m in post("api/stems/saved", {"full": True})["mixes"]}["numbered"]
+    assert state["num"] == {"os": 1, "pd": 2} and state["numNext"] == 3
+    old = {k: v for k, v in state.items() if k not in ("num", "numNext", "sel")}               # the same mix saved before numbers,
+    old["order"], old["snaps"][2]["order"] = ["pd"], ["pd", "os"]                          # os only in the snapshots
+    old["slots"] = {"pd": old["slots"]["pd"]}
+    post("api/stems/save", {"name": "unnumbered", "mix": old, "state": {"bpm": 120, "key": None, "slots": {}}})
+    page.wait_for_timeout(300)
+    page.click("#mxsave")                                                                  # (saved again: the menu then lists it)
+    page.wait_for_function("!CRATE.MX._saving&&(CRATE.MX.saved||[]).some(m=>m.name==='unnumbered')", timeout=20000)
+    _open_saved(page, "unnumbered")
+    page.wait_for_function("CRATE.MX.name==='unnumbered'&&CRATE.MX.savedSig", timeout=20000)
+    page.evaluate("CRATE.mxPlay(false)")
+    assert page.evaluate("CRATE.MX.num") == {"pd": 1, "os": 2}
+    assert "dirty" not in (page.locator("#mxsave").get_attribute("class") or "")                # (numbered: not a change)
+
+    page.click('[data-sn="1"]')                                                            # B: os and pd
+    page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.order.length===2")
+    assert badges() == [2, 1]
+    _more(page, "os")
+    page.click('[data-mxdup="os"]')
+    page.wait_for_function("CRATE.MX.order.length===3")
+    nid = page.evaluate("CRATE.MX.order[1]")
+    assert badges() == [2, 3, 1]
+    page.wait_for_timeout(700)
+    _more(page, nid)
+    page.click(f'[data-mxcpsnap="{nid}"]')
+    assert page.inner_text(f'[data-sncpfor="{nid}"] .tkno') == "3"
+    page.click('[data-sncpq="all"]')
+    page.click("[data-sncpgo]")
+    page.wait_for_selector("[data-sncpfor]", state="detached")
+    page.wait_for_timeout(700)
+    page.click('[data-mxshut="os"]')                                                       # removed here (still in A and C)
+    page.wait_for_function("CRATE.MX.order.length===2")
+    assert badges() == [3, 1]
+    page.click('[data-sn="0"]')
+    page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.order.length===3")
+    assert badges() == [2, 3, 1] and page.evaluate("CRATE.MX.order") == ["os", nid, "pd"]
+    page.click('[data-sn="2"]')
+    page.wait_for_function("CRATE.MX.snapSel===2&&CRATE.MX.order[0]==='pd'")
+    assert badges() == [1, 2, 3] and page.evaluate("CRATE.MX.order") == ["pd", "os", nid]
+    page.click("#mxadd")                                                                   # a new track: the next number
+    page.wait_for_function("CRATE.MX.order.length===4")
+    page.evaluate("CRATE.mxPlay(false)")
+    assert badges() == [1, 2, 3, 4]
+    page.click("#mxsave")
+    page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
+    want = page.evaluate("CRATE.MX.num")
+    assert want == {"pd": 1, "os": 2, nid: 3, page.evaluate("CRATE.MX.order[3]"): 4}
+    page.evaluate("CRATE.MX.num={};CRATE.MX.numNext=1")
+    _open_saved(page, "unnumbered")
+    page.wait_for_function("CRATE.MX.name==='unnumbered'&&CRATE.MX.savedSig", timeout=20000)
+    page.evaluate("CRATE.mxPlay(false)")
+    assert page.evaluate("[CRATE.MX.num,CRATE.MX.numNext]") == [want, 5]
+    assert "dirty" not in (page.locator("#mxsave").get_attribute("class") or "")
+    page.click("#snplay")                                                                  # the play strip's cards
+    page.wait_for_function("CRATE.PB.on&&CRATE.PB.ready", timeout=120000)
+    assert page.inner_text(f'[data-pbrow="{nid}"] [data-pbside="a"] .tkno') == "3"
+    page.click("#pbback")
+    page.evaluate("CRATE.mxPlay(false);localStorage.removeItem('dcStems')")
+
+
 def test_auto_hold_is_saved_with_the_mix(site, page):
     """auto's hold (4, 8 or 16 bars) is the mix's: it opens as saved (8 for a save from before it), auto holds that
     long, and a change is kept in the mixer's state and in a saved mix."""
@@ -5485,6 +5559,7 @@ def test_a_pitch_area_on_a_quarter_step(site, page):
     page.evaluate(f"(async()=>{{CRATE.mxPlay(false);const p=CRATE.MX.slots['{os}'];p.steps=[0];p.trim=null;p.hold=false;delete p.pr;p._next=null;await CRATE.mxSync()}})()")
     page.wait_for_function(f"(id=>{{const p=CRATE.MX.slots[id];return p&&p.buf&&!p._loading&&document.querySelector(`[data-mxwave=\"${{id}}\"] canvas.mxosw`)?.clientWidth>0}})('{os}')", timeout=30000)
     page.wait_for_timeout(600)                                                    # (nothing redraws the row under the drag on a slow machine)
+    page.locator(f'[data-mxwave="{os}"]').scroll_into_view_if_needed()          # (the head can wrap to another line: the row stays in view)
     L = page.evaluate(f"16*CRATE.MX.slots['{os}'].n")
     grid = page.locator(f'[data-mxwave="{os}"] .mxsg').bounding_box()
     wave = page.locator(f'[data-mxwave="{os}"] canvas.mxosw').bounding_box()
@@ -5546,6 +5621,7 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     os = _keys_shot(page)
     page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{os}'];p.steps=[0];p.trim=[0,0.1]}})()")   # (one hit, a short piece)
     _loaded(page)
+    page.locator(f'[data-mxwave="{os}"]').scroll_into_view_if_needed()          # (the head can wrap to another line: the row stays in view)
     step = lambda k: page.locator(f'[data-mxstep="{os}:{k}"]').bounding_box()
     a, b = step(8), step(15)
     page.keyboard.down("Shift")

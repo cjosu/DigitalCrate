@@ -165,6 +165,11 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
 Each track has a header, a waveform and a row of effects. The header shows the stem, the song and the loop's bars.
 Hover over the song for the full name and why that part was picked.
 
+Each track has a number, shown in a small box before its role. It is given when the track is added and kept for the
+life of the mix: removing a track leaves a gap, a duplicate takes the next number, and a track keeps its number in
+every snapshot it is in. The number is saved with the mix, shows in the play strip and the copy picker, and starts
+the track's name in the Live set. A mix saved before numbers is numbered when it opens, in the mixer's order.
+
 - **The die** pulls another part that fits what's playing (see [the dice and fits](#the-dice-and-fits)). **All**
   deals every unlocked track. **↶ ↷** go back and forward through a track's parts. **S** solos the track, **M** mutes
   it, and the volume slider resets to 0 dB on a double-click.
@@ -555,7 +560,9 @@ and through Glue with Drums and Tops.
 
 ### Export to Ableton
 
-**⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo.
+**⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. Each Live
+track's name starts with its track's number from the mixer ("3 Vocals · Artist — Title"); a Shadow track carries
+its track's number. The menus before the button, after **Live set**, choose the layout and the effects.
 [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 
 - **Scenes and arrangement.** In Session View each snapshot is a scene (A, B, C…; without snapshots, one scene),
@@ -568,9 +575,9 @@ and through Glue with Drums and Tops.
   takes its own bars, and every layer changes with its own style and bars, as the strip plays it. The run ends on
   the last snapshot after its hold (auto stops there; it does not go back to the first). A part's clip runs only
   where it sounds, its loop in step with bar 1, so clips overlap where a blend does; a slot gets a second track for
-  that (named with "(2)"), or when its parts need their effects set another way. Every track starts with a **Blend**
-  Utility whose Gain automation is the blend: crossfades, a cut's short ramp, and a level that glides on a layer that
-  stays. A filter handoff also gets a **Blend filter** EQ Eight with automated cutoffs. Both come before the track's
+  that (its number with "b", as "3b"), or when its parts need their effects set another way. Every track starts with
+  a **Blend** Utility whose Gain automation is the blend: crossfades, a cut's short ramp, and a level that glides on
+  a layer that stays. A filter handoff also gets a **Blend filter** EQ Eight with automated cutoffs. Both come before the track's
   effects, so reverb and delay ring on after a part has gone. There is a locator at each snapshot and at each
   transition, and the loop brace spans the whole run. A muted part plays nowhere, as in the strip. Each snapshot is
   also a scene in Session View, to launch while you work: its parts on the tracks they play on in the run (a

@@ -1015,6 +1015,26 @@ def test_mashup_exports_the_strip_as_it_plays(tmp_path, monkeypatch, stems_scrat
         stems.export("Unit mash", 100, "C", [A], reveal=False, layout="stripes")
 
 
+def test_mashup_export_names_tracks_by_their_numbers(tmp_path, monkeypatch, stems_scratch):
+    """nums: the mixer's track numbers lead each Live track's name; a slot's second track has its number and "b", its
+    Shadow track its number; a slot without one (or an odd value) is named as before."""
+    assert [stems_scratch.track_tag({"a": 3}, "a"), stems_scratch.track_tag({"a": 3}, "a", 1), stems_scratch.track_tag({"a": "x"}, "a"),
+            stems_scratch.track_tag({"a": 0}, "a"), stems_scratch.track_tag(None, "a")] == ["3", "3b", None, None, None]
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    dest = tmp_path / "ableton" / "Mashups" / "Unit nums"
+    br = dict(v=2, on=True, seed=2, tracks=dict(other=dict(hall=0.6, shadow=1)))
+    r = stems.export("Unit nums", 100, "C", [A, B, C], reveal=False, layout="strip", hold=4,
+                     trans=[dict(bars=4, layers=dict(bass=dict(style="xfade", win="cut"))), dict(bars=2, layers={})],
+                     breath=br, nums=dict(drums=1, other=2, bass=3, tops=5))
+    ls = _live_set(dest / r["als"])
+    names = [t.find("Name/EffectiveName").get("Value") for t in ls.find("Tracks") if t.tag == "AudioTrack"]
+    assert [n.split(" ")[0] for n in names] == ["1", "2", "2", "5", "3", "3b"], names
+    assert names[1].startswith("2 Other · ") and names[2].startswith("2 Shadow · Other") and names[5].startswith("3b Bass") and "(2)" not in names[5]
+    r = stems.export("Unit nums", 100, "C", [A, B, C], reveal=False, layout="arrangement", nums=dict(bass=7))
+    names = [t.find("Name/EffectiveName").get("Value") for t in _live_set(dest / r["als"]).find("Tracks") if t.tag == "AudioTrack"]
+    assert [n.split(" ")[0] for n in names] == ["Drums", "Other", "Tops", "7"]
+
+
 def test_mashup_export_pitch_areas_rendered_or_as_envelopes(tmp_path, monkeypatch, stems_scratch):
     """Pitch areas in the Live export. By default they are rendered into the part (another file than the part without
     them) and every clip is in Beats mode, which plays a file at its own tempo untouched. areas="live": the part is the
