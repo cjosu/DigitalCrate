@@ -291,10 +291,26 @@ filters about nothing. Now a chain feeds a harmonics path only while its harmoni
 glide to 0: the same samples, a browser test renders both wirings offline). Opening another mix lets go of the old
 one: its stages, convolvers and shadows go, and the graph and the load are the new mix's alone.
 
-What is left is mostly the halls, muted tracks' too (a muted track's hall runs on so it is full when the track comes
-back). They can't be shared: the wet gain moves after the convolution, and the hall goes through the track's own
-width, level, EQ, ducks, fader and sends. Idling a muted track's hall would take another 11 points off swell u, but
-a track unmuted would bring its hall in from nothing. When the audio clock falls behind the wall clock (2% for 12 s,
+That was not enough on the user's Mac: swell u still went silent, later, on snapshot A, where 5 tracks play and 27
+are muted. A node that is merely silent still costs its visit every block, and a big mix has hundreds. Now a muted
+track idles (`BLEND.idleWire`): half a second after its volume has glided to 0, its input feeds a silent sink (its
+source plays on, in time) and its volume feeds nothing, so its breath stage, hall, EQ and the rest drop out of the
+render. Unmuted (or a snapshot or solo that has it playing), it is wired back at once, as its volume starts to rise
+from 0, so it glides in without a click; its hall goes on from the tail it had when it went idle, not from what it
+would have heard while muted. A chain muted ahead of time (the strip schedules a blend's settings) idles only after
+that time; one coming back is live at once, before its fade. And the page's audio context asks for a bigger buffer
+(`latencyHint: 'playback'`, 1024 frames, 23 ms in Chromium; "interactive" is 256, 5.8 ms), a setting by the mixer's
+FX (🛡 stable, the default, or ⚡ low latency for playing pads and keys), used from the next reload. Swell u on
+snapshot A, the same measure:
+
+| | median | 99th pct |
+|---|---|---|
+| harmonics fix only, 5.8 ms buffer | 31-34% | 38-43% |
+| muted tracks idle, 5.8 ms buffer | 15-16% | 21-22% |
+| muted tracks idle, 23 ms buffer | 12-13% | 15-16% |
+
+The halls that are left can't be shared: the wet gain moves after the convolution, and the hall goes through the
+track's own width, level, EQ, ducks, fader and sends. When the audio clock falls behind the wall clock (2% for 12 s,
 or 15% in 4 s) a toast says the mix is too heavy; a render merely over half the buffer keeps the clock on time, so
 that can still go silent without one.
 

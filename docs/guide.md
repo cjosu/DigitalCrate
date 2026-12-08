@@ -212,7 +212,11 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   down to about 1.2 kHz at -12, so a full cut sounds darker, not just quieter. Harmonics go through the EQ with
   the part, so a cut takes their top off too. **Delay** has time in notes, feedback and amount. **Reverb** sends to the mixer's room,
   plate or hall, with the type and decay at the top. The dots on EQ, Delay and Reverb turn them on or off and keep
-  their settings. **FX** switches those effects and harmonics together.
+  their settings. **FX** switches those effects and harmonics together. A muted track costs nothing to play, so a
+  big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
+- **🛡 stable / ⚡ low latency** (next to FX) sets the audio buffer, from the next reload. Stable, the default, gives a
+  heavy mix time to render (on a Mac a buffer that comes late plays as silence); low latency makes pads and keys answer
+  quicker. If a mix is too heavy to play in real time, a message says so.
 - **Harmonics** (stem tracks) keeps the level steady as you add overtones, and a pure sub-bass starts at 100%.
   **Octave** gives new parts a clean octave above the lows, so a 45 Hz note gains a 90 Hz overtone that you can hear
   on monitors or headphones. Switch Octave off for the driven sound when you want higher overtones that carry on
