@@ -268,6 +268,36 @@ neutral. A browser test checks that the output stays loud and finite with every 
 while the mix breathes, and that it is back, with every stage out, within two seconds of breathing off and the
 knobs reset.
 
+## When a big mix went silent after 30 s
+
+Reported: "Lǎn_Huà_Méi (swell u)" (32 tracks, 27 of them muted, Spatial FX with Hall on 18) played for about 30 s in
+Brave on a Mac and then went silent while the page played on, and other mixes stayed silent until a reload. The
+graph was fine (finite, loud at every stage of the master chain). It took too long to render. Chromium's audio
+service on macOS waits for each buffer only half its length (0.5 x 5.8 ms at 44.1 kHz) and plays silence when it is
+late, so a render that keeps up with real time but takes more than half the buffer is heard as silence. Measured
+in headless Chromium on an M4 (the traced render time of each 5.8 ms callback, as a share of it):
+
+| | median | 99th pct | callbacks over half |
+|---|---|---|---|
+| swell u, before | 50-59% | 62-70% | 55-89% |
+| swell u, now | 31-34% | 38-43% | 0% |
+| ambient2 (gas d17b), before | 36-42% | 47-52% | 0-3% |
+| ambient2 (gas d17b), now | 16-17% | 20-26% | 0% |
+
+By feature (swell u's mean load before, 52%): the harmonics paths 17 points (every chain fed a 4x oversampled shaper
+and seven filters even with harmonics at 0, muted tracks too), the halls 16 (12 or 13 convolvers on the render
+thread; their tails run on other threads), the rest of the breath stages 5; shadows, the master chain and k-rate
+filters about nothing. Now a chain feeds a harmonics path only while its harmonics are up (cut off 0.5 s after they
+glide to 0: the same samples, a browser test renders both wirings offline). Opening another mix lets go of the old
+one: its stages, convolvers and shadows go, and the graph and the load are the new mix's alone.
+
+What is left is mostly the halls, muted tracks' too (a muted track's hall runs on so it is full when the track comes
+back). They can't be shared: the wet gain moves after the convolution, and the hall goes through the track's own
+width, level, EQ, ducks, fader and sends. Idling a muted track's hall would take another 11 points off swell u, but
+a track unmuted would bring its hall in from nothing. When the audio clock falls behind the wall clock (2% for 12 s,
+or 15% in 4 s) a toast says the mix is too heavy; a render merely over half the buffer keeps the clock on time, so
+that can still go silent without one.
+
 ## In Live
 
 With effects "live", every track with a knob set gets, after its Blend (and fades) and before the mixer's own

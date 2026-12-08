@@ -6889,6 +6889,81 @@ def test_breath_stage_is_transparent_at_rest_and_glides(page):
     assert o["bad"] == 0 and o["peak"] < 0.3 * 10 ** (48 / 20), o                   # (finite, and no more than the clamps allow)
 
 
+HARM_WIRING = r"""async () => {
+  const BL = BLEND, SR = 44100, N = 2 * SR, out = { cases: [] };
+  const run = async (part, old, breath) => {
+    const ctx = new OfflineAudioContext(2, N, SR), c = BL.mkChain(ctx, ctx.destination, BL.duckBus(ctx)), s = ctx.createBufferSource();
+    const b = ctx.createBuffer(2, N, SR);
+    for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); let r = 12345 + ch;
+      for (let i = 0; i < N; i++) { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; d[i] = 0.2 * Math.sin(2 * Math.PI * (55 + 30 * ch) * i / SR) + 0.1 * Math.sin(2 * Math.PI * 660 * i / SR) + 0.05 * (r / 4294967296 - 0.5); } }
+    s.buffer = b; s.connect(c.in);
+    if (breath) BREATH.setStage(BREATH.attach(c), { ...BREATH.NEUTRAL_P, sub_wet: 0.5, shelf_db: -6, level_db: -3, lp_hz: 3000, body_db: 2, g: [3, -2, 1], width: 0.6, balance: 0.2 }, 0, 0.005);
+    BL.applyChain(c, { gain: 1, eq: [2, -1, -3], send: 0, delay: 0.1, harm: part.harm, hk: part.hk, rev: 0, key: false, duck: 0 }, 0);
+    const wired = { ...c.hon };
+    if (old) for (const k of ['drive', 'oct']) if (!c.hon[k]) c.core.connect(c.hin[k]);   // as it was: both paths always fed
+    s.start(0);
+    const r = await ctx.startRendering();
+    return { y: [r.getChannelData(0), r.getChannelData(1)], wired, hall: !!(c._br && c._br.cv) };
+  };
+  for (const [part, breath] of [[{ harm: 0 }, false], [{ harm: 0 }, true], [{ harm: 0.7 }, true], [{ harm: 0.7, hk: 'oct' }, false]]) {
+    const a = await run(part, false, breath), b = await run(part, true, breath);
+    let d = 0, pk = 0;
+    for (let ch = 0; ch < 2; ch++) for (let i = 0; i < N; i++) { d = Math.max(d, Math.abs(a.y[ch][i] - b.y[ch][i])); pk = Math.max(pk, Math.abs(b.y[ch][i])); }
+    out.cases.push({ part, breath, diff: d, peak: pk, wired: a.wired, hall: a.hall });
+  }
+  // a live chain: fed while its harmonics are up, cut off once they have glided to nothing
+  const c = BL.mkChain(AC, AC.destination, BL.duckBus(AC)), mix = harm => ({ gain: 0, eq: [0, 0, 0], send: 0, delay: 0.1, harm, rev: 0, key: false, duck: 0 });
+  out.live = [{ ...c.hon }];
+  BL.applyChain(c, mix(0.5), AC.currentTime); out.live.push({ ...c.hon });
+  BL.applyChain(c, mix(0), AC.currentTime); out.live.push({ ...c.hon });
+  await new Promise(r => setTimeout(r, 300)); BL.applyChain(c, mix(0), AC.currentTime);   // (applied again: the cut-off is not put off)
+  await new Promise(r => setTimeout(r, 400)); out.live.push({ ...c.hon });
+  c.drop();
+  return out;
+}"""
+
+
+def test_harmonics_are_fed_only_while_up_and_sound_the_same(page):
+    """A harmonics path (a 4x oversampled shaper and seven filters) cost as much as the rest of a chain, fed on every
+    track whether its harmonics were up or not: a mix with many tracks (Spatial FX on 18 of them) ran out of time to
+    render and went silent. Now core feeds a path only while it is up. Rendered offline against the old wiring (both
+    paths always fed), with and without a breath stage with Hall: the same samples. A live chain is cut off from a
+    path half a second after its harmonics go to 0 (applied again meanwhile, not later)."""
+    o = page.evaluate(HARM_WIRING)
+    for c in o["cases"]:
+        assert c["peak"] > 0.05 and c["diff"] <= 1e-6 * c["peak"], c
+        assert c["wired"] == {"drive": c["part"]["harm"] > 0 and c["part"].get("hk") != "oct", "oct": c["part"].get("hk") == "oct"}, c
+    assert [c["hall"] for c in o["cases"]] == [False, True, True, False]
+    assert o["live"] == [{"drive": False, "oct": False}, {"drive": True, "oct": False}, {"drive": True, "oct": False}, {"drive": False, "oct": False}]
+
+
+def test_audio_falling_behind_says_so(site, page):
+    """Rendering too slow for real time (the audio clock running behind the wall clock): the browser plays gaps or
+    silence while the page plays on, so a toast says the mix is too heavy, once for the mix."""
+    page.evaluate("""() => { AC.resume(); const t0 = performance.now(), c0 = AC.currentTime;
+      Object.defineProperty(AC, 'currentTime', { configurable: true, get: () => c0 + (performance.now() - t0) / 1000 * 0.7 });
+      CRATE.MX.on = true; CRATE.MX.opened = 'heavy'; }""")
+    page.wait_for_function("AC.state==='running'")
+    page.wait_for_function("!document.getElementById('toast').hidden&&document.getElementById('toast').textContent.includes('too heavy')", timeout=15000)
+    assert "30% slow" in page.text_content("#toast")
+    page.evaluate("delete AC.currentTime; CRATE.MX.on = false")
+
+
+def test_a_cleared_mix_lets_go_of_its_breath(site, page):
+    """Nothing of a mix with Spatial FX keeps rendering once it is cleared (or another is opened, which retires every
+    slot the same way): each old chain's breath stage, its hall's convolver with it, is taken out."""
+    _mixer(site, page)
+    page.wait_for_function("CRATE.MX.on", timeout=10000)
+    page.evaluate("['vocals','other'].forEach(id=>BREATH.put(id,'hall',0.6))")
+    page.wait_for_function("['vocals','other'].every(id=>(c=>c&&c._br&&c._br.cv)(CRATE.MX.slots[id]._c))", timeout=10000)
+    page.evaluate("window.__old=CRATE.MX.order.map(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c).filter(Boolean)")
+    page.click("#mxclear")
+    if page.evaluate("Object.keys(CRATE.MX.slots).length"): page.click("#mxclear")   # (sure?)
+    assert page.evaluate("Object.keys(CRATE.MX.slots).length") == 0
+    page.wait_for_function("__old.every(c=>!c._br)", timeout=8000)
+    assert page.evaluate("__old.every(c=>!c.hon.drive&&!c.hon.oct)")
+
+
 # the mixer's output after its master chain (what you hear), as the master check records it: [time, rms, non-finite]
 BREATH_TAP = r"""() => { const MX = CRATE.MX, ctx = MX.master.context, src = MX.mast && MX.mast.on && MX.mast.chain ? MX.mast.chain.out : MX.master;
   const sp = ctx.createScriptProcessor(2048, 2, 2), sink = ctx.createGain(); sink.gain.value = 0; window.__lv = [];
