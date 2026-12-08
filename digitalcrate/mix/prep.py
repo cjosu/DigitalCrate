@@ -8,6 +8,7 @@ import numpy as np
 from .. import config as C, songkeys
 from . import core
 from .core import _cache_output, _meta_path, ROLES, STEMS, TOPS_PIECES
+from .groove import groove_up, make_groove
 
 
 # ---------------------------------------------------------------- the library
@@ -211,6 +212,10 @@ def prepare_track(con, row, separate=True, have=None):
     if "drums" in meta["stems"]:
         meta = make_tops(row["id"], split=None if separate else _rough_tops,
                          embed=lambda seg: cl.embed_audio([to_mono48(seg)])[0]) or meta
+        try:  # its onsets and groove (mix/groove.py), from the drums stem in hand
+            meta = make_groove(row["id"], drums=st["drums"]) or meta
+        except Exception as e:
+            print(f"    groove not read: {str(e)[:100]}", flush=True)
     if separate and "other" in meta["stems"]:
         try:  # its chords and the key of each stretch (without madmom: its filed key throughout, until a later pass)
             meta = make_chords(row["id"]) or meta
@@ -352,15 +357,20 @@ def chord_up(limit=None, chords=None, *, standalone=True):
     return made
 
 
-def prepare(n_random=40, limit=None, separate=True, tops_only=False, new_artists=False, chords_only=False, folders=None):
+def prepare(n_random=40, limit=None, separate=True, tops_only=False, new_artists=False, chords_only=False, folders=None,
+            groove_only=False):
     from ..memguard import breathe
     if chords_only:
         chord_up(limit)
+        return
+    if groove_only:
+        groove_up(limit)
         return
     top_up(limit, split=None if separate else _rough_tops, standalone=tops_only)
     if tops_only:
         return
     chord_up(limit, standalone=False)
+    groove_up(limit, standalone=False)
     con = core.connect()
     if folders:
         ids = choose_folders(con, folders)

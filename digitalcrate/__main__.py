@@ -135,6 +135,8 @@ def main():
     sm.add_argument("--tops-only", action="store_true", help="make Tops for songs already prepared")
     sm.add_argument("--chords-only", action="store_true",
                     help="read the chords and the key of each stretch of the songs already prepared (about a second a song)")
+    sm.add_argument("--groove-only", action="store_true",
+                    help="read the onsets and groove of the songs already prepared, from their drums (a second or two a song)")
     gr = sub.add_parser("grain", help="check stem samples for separation grain (grainy ones rank lower)")
     gr.add_argument("--redo", action="store_true")
     gr.add_argument("--recut", action="store_true", help="cut the grainy samples again with the better separator (in place)")
@@ -348,7 +350,7 @@ def main():
     elif a.cmd == "stems":
         from .stems import prepare
         prepare(a.random, a.limit, separate=not a.no_separate, tops_only=a.tops_only, new_artists=a.new_artists,
-                chords_only=a.chords_only, folders=a.folder)
+                chords_only=a.chords_only, folders=a.folder, groove_only=a.groove_only)
     elif a.cmd == "grain":
         if a.recut:
             from .grain import recut

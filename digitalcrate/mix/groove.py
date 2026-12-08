@@ -1,0 +1,297 @@
+"""Groove: when a song's drums hit against its grid, and the one groove every part of the mixer follows.
+
+A song's onsets come from its drums stem (the band plays to the drummer: one map a song, for all its stems), found
+as Bitwig finds them: an onset envelope at 5.8 ms (hop 256), a 30 ms gap (a flam), ghost hits kept with a low
+strength, each onset backed up to its attack (where a cut never clicks). Its groove is 16 numbers, one per 16th of a
+bar (slot 0 the downbeat): how late the hits on that slot come, as a share of a 16th (+ late; straight is sixteen
+zeros). swing is the median of the odd slots, on the drum rack's scale (0.33 about triplet), never Live's 50-66%.
+
+    onsets(drums, sr, bars)        [[t, strength], ...]: t seconds in the song, strength 1 = its bar's loudest
+    profile(onsets, bars)          {prof, swing, conf, bars} or None (under 8 bars with hits)
+    make_groove(track, drums)      both into the song's meta.json (prepare_track); groove_up() for songs before
+    song_anchors(meta, bar0, ns, L, k)   where a part's 16th steps sit in the song, hit by hit (render's warp)
+    target(state, lib)             the groove the mixer follows: auto, straight or a slot's song
+    clean_groove(v)                a groove from a request: 16 numbers, or None
+    swing_pct(g)                   swing on the 50-based scale percussion.py tags its loops with
+
+meta.json: onsets ([] with no drums stem or no hits), groove ({prof, swing, conf, bars, lag}; None: too few hits or
+no drums stem). Absent: the pass has not run.
+"""
+import json
+import time
+
+import numpy as np
+
+from .. import config as C
+from . import core
+from .core import _cache_output, _meta_path, DRUM_ROLES
+
+HOP = 256          # 5.8 ms at 44.1 kHz
+WAIT = 0.03        # seconds between two onsets at least (a flam's gap)
+DELTA = 0.03       # peak picking's threshold over the local mean (librosa's 0.07 drops ghost hits)
+OFF_GRID = 0.45    # a hit further than this share of a 16th from its slot is off the grid (a roll, a triplet)
+LEAST = 8          # bars with hits a groove needs
+NEAR = 0.08        # conf: a slot-bar within this of the profile follows it
+STRONG = 0.1       # a hit this strong (of its bar's loudest) is a bar's own anchor at render: a cut lands on its attack
+STEADY = 0.5       # under this conf, render follows the profile alone (no bar-by-bar wobble)
+SCALE_BARS = 4     # bars: hits are picked against the loudest moment this near, not the song's loudest
+SCALE_FLOOR = 0.1  # a passage quieter than this share of the song's loudest keeps the song's scale (its noise is not hits)
+VERSION = 2        # of the onsets and the groove: a song whose groove is older is read again by groove_up
+
+
+def _attack(mono, a, b, sr):
+    """The sample where a hit starts inside [a, b): the first above a quarter of the peak, backed up while it is
+    above 3% of it (at most 5 ms)."""
+    a, b = max(0, a), min(len(mono), b)
+    if b - a < 2:
+        return a
+    d = np.abs(mono[a:b])
+    pk = float(d.max())
+    if pk <= 0:
+        return a
+    i = int(np.argmax(d >= 0.25 * pk))
+    lim = max(0, i - int(0.005 * sr))
+    while i > lim and d[i - 1] > 0.03 * pk:
+        i -= 1
+    return a + i
+
+
+def onsets(drums, sr, bars):
+    """The drums stem's hits: [[t, s]], t its attack in seconds (4 decimals), s its strength (the onset envelope at its
+    peak, 1 = the loudest of its bar; 2 decimals). drums: (channels, frames) or mono."""
+    import librosa
+    y = np.asarray(drums, np.float32)
+    mono = np.ascontiguousarray(y.mean(0) if y.ndim == 2 else y)
+    if len(mono) < HOP * 4 or not np.any(mono):
+        return []
+    pad = HOP * 8   # (silence before the start, so a hit on the very first sample is found too)
+    mono = np.concatenate([np.zeros(pad, np.float32), mono])
+    env = librosa.onset.onset_strength(y=mono, sr=sr, hop_length=HOP)
+    # peaks are picked against the loudest moment nearby (a running maximum over SCALE_BARS), not the song's: a quiet
+    # passage's hits are found as a loud one's are; a passage under SCALE_FLOOR of the song's loudest keeps the song's
+    # scale, so its noise is not read as hits
+    from scipy.ndimage import maximum_filter1d
+    bt_ = np.asarray(bars, float)
+    bar_frames = int(round(float(np.median(np.diff(bt_))) * sr / HOP)) if len(bt_) > 1 else int(2.0 * sr / HOP)
+    near = maximum_filter1d(env, size=max(1, SCALE_BARS * bar_frames), mode="nearest")
+    scaled = env / np.maximum(near, SCALE_FLOOR * float(env.max()) + 1e-9)
+    peaks = librosa.onset.onset_detect(onset_envelope=scaled, sr=sr, hop_length=HOP, units="frames", normalize=False,
+                                       wait=max(1, int(round(WAIT * sr / HOP))), delta=DELTA)
+    if not len(peaks):
+        return []
+    rms = librosa.feature.rms(y=mono, frame_length=2 * HOP, hop_length=HOP)[0]
+    back = librosa.onset.onset_backtrack(peaks, rms)
+    t = (np.array([_attack(mono, int(f0) * HOP - HOP, int(f1) * HOP + HOP, sr) for f0, f1 in zip(back, peaks)]) - pad) / sr
+    t = np.maximum(t, 0.0)
+    s = env[peaks].astype(float)
+    bt = np.asarray(bars, float)
+    if len(bt) > 1:
+        b = np.clip(np.searchsorted(bt, t, "right") - 1, 0, len(bt) - 2)
+        top = np.zeros(len(bt) - 1)
+        np.maximum.at(top, b, s)
+        s = s / np.maximum(top[b], 1e-9)
+    else:
+        s = s / max(float(s.max()), 1e-9)
+    return [[round(float(a), 4), round(float(min(1.0, x)), 2)] for a, x in zip(t, s)]
+
+
+def _slots(ons, bars):
+    """{(bar, slot): (deviation, strength)}: each onset on its nearest 16th of the bar lines (linear inside a bar), kept
+    within OFF_GRID of it; the stronger of two on one slot."""
+    bt = np.asarray(bars, float)
+    nb = len(bt) - 1
+    out = {}
+    if nb < 1 or not ons:
+        return out
+    t = np.array([o[0] for o in ons], float)
+    pos = np.interp(t, bt, np.arange(nb + 1)) * 16
+    pos[t < bt[0]] = np.nan   # (before the first bar line, or after the last: no grid there)
+    pos[t > bt[-1]] = np.nan
+    for x, (_, s) in zip(pos, ons):
+        if not np.isfinite(x):
+            continue
+        q = int(round(x))
+        dev = x - q
+        bar, slot = divmod(q, 16)
+        if abs(dev) > OFF_GRID or not 0 <= bar < nb:
+            continue
+        if (bar, slot) not in out or s > out[bar, slot][1]:
+            out[bar, slot] = (float(dev), float(s))
+    return out
+
+
+def profile(ons, bars, least=LEAST):
+    """A song's groove from its onsets: prof (per slot the median deviation over the bars that hit it, 3 bars at least,
+    else 0, measured from the song's own beat: lag taken off), swing (the median of the odd slots' profile), conf (the
+    share of slot-bars within NEAR of the profile), bars (bars with any hit), lag (how far the hits on the beats, slots
+    0, 4, 8 and 12, sit from the bar lines: their median; the bar lines are Beat This's, on a 20 ms grid, and on the
+    first three songs measured they lagged the drums' attacks by 0.1 of a 16th, 13-17 ms). None under `least` bars
+    with hits (a short loop: percussion's tag asks for fewer)."""
+    hits = _slots(ons, bars)
+    nbars = len({b for b, _ in hits})
+    if nbars < least or not hits:
+        return None
+    need = min(3, least)
+    beat = [d for (b, s), (d, _) in hits.items() if s % 4 == 0] or [d for (b, s), (d, _) in hits.items() if s % 2 == 0]
+    lag = float(np.median(beat)) if beat else 0.0
+    per = [[d - lag for (b, s), (d, _) in hits.items() if s == i] for i in range(16)]
+    prof = [float(np.median(p)) if len(p) >= need else 0.0 for p in per]
+    odd = [prof[i] for i in range(1, 16, 2) if len(per[i]) >= need]
+    swing = float(np.median(odd)) if odd else 0.0
+    conf = float(np.mean([abs(d - lag - prof[s]) <= NEAR for (b, s), (d, _) in hits.items()]))
+    return dict(prof=[round(v, 3) + 0.0 for v in prof], swing=round(swing, 3), conf=round(conf, 3), bars=nbars,
+                lag=round(lag, 3), v=VERSION)
+
+
+def swing_pct(g):
+    """A groove's swing on the 50-based scale (50 straight, about 66 triplet) percussion.py names its loops by, held to
+    45-75 as it always was; None without a groove."""
+    if not g:
+        return None
+    return float(np.clip(50 * (1 + float(g["swing"])), 45, 75))
+
+
+def make_groove(track, drums=None):
+    """A prepared song's onsets and groove, kept in its meta. drums: its drums stem (channels, frames) at the library's
+    rate when the caller has it, else read from drums.flac. -> the meta"""
+    import soundfile as sf
+    meta = _meta_path(track)
+    m = json.loads(meta.read_text())
+    f = meta.with_name("drums.flac")
+    ons, g = [], None
+    if "drums" in m["stems"] and (drums is not None or f.is_file()):
+        sr = C.SR
+        if drums is None:
+            y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+            drums = y.T
+        ons = onsets(drums, sr, m["bars"])
+        g = profile(ons, m["bars"])
+    m = json.loads(meta.read_text())  # (as it is now: reading the audio took a moment)
+    m["onsets"], m["groove"] = ons, g
+    with _cache_output(meta) as tmp:
+        tmp.write_text(json.dumps(m))
+    return m
+
+
+def groove_up(limit=None, *, standalone=True):
+    """Onsets and grooves for the songs prepared before they were kept, and for those an older pass read (a second or
+    two a song)."""
+    from ..memguard import breathe
+    songs = []  # (the prepared songs' metas as they are on disk: prep, which keeps library(), comes after this module)
+    for f in sorted(core.DIR.glob("t*/meta.json")) if core.DIR.exists() else ():
+        try:
+            m = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if "groove" not in m or ((m.get("groove") or {}).get("v") or 1) < VERSION:  # (never read, or read by an older pass)
+            songs.append((int(m["track"]), m))
+    songs = songs[:limit]
+    if not songs:
+        return 0
+    print(f"TASK reading the groove of {len(songs)} prepared songs", flush=True)
+    made = 0
+    for k, (tid, m) in enumerate(songs, 1):
+        breathe()
+        start = time.monotonic()
+        try:
+            g = make_groove(tid)["groove"]
+            made += g is not None
+            what = f"swing {round(g['swing'] * 100)}%, conf {g['conf']:.2f}, {g['bars']} bars" if g else "no groove"
+            print(f"    {m['artist']} - {m['title']}: {what} ({time.monotonic() - start:.1f} s)", flush=True)
+        except Exception as e:
+            print(f"    {m['artist']} - {m['title']}: {str(e)[:100]}", flush=True)
+        if k % 10 == 0 or k == len(songs):
+            print(f"groove: {k}/{len(songs)} [{made} with a groove]", flush=True)
+    print(f"{'TASK DONE ' if standalone else ''}grooves read for {made} songs", flush=True)
+    return made
+
+
+def song_map(meta, bar0, ns, L, k=1):
+    """song_anchors and, for each step, whether its anchor is one of the song's own hits (a strong onset on that slot in
+    that bar): the places a warp may cut, since a cut at an attack is masked by it and one in a decay is heard.
+    -> (anchors, hits) or None (no groove)"""
+    g = meta.get("groove")
+    if not g:
+        return None
+    bt = np.asarray(meta["bars"], float)
+    nb = len(bt) - 1
+    prof = g["prof"]
+    own = {}
+    if g.get("conf", 0) >= STEADY:
+        lo, hi = int(np.floor(bar0)) - 1, int(np.ceil(bar0 + ns)) + 1
+        near = [o for o in meta.get("onsets") or () if o[1] >= STRONG and bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
+        own = _slots(near, bt)
+    out, hits = [], []
+    for j in range(L + 1):
+        pos = bar0 + j * ns / L
+        q = int(round((pos - np.floor(pos)) * 16)) + int(np.floor(pos)) * 16
+        bar, slot = divmod(q, 16)
+        b = min(max(bar, 0), nb - 1)
+        six = (bt[b + 1] - bt[b]) / 16
+        hit = (bar, slot) in own
+        dev = own[bar, slot][0] if hit else prof[slot] + g.get("lag", 0.0)
+        out.append(float(np.interp(pos, np.arange(nb + 1), bt)) + dev * six)
+        hits.append(hit)
+    return out, hits
+
+
+def song_anchors(meta, bar0, ns, L, k=1):
+    """Where a part's 16th steps sit in its song, in seconds: for output step j = 0..L (the last one the loop point),
+    the song's grid at bar bar0 + j * ns / L (linear between bar lines; k: the song's bars a mixer bar, already in ns)
+    plus the deviation of the nearest 16th slot in that bar: the bar's own hit there when a strong one sits there, else
+    the profile's and its lag (the profile alone when the groove is unsteady), times that bar's 16th. So a part
+    rendered straight has its hits on the mixer's grid, wherever the song's bar lines sat. None: no groove."""
+    m = song_map(meta, bar0, ns, L, k)
+    return m[0] if m else None
+
+
+STRAIGHT = [0.0] * 16
+
+
+def clean_groove(v):
+    """A groove as a request sends it: 16 numbers (each held within OFF_GRID), else None (none sent, or not one)."""
+    if not isinstance(v, (list, tuple)) or len(v) != 16:
+        return None
+    try:
+        return [round(max(-OFF_GRID, min(OFF_GRID, float(x))), 3) for x in v]
+    except (TypeError, ValueError):
+        return None
+
+
+def _drumlike(sid, stem):
+    return stem in DRUM_ROLES or stem == "low" or "~" in str(sid)
+
+
+def target(state, lib):
+    """The groove the mixer follows (state["groove"]): "straight"; a slot id (its song's groove; a slot no longer
+    filled, or whose song has none, counts as auto); "" auto: the first slot in the mixer's order playing drums or tops
+    (a skipper's loops, id~i, count) whose song has a groove, else the first slot whose song has one, else straight.
+    lib: library(). -> {prof, swing, label, from: the slot id or None}"""
+    want = str((state or {}).get("groove") or "")
+    flat = dict(prof=list(STRAIGHT), swing=0.0, label="straight", **{"from": None})
+    if want == "straight":
+        return flat
+    slots = (state or {}).get("slots") or {}
+
+    def groove_of(p):
+        if not p or p.get("track") is None:
+            return None
+        try:
+            return (lib.get(int(p["track"])) or {}).get("groove")
+        except (TypeError, ValueError):
+            return None
+
+    def stem_of(sid, p):
+        return (p or {}).get("stem") or sid
+
+    if want and groove_of(slots.get(want)):
+        g = groove_of(slots[want])
+        return dict(prof=list(g["prof"]), swing=g["swing"], label=stem_of(want, slots[want]), **{"from": want})
+    filled = [(sid, p) for sid, p in slots.items() if groove_of(p)]
+    pick = next(((sid, p) for sid, p in filled if _drumlike(sid, stem_of(sid, p))), None) or (filled[0] if filled else None)
+    if not pick:
+        return flat
+    sid, p = pick
+    g = groove_of(p)
+    stem = stem_of(sid, p)
+    return dict(prof=list(g["prof"]), swing=g["swing"], label=f"{stem} · {round(g['swing'] * 100)}%", **{"from": sid})

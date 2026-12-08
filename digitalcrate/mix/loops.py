@@ -125,13 +125,15 @@ def rack_passes(p):
     return min(P, 6)
 
 
-def rack_hits(p, k, step, straight=False):
+def rack_hits(p, k, step, straight=False, groove=None):
     """The hits of a rack slot on its k-th 16th from the start (rkPlan in studio.js, which plays them):
     [(pad index, seconds from the step, strength, take (0: the pad's own sample), grace)]. Swing delays every other
     16th by a share of a step; humanize moves a hit up to 12 ms and its strength up to 15% (seeded: the same every
     time); a flam adds a soft grace hit 20 ms before; takes go round hit by hit (drumexport.take_idx).
     straight: the hits on the grid, without swing and humanize's timing (humanize's strengths and the flams kept): the
-    timing a Live groove then adds (rack_groove)."""
+    timing a Live groove then adds (rack_groove).
+    groove: the mixer's groove (16 shares of a 16th, mix/groove.py): each hit that much of a step later on its slot,
+    swing and humanize on top; left to the Live groove when straight."""
     from ..drumexport import take_idx
     n, every = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1))
     cyc = 16 * n
@@ -157,6 +159,8 @@ def rack_hits(p, k, step, straight=False):
                     pins[int(a)] = int(b)
             w = take_idx(dict(pins=pins, order=x.get("order"), seed=x.get("seed")), ps * len(steps) + steps.index(s), s, nt)
         dt = swing * step if s % 2 and not straight else 0.0
+        if groove and not straight:
+            dt += float(groove[s % 16]) * step
         if human:
             if not straight:
                 dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
@@ -205,12 +209,12 @@ def _rk_voice(x, y, take, v):
     return seg.astype(np.float32)
 
 
-def rack_loop(p, bpm, out, root=None):
+def rack_loop(p, bpm, out, root=None, groove=None):
     """A drum rack slot's pattern as a loop, played as the page plays it (rack_hits): each pad's sample as it is
     (drums are never shifted to the key), trimmed, tuned and decayed as set, its takes in turn, at its level and each
     hit's own strength, swing, humanize and flams included, choke groups cutting each other off. The file is exactly
     as long as the pattern takes to come round (cycle x every x rack_passes). Muted pads are left out; a hit rings on
-    past the end into the start. -> beats"""
+    past the end into the start. groove: the mixer's groove (rack_hits). -> beats"""
     import soundfile as sf
     n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
     beats = n * every * 4 * P
@@ -241,7 +245,7 @@ def rack_loop(p, bpm, out, root=None):
     pads = p.get("pads") or []
     events = []
     for k in range(16 * n * every * P):
-        for j, dt, v, w, grace in rack_hits(p, k, step):
+        for j, dt, v, w, grace in rack_hits(p, k, step, groove=groove):
             x = pads[j]
             takes = x.get("takes") or []
             y = sound(takes[w - 1] if w and w - 1 < len(takes) else x.get("sample"))
@@ -276,19 +280,28 @@ def rack_loop(p, bpm, out, root=None):
 RACK_KEYS = ("n", "every", "swing", "human", "seed", "pads")
 
 
-def rack_render(p, bpm):
+def _groove_arg(groove):
+    """A groove for a loop's cache key and its hits: None when there is none or it moves nothing (the key as before)."""
+    from .groove import clean_groove
+    g = clean_groove(groove)
+    return g if g and any(g) else None
+
+
+def rack_render(p, bpm, groove=None):
     """A rack slot's pattern as one loop at bpm (rack_loop), cached by what it plays: the play strip plays it, as it
-    plays the other parts' rendered loops. -> the WAV"""
+    plays the other parts' rendered loops. groove: the mixer's groove (rack_hits). -> the WAV"""
+    groove = _groove_arg(groove)
     q = {k: p.get(k) for k in RACK_KEYS}
     files = sorted({str(x.get("sample")) for x in q.get("pads") or ()} | {str(t) for x in q.get("pads") or () for t in x.get("takes") or ()})
     when = [(_rack_file(f).stat().st_mtime if _rack_file(f) else 0) for f in files]
-    h = hashlib.sha1(json.dumps([q, float(bpm), files, when], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    h = hashlib.sha1(json.dumps([q, float(bpm), files, when] + ([groove] if groove else []), sort_keys=True,
+                                default=str).encode()).hexdigest()[:16]
     out = core.CACHE / f"rk-{h}.wav"
     if out.exists():
         return out
     core.CACHE.mkdir(parents=True, exist_ok=True)
     with _cache_output(out) as tmp:
-        rack_loop(q, bpm, tmp)
+        rack_loop(q, bpm, tmp, groove=groove)
     return out
 
 
@@ -315,12 +328,13 @@ def _skip_shape(p):
     return n, res, loops, list(p.get("seq") or ()), str(p.get("from") or "drums")
 
 
-def skip_loop(p, bpm, out):
+def skip_loop(p, bpm, out, groove=None):
     """A drum skipper's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
     place (a drums part rendered whole at the tempo, n bars long) as a slice with 4 ms linear fades at both ends,
     reaching 2 ms past the step each side, summed (wrapping round the loop). Two steps on one loop sum to the loop
     itself; a hop is a crossfade; a rest (-1, an index with no loop, anything else) adds nothing. A loop that cannot be
-    rendered is silence. Stereo float32 WAV at the library's rate. -> beats"""
+    rendered is silence. Stereo float32 WAV at the library's rate. groove: the mixer's groove, which each loop is
+    rendered to (render). -> beats"""
     import soundfile as sf
     n, res, loops, seq, frm = _skip_shape(p)
     beats = n * 4
@@ -338,7 +352,8 @@ def skip_loop(p, bpm, out):
             try:
                 q = loops[i]
                 f = render(q["track"], "drums" if frm == "low" else frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0),
-                           q.get("k") or 1, with_tops=False if frm == "drums" else None)   # (low: the drums without their tops)
+                           q.get("k") or 1, with_tops=False if frm == "drums" else None,   # (low: the drums without their tops)
+                           groove=groove)
                 y, _ = sf.read(str(f), dtype="float32", always_2d=True)
                 y = np.ascontiguousarray(y.T)
                 if y.shape[0] == 1:
@@ -374,18 +389,21 @@ def skip_loop(p, bpm, out):
     return beats
 
 
-def skip_render(p, bpm):
+def skip_render(p, bpm, groove=None):
     """A drum skipper slot's cycle as one loop at bpm (skip_loop), cached by what it plays: the play strip plays it, as it
-    plays the other parts' rendered loops. -> the WAV"""
+    plays the other parts' rendered loops. groove: the mixer's groove (skip_loop; straight is one too). -> the WAV"""
+    from .groove import clean_groove
+    groove = clean_groove(groove)
     n, res, loops, seq, frm = _skip_shape(p)
     q = {"from": frm, "loops": loops, "seq": seq, "res": res, "n": n}
-    h = hashlib.sha1(json.dumps([q, float(bpm)], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    h = hashlib.sha1(json.dumps([q, float(bpm)] + ([groove] if groove is not None else []), sort_keys=True,
+                                default=str).encode()).hexdigest()[:16]
     out = core.CACHE / f"sk-{h}.wav"
     if out.exists():
         return out
     core.CACHE.mkdir(parents=True, exist_ok=True)
     with _cache_output(out) as tmp:
-        skip_loop(q, bpm, tmp)
+        skip_loop(q, bpm, tmp, groove=groove)
     return out
 
 
@@ -410,7 +428,7 @@ def shot_render(p, bpm, key):
     return out
 
 
-def rack_notes(p, bpm, note_of, straight=False):
+def rack_notes(p, bpm, note_of, straight=False, groove=None):
     """A rack slot's pattern as MIDI notes for a Drum Rack, once round (cycle x every x rack_passes beats, as long as
     rack_loop's file): every hit of rack_hits at its exact time (swing, humanize and a flam's grace hit as timing; one
     before the start comes round from the end), its strength as the velocity the Drum Sampler plays it at
@@ -419,7 +437,7 @@ def rack_notes(p, bpm, note_of, straight=False):
     (once round, the first comes after the last): in Calibration 3 a swung 16th that overlapped the next 16th's note
     on the same key silenced it (swing 30 and 60% baked: only the odd 16ths and each loop's first note played).
     straight: on the grid, the swing and humanize's timing left to a groove (rack_groove); a grace hit stays 20 ms
-    before its hit.
+    before its hit. groove: the mixer's groove in the notes' timing (rack_hits), or in the Live groove when straight.
     -> ([(beat, pitch, length in beats, velocity, pad index)], beats)"""
     from ..als import drum_velocity
     n, every, P = max(1, int(p.get("n") or 1)), max(1, int(p.get("every") or 1)), rack_passes(p)
@@ -428,7 +446,7 @@ def rack_notes(p, bpm, note_of, straight=False):
     q = dict(p, pads=[dict(x, mute=False) for x in p.get("pads") or ()])
     out = []
     for k in range(16 * n * every * P):
-        for j, dt, v, w, grace in rack_hits(q, k, step, straight):
+        for j, dt, v, w, grace in rack_hits(q, k, step, straight, groove=groove):
             pitch = note_of(j, w)
             if pitch is None:
                 continue
@@ -446,19 +464,23 @@ def rack_notes(p, bpm, note_of, straight=False):
     return [tuple(e) for e in out], beats
 
 
-def rack_groove(p, bpm):
+def rack_groove(p, bpm, groove=None):
     """The Live groove that plays a rack slot's swing and humanize over its notes on the grid (rack_notes straight):
     a 16ths groove whose reference bar puts every other 16th as late as the mixer's swing does, at Timing 100%, and
     humanize as its Random at this tempo (als.groove_random: Live's Random is a share of the grid, the mixer's
     humanize in ms; measured in Calibrations 3 and 4). None for a rack with neither. A swing past
     what a groove can carry (als.groove_fits) still gets one here: the export checks it and bakes that rack instead.
-    -> als.groove's {name, swing, timing, random} or None"""
+    groove: the mixer's groove (16 shares of a 16th): in the groove's reference bar too (als.groove_times), so the
+    notes on the grid play where the mixer plays them. -> als.groove's {name, swing, timing, random, prof} or None"""
     from ..als import groove_random
     swing, human = max(0.0, float(p.get("swing") or 0)), max(0.0, float(p.get("human") or 0))
-    if not swing and not human:
+    groove = _groove_arg(groove)
+    if not swing and not human and not groove:
         return None
     name = f"DigitalCrate swing {round(swing * 100)}%" + (f" humanize {round(human * 100)}%" if human else "")
-    return dict(name=name, swing=swing, timing=100.0, random=groove_random(human, bpm))
+    if groove:
+        name += f" on groove {round(float(np.median(groove[1::2])) * 100)}%"
+    return dict(name=name, swing=swing, timing=100.0, random=groove_random(human, bpm), **({"prof": groove} if groove else {}))
 
 
 def _rack_file(path, root=None):

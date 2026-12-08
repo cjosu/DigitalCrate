@@ -2,6 +2,7 @@
 
 Each module imports only from the ones above it in MODULES:
     core          the folders (DIR, CACHE: read as core.DIR), the stems and roles, the database (core.connect)
+    groove        a song's onsets and groove from its drums stem; the groove the mixer follows (target)
     prep          the library pass: library(), prepare(), tops, chords
     render        a part rendered to n bars at a tempo and key; cuts, fades, pitch areas (pr), peaks
     keys          key shifts, chroma per bar, how well chords and notes fit
@@ -17,5 +18,5 @@ Each module imports only from the ones above it in MODULES:
     live_export   export() to Ableton Live and where it writes
     saved         saved mixes
 """
-MODULES = ("core", "prep", "render", "keys", "cycles", "deals", "dice", "pitch", "samples", "fits", "loops",
+MODULES = ("core", "groove", "prep", "render", "keys", "cycles", "deals", "dice", "pitch", "samples", "fits", "loops",
            "breath", "strip", "live_export", "saved")

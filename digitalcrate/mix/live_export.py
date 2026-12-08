@@ -9,6 +9,7 @@ from .. import config as C
 from . import core
 from .core import DRUM_ROLES
 from .prep import library
+from .groove import target
 from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
 from .fits import info
 from .strip import _skip_plays, section_label, section_name
@@ -205,7 +206,7 @@ def track_tag(nums, sid, lane=0):
 
 
 def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", areas="baked", effects="live", reverb=None, to=None, extras=None, glue=True, master=True, racks="midi",
-           hold=None, trans=None, breath=None, nums=None):
+           hold=None, trans=None, breath=None, nums=None, groove=None):
     """The mashup as a Live set: a track per slot; every part a looping clip of exactly its bars at the tempo.
     Parts and the set go to <Ableton samples>/Mashups/<name>/.
 
@@ -281,7 +282,14 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     locators then carry instead of the letter (strip.section_name)
 
     nums: {slot id: n}, the mixer's track numbers (kept for the life of the mix): each Live track's name starts with its
-    slot's, "3 Vocals · ...", a slot's second track "3b", its Shadow track "3 Shadow · ..." (track_tag)"""
+    slot's, "3 Vocals · ...", a slot's second track "3b", its Shadow track "3 Shadow · ..." (track_tag)
+
+    groove: the mixer's groove, "" (auto), "straight" or a slot id (mix/groove.py: target), resolved in each section
+    from what plays there (a skipper's loops as its id~i): every stem part and skipper loop rendered to it, a rack's
+    hits on it (in its notes; with racks "groove", in its Live groove's reference bar with its swing, and a rack whose
+    swing and groove together go past what a groove can carry has its timing in the notes, as a swing past it does).
+    A splice keeps its own timing; the breath's shadow is the plain part's. None: no groove, as before. The result's
+    groove: each section's {label, from}."""
     from ..als import write_mashup
     if areas not in ("baked", "live"):
         raise ValueError(f"unknown areas {areas!r}: baked or live")
@@ -458,6 +466,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     br_ir = parts / "Submerge hall.wav"
                     sf.write(str(br_ir), BRm.hall_ir(C.SR).T, C.SR, subtype="FLOAT")
     tracks, order = {}, []
+    grooves = []
     locators, n_clips, n_areas, n_fades = [], 0, 0, 0
     fx_of, fx_lost = {}, set()   # (a track's devices as its first part sets them; the snapshots whose own settings differ)
     from ..als import fade_events
@@ -485,6 +494,21 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         slots = sec.get("slots") or {}
         state = dict(bpm=bpm, key=key, slots={i: p for i, p in slots.items() if p and p.get("track") is not None})
         inf = info(state)["slots"]
+        gv = None   # (the section's groove: its parts as the page's state has them, a skipper's loops as id~i)
+        if groove is not None:
+            gs = {}
+            for sid_ in sec.get("order") or list(slots):
+                p_ = slots.get(sid_) or {}
+                role_ = (sec.get("roles") or {}).get(sid_) or p_.get("stem") or sid_
+                if role_ == "skip":
+                    frm = str(p_.get("from") or "drums")
+                    gs.update({f"{sid_}~{i}": dict(q, stem="drums" if frm == "low" else frm)
+                               for i, q in enumerate(p_.get("loops") or ()) if q and q.get("track") is not None})
+                elif p_.get("track") is not None:
+                    gs[sid_] = dict(p_, stem=role_)
+            tg = target(dict(groove=groove, slots=gs), lib)
+            gv = tg["prof"]
+            grooves.append(dict(label=tg["label"], **{"from": tg["from"]}))
         for sid in sec.get("order") or list(slots):
             p = slots.get(sid)
             if not p or (si, sid) not in keep:
@@ -510,11 +534,11 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     continue
                 reg = rack_reg.setdefault(tk, dict(pads=[], keys={}, names=set(), seen={}))
                 note_of = _rack_pads_midi(p, reg, parts)
-                grooved = racks == "groove" and als_groove_fits(p.get("swing"))
+                grooved = racks == "groove" and als_groove_fits(p.get("swing"), gv)
                 if racks == "groove" and not grooved:
                     rk_baked.setdefault(" — ".join(x_ for x_ in (p.get("artist"), p.get("title")) if x_) or f"drum rack {sid}",
                                        round(float(p.get("swing") or 0) * 100))
-                notes, beats = rack_notes(p, bpm, lambda j, w: note_of.get((j, w)), straight=grooved)
+                notes, beats = rack_notes(p, bpm, lambda j, w: note_of.get((j, w)), straight=grooved, groove=gv)
                 pads_ = p.get("pads") or []
                 key_of = {j: next(q["variant"] for q in reg["pads"] if q["note"] == nt) for (j, w), nt in note_of.items() if w == 0}
                 for j, v_ in key_of.items():
@@ -525,7 +549,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 if not any(x.get("sample") and x.get("steps") and not x.get("mute") for x in p.get("pads") or ()):
                     continue
                 f = parts / (_safe(f"Drum rack - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
-                beats = rack_loop(p, bpm, f)
+                beats = rack_loop(p, bpm, f, groove=gv)
                 if mode == "rendered":
                     g = baked(f, p, sid)
                     if g != f:
@@ -537,7 +561,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 if not _skip_plays(p):
                     continue
                 f = parts / (_safe(f"Drum skipper - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
-                beats = skip_loop(p, bpm, f)
+                beats = skip_loop(p, bpm, f, groove=gv)
                 if mode == "rendered":
                     g = baked(f, p, sid)
                     if g != f:
@@ -561,7 +585,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 # rendered before the mirror, or, editable, their steps mirrored to where they sound
                 back = bool(p.get("back"))
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
-                             xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None, back=back)
+                             xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None, back=back,
+                             groove=gv)
                 if back and live:
                     L_ = int(round(beats * 4))
                     ar = sorted((L_ - b_, L_ - a_, sm) for a_, b_, sm in ar)
@@ -597,7 +622,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     if f is None:  # (a MIDI drum rack: the pattern as audio only to measure it, as the mixer does)
                         import tempfile
                         with tempfile.TemporaryDirectory() as td:
-                            rack_loop(p, bpm, Path(td) / "rack.wav")
+                            rack_loop(p, bpm, Path(td) / "rack.wav", groove=gv)
                             y, ysr = sf.read(str(Path(td) / "rack.wav"), dtype="float64", always_2d=True)
                     else:
                         y, ysr = sf.read(str(f), dtype="float64", always_2d=True)
@@ -645,8 +670,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 # with the edge fades off it was kept (0 dB). No click can come of it: a stem part is rendered with 2 ms
                 # in and out (render), and the one-shot, pad and rack loops wrap their tails round to the start.
                 tr["clips"][-1].update(fade=False, edge_fades=False)
-            if f is None and racks == "groove" and als_groove_fits(p.get("swing")):  # (its swing and humanize: a groove in the set's pool)
-                tr["clips"][-1]["groove"] = rack_groove(p, bpm)
+            if f is None and racks == "groove" and als_groove_fits(p.get("swing"), gv):  # (its swing and humanize: a groove in the set's pool)
+                tr["clips"][-1]["groove"] = rack_groove(p, bpm, gv)
             if f is None:  # (its notes, each with its pad's kind of pad and whether that pad is muted here: settled below)
                 tr["clips"][-1]["raw"] = [(t_, pt_, d_, v_, key_of.get(j_), bool(pads_[j_].get("mute"))) for t_, pt_, d_, v_, j_ in notes]
             n_areas += len(ar)
@@ -781,6 +806,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                layout=layout, scenes=len(scenes or ()), areas=n_areas, areas_as=areas, effects=fx)
     if st_out:
         res["strip"] = st_out
+    if groove is not None:
+        res["groove"] = grooves
     if br_out or br_note:
         res["breath"] = dict(br_out or dict(tracks=0, shadows=0), **({"note": br_note} if br_note else {}))
     if n_fades:   # (how many clips fade, and how: a Utility's envelope you can change in Live, or in the audio)

@@ -6,6 +6,7 @@ import numpy as np
 from .. import basscond, songkeys
 from .core import _db, FEATURES, NOTES, PITCHED, _warn
 from .prep import library
+from .groove import target
 from .render import clean_pr, _pr_at, PR_MAX, _pr_n
 from .keys import (_chord_rows, CLEAR_CHORDS, fit, FIT_MIX, _notes_rows, _part_key, _parts, _role, _semis, target_key,
                    _tone_masks, tune_ct)
@@ -20,14 +21,16 @@ from .samples import oneshot, pad, VOX_CATS
 def info(state):
     """Per slot: the semitones it is shifted by (key shift + your offset). And the fit of the pitched parts playing.
     A bass, vocals or other part with pitch areas: pr, each area with the chord it plays there (the one its beats hold
-    most, moved as the area moves it)."""
+    most, moved as the area moves it). Per slot its song's swing (None: not read, or none); and the groove the mixer
+    follows (groove.target: {prof, swing, label, from})."""
     lib = library()
     tk = target_key(state, lib=lib)
     out, parts, con = {}, [], None
     for sid, s, p in _parts(state, lib):
         m = lib[int(p["track"])]
         sm = _semis(state, s, p, lib, tk)
-        out[sid] = dict(semis=sm, src_bpm=m["bpm"], key=songkeys.name(*_part_key(m, p)))
+        out[sid] = dict(semis=sm, src_bpm=m["bpm"], key=songkeys.name(*_part_key(m, p)),
+                        swing=(m.get("groove") or {}).get("swing"))
         pr = clean_pr(p.get("pr"), round(16 * _line(m, p)[0]), whole=True) if s in PITCHED and p.get("pr") else []
         if pr:
             con = con or _db()
@@ -41,7 +44,7 @@ def info(state):
             parts.append((m, int(p["bar0"]), int(p["n"]), sm, float(p.get("k") or 1)))
     fits = [fit(parts[i], parts[j]) for i in range(len(parts)) for j in range(i + 1, len(parts))]
     return dict(slots=out, fit=round(float(np.mean(fits)), 3) if fits else None,
-                key=(NOTES[tk[0]] + ("m" if tk[1] == "minor" else "")) if tk else None)
+                key=(NOTES[tk[0]] + ("m" if tk[1] == "minor" else "")) if tk else None, groove=target(state, lib))
 
 
 def pitch_options(state, slot, a, b):

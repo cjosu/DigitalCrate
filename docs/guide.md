@@ -144,10 +144,19 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
 - **＋ new** starts a new mashup: an empty slate, with the name cleared, to build up track by track (the die on a
   track, or **all**, deals when you want it). It asks first if you have unsaved changes. **clear all** empties every
   track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
-- **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo and
-  shifted by the smallest interval to the key.
+- **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo,
+  shifted by the smallest interval to the key, and nudged onto the **groove**.
   Drag the tempo number up or right to increase it, down or left to decrease it; hold **Shift** for finer changes.
   Release to apply the tempo. You can still click and type a value; **Esc** cancels a drag.
+- **Groove** is the feel the tracks share, the **groove** menu beside key. Every prepared song carries its own: how far
+  its hits sit off the sixteenth-note grid, measured from its drums against its own beats. With **auto** the mixer follows the first Drums
+  or Tops track whose song has one (the menu names it: *auto (drums · 18%)*), and every part is bent to it, so a
+  loose bassline and a swung break land on the same hits. **straight** puts every hit on the grid; a **track** in the
+  menu makes that track the one the rest follow. Drum racks and drum skippers follow it too (a rack adds the groove
+  to its own swing), and a track's line shows its song's own feel (*· swing 18%*). A spliced part keeps its own
+  timing, and a half-time part (a song at about twice the tempo) keeps the swing inside each of its steps.
+  Songs prepared earlier get a groove from `digitalcrate stems --groove-only`; until then they play as
+  they are.
 - **💾 save** keeps a named combination. Saving under the name of another saved combination, or over one saved again
   elsewhere (another window) since you opened it, asks first. **↺ revert** and **🗑** act on the combination you
   opened; 🗑 asks *sure?*.
@@ -436,6 +445,7 @@ Drums and Tops.
   through the loops it had, and **⌘Z** undoes a step edit.
 - Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the loops and the sequence. In **▶ play
   strip** it plays as one loop rendered on the server, and in the Live set it is an audio clip, like a rack as audio.
+- Each loop follows the mixer's **groove**, so the hops stay on one feel.
 
 ### Shaping and splicing
 
@@ -624,6 +634,9 @@ its track's number. The menus before the button, after **Live set**, choose the 
   automation is only in the Arrangement, and a scene's clips may still play through it as it stands where the
   Arrangement's playhead is, so a track can come in silent or filtered. If one does, move its Blend Gain: Live then
   leaves that automation off until you press **Back to Arrangement**. Not yet checked in Live.
+- **Groove.** Parts are exported already bent to the mixer's groove, so the clips play it in Live as they do here.
+  A drum rack's notes carry it too, and in the groove-editable form the set's Groove Pool groove holds the rack's
+  swing and the mixer's groove together, a sixteenth at a time. Not yet checked in Live.
 - **Where it goes.** It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton
   samples folder. Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside
   it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual
@@ -948,6 +961,10 @@ flowchart LR
 - **Conforming:** the smallest pitch shift to the key; Signalsmith Stretch or tape-style Re-Pitch, picked in blind
   listening tests.
 - **Chords:** basic-pitch notes + chroma, mood-colored vocabulary, beam search with voice-leading terms.
+- **Groove:** onsets from each prepared song's drums stem (librosa at 5.8 ms, set back to the attack), laid on the
+  song's bar lines in sixteenths, less how far its beats lag its hits (its *lag*, 10–17 ms on the songs measured, so
+  a straight song reads straight); the median offset of each of the sixteen slots is the song's groove, and the
+  median of the odd ones its swing. Parts are warped slice by slice to the target's, keeping each hit's attack.
 - **Sustain loops:** inside the steady part of a sound, the loop end's waveform is matched against every earlier
   position (normalized cross-correlation), checked for level and timbre, and the seam's spectral jump is measured;
   a short crossfade is baked in when needed. About 55% of sustained samples loop cleanly.
@@ -998,6 +1015,7 @@ grain [--recut]                    score stem samples for separation grain; --re
 stems [--random N] [--limit N]     prepare songs for Mashup (favorites' sources + N random, 40 by default)
 stems --new-artists · FOLDER …     songs by artists Mashup lacks; every mined song under these folders
 stems --tops-only · --chords-only  Tops, or chords and keys, for songs already prepared
+stems --groove-only                onsets and groove (swing), for songs already prepared
 sections [--limit N]               song sections (needs All-In-One)
 reloop [--fix]                     re-cut older loops onto downbeats
 ```

@@ -158,16 +158,18 @@ def _tuning(y, fam):
 
 
 def _swing(y, bpm):
-    """Swing % from onset positions of off-beat 16ths (50 = straight, ~66 = triplet swing)."""
-    on = librosa.onset.onset_detect(y=y.mean(0), sr=SR, hop_length=HOP, units="time")
-    if len(on) < 6 or not bpm:
+    """Swing % of a loop (50 = straight, ~66 = triplet swing): the groove Mashup reads from a song's drums
+    (mix/groove.py) read from the loop's own bars, so the loop's tag and the song's swing in Mashup agree."""
+    from .mix.groove import _slots, onsets, profile, swing_pct
+    if not bpm:
         return None
-    s16 = on / (60 / bpm / 4)
-    off = (s16 % 2)
-    off = off[(off > 0.6) & (off < 1.6)]
-    if len(off) < 3:
+    bars = np.arange(0, y.shape[-1] / SR + 1e-6, 240.0 / bpm)
+    if len(bars) < 2:
         return None
-    return float(np.clip(50 * np.median(off), 45, 75))
+    on = onsets(y, SR, bars)
+    if sum(1 for _, s in _slots(on, bars) if s % 2) < 3:   # (too few off-beat 16ths to say)
+        return None
+    return swing_pct(profile(on, bars, least=1))
 
 
 def _loop_windows(bar_times, bpm, s, e):

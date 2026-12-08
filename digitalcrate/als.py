@@ -1070,15 +1070,18 @@ def groove_random(human, bpm):
     return round(max(0.0, min(100.0, 100.0 * 12.0 * max(0.0, float(human or 0)) / groove_random_ms(bpm))), 1)
 
 
-def groove_fits(swing):
-    """Whether a groove can carry this swing (a share of a 16th, as the mixer's): up to GROOVE_SWING_MAX."""
+def groove_fits(swing, prof=None):
+    """Whether a groove can carry this swing (a share of a 16th, as the mixer's): up to GROOVE_SWING_MAX. prof: the
+    mixer's groove (16 shares of a 16th) on top: every 16th's offset within GROOVE_SWING_MAX either way."""
+    if prof:
+        return all(abs(float(swing or 0) * (k % 2) + float(v)) <= GROOVE_SWING_MAX + 1e-9 for k, v in enumerate(prof))
     return float(swing or 0) <= GROOVE_SWING_MAX + 1e-9
 
 
 def groove_key(g):
-    """What makes two grooves the same one: its name, swing, Timing and Random."""
+    """What makes two grooves the same one: its name, swing, Timing, Random and the mixer's groove under it."""
     return (g.get("name") or "", round(float(g.get("swing") or 0), 6), round(float(g.get("timing", 100.0)), 3),
-            round(float(g.get("random") or 0), 3))
+            round(float(g.get("random") or 0), 3), tuple(round(float(v), 4) for v in g.get("prof") or ()))
 
 
 def groove_template():
@@ -1095,14 +1098,16 @@ def groove_template():
     return _cached(("groove",), make)
 
 
-def groove_times(swing, beats=GROOVE_BAR):
-    """The reference clip's notes: every 16th of a bar, every other one swing x a 16th late (as stems.rack_hits)."""
-    return [k / 4 + (float(swing) / 4 if k % 2 else 0.0) for k in range(int(round(beats * 4)))]
+def groove_times(swing, beats=GROOVE_BAR, prof=None):
+    """The reference clip's notes: every 16th of a bar, every other one swing x a 16th late (as stems.rack_hits), and
+    each moved by the mixer's groove there (prof: 16 shares of a 16th, slot 0 the downbeat; None: none)."""
+    return [k / 4 + (float(swing) / 4 if k % 2 else 0.0) + (float(prof[k % 16]) / 4 if prof else 0.0)
+            for k in range(int(round(beats * 4)))]
 
 
 def groove(gid, g):
-    """A Groove for the pool. g: {name, swing (a share of a 16th, as the mixer's), timing (%), random (%)}: base 1/16,
-    Quantize 0, Velocity 0 (the velocities stay on the notes)."""
+    """A Groove for the pool. g: {name, swing (a share of a 16th, as the mixer's), timing (%), random (%), prof (the
+    mixer's groove, or none)}: base 1/16, Quantize 0, Velocity 0 (the velocities stay on the notes)."""
     el, _ = groove_template()
     el.set("Id", str(gid))
     name = g.get("name") or "DigitalCrate groove"
@@ -1126,7 +1131,7 @@ def groove(gid, g):
     ns = kt.find("Notes")
     for x in list(ns):
         ns.remove(x)
-    for k, t in enumerate(groove_times(g.get("swing") or 0)):
+    for k, t in enumerate(groove_times(g.get("swing") or 0, prof=g.get("prof"))):
         n = copy.deepcopy(proto)
         n.set("Time", _num(t)); n.set("Duration", "0.0625"); n.set("Velocity", "127"); n.set("NoteId", str(k + 1))
         ns.append(n)
