@@ -10,8 +10,8 @@ import sqlite3
 
 from .db import connect
 
-ROLES = ("drums", "tops", "bass", "vocals", "other", "oneshot", "vox", "pad", "rack")
-KINDS = ("stem", "sample", "rack")
+ROLES = ("drums", "tops", "bass", "vocals", "other", "oneshot", "vox", "pad", "rack", "skip")
+KINDS = ("stem", "sample", "rack", "skip")
 RUNTIME = ("buf", "imp", "fit", "since", "err", "solo", "lock", "rated", "alt", "why", "wbuf", "hup")  # (never kept)
 
 
@@ -22,7 +22,7 @@ def _con(con):
 
 
 def kind_of(role):
-    return "rack" if role == "rack" else "sample" if role in ("oneshot", "vox", "pad") else "stem"
+    return "rack" if role == "rack" else "skip" if role == "skip" else "sample" if role in ("oneshot", "vox", "pad") else "stem"
 
 
 def clean_part(part):
@@ -46,6 +46,8 @@ def layer_key(role, part):
                  p.get("pr") or 0] + (["back"] if p.get("back") else [])  # (backwards: another layer)
     elif kind == "sample":
         ident = [p.get("sample")]
+    elif kind == "skip":
+        ident = [p.get("from") or "drums"] + [[x.get("track"), x.get("bar0"), x.get("n"), x.get("k") or 1] for x in p.get("loops") or []] + [p.get("seq") or [], p.get("res")]
     else:
         ident = [[x.get("sample"), sorted(x.get("steps") or [])] for x in p.get("pads") or []]
     return f"{kind}:{role}:" + json.dumps(_norm(ident), separators=(",", ":"), ensure_ascii=False)
@@ -83,7 +85,7 @@ def save(role, part, name="", source="", bpm=None, song_key="", tags=None, key=N
     part = clean_part(part)
     kind = kind_of(role)
     if kind == "stem" and part.get("track") is None or kind == "sample" and not part.get("sample") \
-            or kind == "rack" and not part.get("pads"):
+            or kind == "rack" and not part.get("pads") or kind == "skip" and not part.get("loops"):
         raise ValueError("an empty track: nothing to keep")
     key = str(key or layer_key(role, part))
     old = con.execute("SELECT * FROM mash_layers WHERE key=?", (key,)).fetchone()

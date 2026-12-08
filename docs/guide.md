@@ -11,7 +11,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
   [Drum Racks from songs](#drum-racks-from-songs) · [Drum check](#drum-check)
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
   [mixing and effects](#mixing-and-effects) · [Spatial FX](#spatial-fx) · [the dice and fits](#the-dice-and-fits) ·
-  [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
+  [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) · [drum skipper tracks](#drum-skipper-tracks) ·
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
 - [Search](#search) · [Editing](#editing) · [Taste](#taste) · [Scout](#scout) · [Organizing](#organizing) ·
@@ -182,8 +182,8 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Copy to
     snapshots…** puts the track into other snapshots (see [snapshots](#snapshots-and-the-play-strip)). **Empty this
     track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad** or a
-  **drum rack**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
+- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad**, a
+  **drum rack** or a **drum skipper**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
   Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
@@ -405,6 +405,36 @@ and through Glue with Drums and Tops.
   with its layer's transition like any other layer, playing its pattern as one loop rendered on the server. For the
   Live set, see [export to Ableton](#export-to-ableton).
 
+### Drum skipper tracks
+
+**＋ add slot → drum skipper** adds a track that hops between loops. It is dealt four drums parts from four songs,
+each one bar long at the mixer's tempo (the whole kit), and a sequence over the bar's sixteen steps saying which
+loop plays on each step. Every loop keeps the mixer's phase, so a step plays its loop from that step's own place in
+the bar: the first beat of one song's drums, then the second beat of another's. The track plays through one chain
+(volume, mute, solo, EQ, delay, reverb and the other effects, under the lane as on every track) and through Glue with
+Drums and Tops.
+
+- **The lane** shows a row a loop: its die and its song at the left, its waveform under the steps, and a light step
+  over the loop that plays there. The line follows playback. A row's **die** deals another loop for that row alone;
+  the track's die deals them all.
+- **Steps** behave as a step sequencer's. Click an empty step to have that loop play there; click a step to select
+  it (**⇧-click** or **⌘-click** for more, or drag across empty steps); drag a step to another loop, or along the bar,
+  and the selection moves with it; double-click a step, or press **Backspace** or **Delete** with the lane focused,
+  to take it out (a rest: nothing plays there); **Esc** drops the selection; the arrow keys nudge it.
+- **The stem** it skips between is the first select in the header: **drums** (the whole kit), **tops**, **bass**,
+  **vocals** or **other**. Changing it deals new loops of that stem and keeps the sequence. Pitched loops are shifted
+  to the mixer's key, bar by bar, like a track's part, and follow the key when it changes.
+- **loops** sets how many it hops between (1 to 8): more are dealt at once; with fewer, the last ones go. The **×**
+  on a row takes that loop out. Either way the steps that lose their loop go to the loops that stay, so the density
+  holds. **1/8**, **1/16** and **1/32** set the step size; the sequence is kept as closely as it can be.
+- **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
+  loop again. **run** is the range randomize draws from: **1 – 3** means a run stays on one loop for one to three
+  steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
+- **The die** and **all** deal new loops and keep the sequence (**Keep on "all"** keeps the loops). **↶ ↷** go back
+  through the loops it had, and **⌘Z** undoes a step edit.
+- Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the loops and the sequence. In **▶ play
+  strip** it plays as one loop rendered on the server, and in the Live set it is an audio clip, like a rack as audio.
+
 ### Shaping and splicing
 
 - **Splice pieces…** (in **⋯**) builds the part from pieces of its song played one after the other.
@@ -528,7 +558,7 @@ and through Glue with Drums and Tops.
   **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot
   (**hold**: 4, 8 or 16 bars, saved with the mix; 8 for a mix saved before it), makes the transition over its bars
   and moves on by itself. The design is in [docs/plans/blend.md](plans/blend.md).
-- Every track plays in the strip: stem parts, drum racks, and one-shot, vocal one-shot and pad tracks, each as it
+- Every track plays in the strip: stem parts, drum racks, drum skippers, and one-shot, vocal one-shot and pad tracks, each as it
   plays in the mixer (steps, hold, trim, warp, fades, pitch areas, level and effects). A one-shot or pad track counts
   as changed between two snapshots when anything on it differs, its level, EQ or reverb included, so it gets a
   transition of its own; when nothing differs it plays on through the move without starting again.
