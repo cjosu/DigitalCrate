@@ -6301,7 +6301,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
    const rate=rateHTML(id,p);  // the heart (a favorite: kept in Layers, liked for the recommendations) and the thumb (a dislike)
    const audition=os?`<button class="tbtn" data-mxaud="${id}" title="hear it once">▶</button>`:'';
-   const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
+   const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
    const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
    const part=os?`<div class="mxwave mxsteps" data-mxwave="${id}" style="--n:${n*16};--b:${n}"><div class="mxsg">${Array.from({length:n*16},(_,j)=>`<button class="mxst${on.has(j)?' on':''}${on.has(j)&&(p.gate||{})[j]===0.5?' g2':on.has(j)&&(p.gate||{})[j]===0.25?' g4':''}${j%16===0?' bar':j%4===0?' beat':''}" data-mxstep="${id}:${j}" title="bar ${Math.floor(j/16)+1}, beat ${Math.floor(j%16/4)+1}${j%4?' + '+(j%4)+'/16':''}${on.has(j)?' · plays '+({0.5:'the first half',0.25:'the first quarter'}[(p.gate||{})[j]]||'all')+' of the piece · ⇧-click: half, a quarter, all':''}"></button>`).join('')}</div>
     <canvas class="mxosw"></canvas><div class="mxsax">${Array.from({length:n},(_,j)=>`<span style="--f:${fit[j]!=null?Math.max(0,Math.min(1,(fit[j]-0.5)*2)).toFixed(2):0}" title="${fit[j]!=null?`fits this bar's harmony ${Math.round(fit[j]*100)}%`:''}">${j+1}</span>`).join('')}</div><i></i>${prBands(id,p,live)}</div>`
@@ -6533,7 +6533,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.mxroll){await roll(ds.mxroll);if(!MX.on)play(true);return}
   if(ds.mxalign){const id=ds.mxalign,p=MX.slots[id];if(p){if(p.alignOff)delete p.alignOff;else{p.alignOff=true;p.align=null;p._alignKey=null}if(MX.on&&p._s)startSrc(id);save();markSave();draw();alignAll()}return}
   if(ds.mxlock){const p=MX.slots[ds.mxlock];p.lock=!p.lock;out(p.lock?'locked':'unlocked',ds.mxlock);if(p.lock)ev('lock',ds.mxlock);save();draw();return}
-  if(ds.mxsolo){heard();const p=MX.slots[ds.mxsolo];p.solo=!p.solo;MX.order.forEach(apply);draw();refits();return}
+  if(ds.mxsolo){heard();const p=MX.slots[ds.mxsolo],on=!p.solo;if(on&&!e.metaKey&&!e.ctrlKey)MX.order.forEach(s=>{if(MX.slots[s])MX.slots[s].solo=false});p.solo=on;MX.order.forEach(apply);draw();refits();return}
   if(ds.mxmute){heard();const p=MX.slots[ds.mxmute];p.mute=!p.mute;MX.order.forEach(apply);save();draw();refits();return}});
  // a track's source (artist — title): click shows the samples cut from that song in the Samples tab; ⌥-click its file
  L.addEventListener('click',async e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-mxsrcgo]');if(!el)return;
@@ -6746,7 +6746,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   return {cls:' on'+rkVel(v)+((x.flam||[]).includes(k)?' flam':'')+(pin?' pin':''),attrs:`${v<1?` style="--v:${v}"`:''}${pin?` data-pin="${pin}"`:''}`}};
  const rkTip=(x,k,on)=>`bar ${Math.floor(k/16)+1}, beat ${Math.floor(k%16/4)+1}${k%4?' + '+(k%4)+'/16':''}${on?` · ${Math.round(((x.vel||{})[k]??1)*100)}%${(x.flam||[]).includes(k)?' · flam':''}${(x.takes||[]).length&&x.pins&&x.pins[k]?` · take ${x.pins[k]}`:''}`:''}`;
  function rackRow(id,p,{open,name,die,more,shut}){const n=p.n||1,hits=p.pads.reduce((a,x)=>a+x.steps.length,0),tall=!!p.tall&&p.pads.length>0;
-  const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
+  const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
   const history=`<button class="tbtn" data-mxhist="${id}:-1" title="back to the previous rack" ${(MX.hpos[id]??-1)>0?'':'disabled'}>↶</button>
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
   const sub=p._loading?'loading…':`${p.pads.length} pad${p.pads.length===1?'':'s'} · ${hits} hit${hits===1?'':'s'}${p.swing?` · swing ${Math.round(p.swing*100)}%`:''}`;
@@ -7198,11 +7198,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function skRun(r){const a=Array.isArray(r)?r:[1,3],lo=Math.max(1,Math.min(64,Math.round(+a[0])||1)),hi=Math.max(lo,Math.min(64,Math.round(+a[1])||lo));return [lo,hi]}
  function skipLoops(p){return p&&Array.isArray(p.loops)?p.loops.map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,artist:l.artist||'',title:l.title||''})):undefined}
  function skipReq(p){return {groove:gProf(),from:skFrom(p.from),n:p.n||1,res:p.res||16,seq:(p.seq||[]).slice(),loops:(p.loops||[]).map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0}))}}
- // a new sequence: runs of run[0]..run[1] steps on one loop (never the loop just left, when there is a choice), then
+ // a new sequence: runs of run[0]..run[1] steps, each on a layer drawn at random (the one just left included: with two
+ // layers and a run of 1 every 16th is a coin toss, not an alternation), then
  // thinned to the density
- function skipRandom(count,steps,run,dens){const [lo,hi]=skRun(run),seq=[];let last=-1;
-  while(seq.length<steps){const len=lo+Math.floor(Math.random()*(hi-lo+1));let j=-1;if(count>0)do{j=Math.floor(Math.random()*count)}while(count>1&&j===last);
-   for(let i=0;i<len&&seq.length<steps;i++)seq.push(j);last=j}
+ function skipRandom(count,steps,run,dens){const [lo,hi]=skRun(run),seq=[];
+  while(seq.length<steps){const len=lo+Math.floor(Math.random()*(hi-lo+1)),j=count>0?Math.floor(Math.random()*count):-1;
+   for(let i=0;i<len&&seq.length<steps;i++)seq.push(j)}
   return skDensify(seq,count,skDens(dens))}
  // the runs of a sequence: [[start, length, loop], ...]
  const skRuns=seq=>{const out=[];for(let s=0;s<seq.length;s++){const l=out[out.length-1];if(l&&l[2]===seq[s])l[1]++;else out.push([s,1,seq[s]])}return out};
@@ -7269,7 +7270,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function skSel(id){const s=MX.skSel;return s&&s.id===id?s.steps:new Set()}
  function skSetSel(id,steps){MX.skSel=steps&&steps.size?{id,steps}:null}
  function skipRow(id,p,{open,name,die,more,shut}){const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],run=skRun(p.run),dens=skDens(p.density),from=skFrom(p.from),sel=skSel(id);
-  const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
+  const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
   const history=`<button class="tbtn" data-mxhist="${id}:-1" title="back to the previous layers" ${(MX.hpos[id]??-1)>0?'':'disabled'}>↶</button>
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
   const hops=seq.reduce((a,j,i)=>a+(j>=0&&j!==(i?seq[i-1]:seq[cyc-1])?1:0),0),rests=seq.filter(j=>j<0).length;

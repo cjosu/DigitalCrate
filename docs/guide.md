@@ -185,7 +185,7 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 - **Rename a track** by double-clicking its name in the header (or **⋯ → Rename…**): type in place, **Enter** or leaving the field keeps it, **Esc** leaves it, and an empty name goes back to the role's word. The icon and number stay; the name is the track's, so a deal keeps it, and it is saved with the mix, shown in the strip, the play strip and the Master Groove menu, and sent with the Live export.
 - **Speed** (in **⋯**, beside **Plays**, and the keys **\*** and **:** with the track's row focused) plays a track ×2 or :2 of the sound as dealt, one step at a time and no further than those. On a stem part and on a Step Slicer's layers it doubles or halves the song bars played per mixer bar (the facts line says **×2** or **:2**, with the half-time or double-time it was dealt in); on a one-shot, vocal one-shot or pad it goes 12 semitones up or down, tape-style, speed and pitch together; a drum rack has none (its pads have tune). A deal keeps the speed.
 - **The die** pulls another part that fits what's playing (see [the dice and fits](#the-dice-and-fits)). **All**
-  deals every unlocked track. **↶ ↷** go back and forward through a track's parts. **S** solos the track, **M** mutes
+  deals every unlocked track. **↶ ↷** go back and forward through a track's parts. **S** solos the track (and unsolos the others; ⌘-click adds to the solos), **M** mutes
   it, and the volume slider resets to 0 dB on a double-click.
 - **⋯** opens the track's options:
   - **Choose the song** opens a search and uses the song's best-fitting bars (✕, **Esc** or a click elsewhere closes

@@ -7451,3 +7451,18 @@ def test_drum_review_files_a_hit_where_your_label_says(site, browser):
             if p:
                 (site["lib"] / p).unlink(missing_ok=True)
         ctx.close()
+
+
+def test_solo_is_exclusive_unless_cmd_is_held(site, page):
+    """Soloing another track unsolos the soloed one; ⌘-click adds to the solos; clicking the one soloed track unsolos it."""
+    _mixer(site, page)
+    soloed = lambda: page.evaluate("CRATE.MX.order.filter(s=>CRATE.MX.slots[s]&&CRATE.MX.slots[s].solo)")
+    a, b, c = page.evaluate("[...document.querySelectorAll('[data-mxsolo]')].map(e=>e.dataset.mxsolo).slice(0,3)")
+    page.click(f'[data-mxsolo="{a}"]')
+    assert soloed() == [a]
+    page.click(f'[data-mxsolo="{b}"]')
+    assert soloed() == [b]
+    page.click(f'[data-mxsolo="{c}"]', modifiers=["Meta"])
+    assert sorted(soloed()) == sorted([b, c])
+    page.click(f'[data-mxsolo="{b}"]')
+    assert soloed() == [c]
