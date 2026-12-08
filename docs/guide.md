@@ -416,14 +416,15 @@ the bar: the first beat of one song's drums, then the second beat of another's. 
 Drums and Tops.
 
 - **The lane** shows a row a loop: its die and its song at the left, its waveform under the steps, and a light step
-  over the loop that plays there. The line follows playback. A row's **die** deals another loop for that row alone;
+  over the loop that plays there. The loops are level-matched by the loudness of what sounds in them, so a hop
+  never jumps in volume. The line follows playback. A row's **die** deals another loop for that row alone;
   the track's die deals them all.
 - **Steps** behave as a step sequencer's. Click an empty step to have that loop play there; click a step to select
   it (**⇧-click** or **⌘-click** for more, or drag across empty steps); drag a step to another loop, or along the bar,
   and the selection moves with it; double-click a step, or press **Backspace** or **Delete** with the lane focused,
   to take it out (a rest: nothing plays there); **Esc** drops the selection; the arrow keys nudge it.
-- **The stem** it skips between is the first select in the header: **drums** (the whole kit), **tops**, **bass**,
-  **vocals** or **other**. Changing it deals new loops of that stem and keeps the sequence. Pitched loops are shifted
+- **The stem** it skips between is the first select in the header: **drums** (the whole kit), **drums (low)** (the
+  kit without its tops, from songs that have Tops), **tops**, **bass**, **vocals** or **other**. Changing it deals new loops of that stem and keeps the sequence. Pitched loops are shifted
   to the mixer's key, bar by bar, like a track's part, and follow the key when it changes.
 - **loops** sets how many it hops between (1 to 8): more are dealt at once; with fewer, the last ones go. The **×**
   on a row takes that loop out. Either way the steps that lose their loop go to the loops that stay, so the density

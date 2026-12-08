@@ -2006,6 +2006,7 @@ def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scr
     loop exactly; a hop is a 4 ms crossfade; a rest or an index with no loop is silence; and its render is cached."""
     import soundfile as sf
     stems, part, wavs, made, bpm = _skip_env(tmp_path, monkeypatch, stems_scratch)
+    lv = {k: v * stems.skip_gain(v) for k, v in wavs.items()}   # (each loop level-matched with the others, as the mixer plays it)
     N = wavs[1].shape[1]
     L = N // 16
     X = int(round(0.004 * SR))
@@ -2014,19 +2015,19 @@ def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scr
     assert stems.skip_loop(part, bpm, out) == 4
     y, sr = sf.read(str(out), dtype="float32")
     assert sr == SR and y.shape == (N, 2) and all(m == (1, "drums", False) for m in made)
-    assert np.allclose(y.T, wavs[1], atol=1e-6)                      # one loop all through: that loop, seams and all
+    assert np.allclose(y.T, lv[1], atol=1e-6)                      # one loop all through: that loop, seams and all
     seq = [0, 0, 1, 1, -1, -1, 0, 5, -3, None, 1, 1, 1, 0, 0, 1]     # a hop, rests, indices with no loop
     stems.skip_loop(dict(part, seq=seq), bpm, out)
     y = sf.read(str(out), dtype="float32")[0].T
     at = lambda s: slice(s * L + X, (s + 1) * L - X)
-    assert np.allclose(y[:, at(0)], wavs[1][:, at(0)], atol=1e-6)
-    assert np.allclose(y[:, 0 * L + X:2 * L - X], wavs[1][:, X:2 * L - X], atol=1e-6)   # across the boundary of two steps on A
-    assert np.allclose(y[:, at(2)], wavs[2][:, at(2)], atol=1e-6)                      # a step on B
+    assert np.allclose(y[:, at(0)], lv[1][:, at(0)], atol=1e-6)
+    assert np.allclose(y[:, 0 * L + X:2 * L - X], lv[1][:, X:2 * L - X], atol=1e-6)   # across the boundary of two steps on A
+    assert np.allclose(y[:, at(2)], lv[2][:, at(2)], atol=1e-6)                      # a step on B
     for s in (4, 5, 7, 8, 9):                                                          # rests (7: no loop 5; 8: negative; 9: None)
         assert np.abs(y[:, at(s)]).max() == 0
     hop = y[:, b2 - X // 2:b2 - X // 2 + X]                                            # A -> B: a crossfade over 4 ms
     w = (np.arange(X) + 0.5) / X
-    want = wavs[1][:, b2 - X // 2:b2 - X // 2 + X] * (1 - w) + wavs[2][:, b2 - X // 2:b2 - X // 2 + X] * w
+    want = lv[1][:, b2 - X // 2:b2 - X // 2 + X] * (1 - w) + lv[2][:, b2 - X // 2:b2 - X // 2 + X] * w
     assert hop.shape[1] == X and np.allclose(hop, want, atol=1e-5)
     stems.skip_loop(dict(part, loops=[dict(track=9, bar0=0, n=1, k=1)] + part["loops"][1:], seq=[0, 1] + [-1] * 14), bpm, out)
     y = sf.read(str(out), dtype="float32")[0].T                                        # a loop that fails is silence
@@ -4102,3 +4103,25 @@ def test_new_samples_answer_is_kept_until_the_library_changes(monkeypatch):
     con.execute("INSERT INTO samples VALUES ('b')")
     L.new_rows(100)
     assert made == [100, 101, 100]
+
+
+def test_a_skipper_levels_its_loops_by_what_sounds(stems_scratch):
+    stems = stems_scratch
+    """A sparse loop (one hit a bar) and a dense one (a hit every 16th) at the same whole-bar RMS are brought to the same
+    loudness of what sounds, so the hops do not jump; the gain never lifts a peak past 0.95 nor beyond x6."""
+    sr = 44100
+    bar = int(2.0 * sr)
+    hit = np.exp(-np.arange(int(0.05 * sr)) / sr * 60).astype(np.float32)
+    dense, sparse = np.zeros(bar, np.float32), np.zeros(bar, np.float32)
+    for k in range(16):
+        dense[k * bar // 16:k * bar // 16 + len(hit)] = hit
+    sparse[:len(hit)] = hit
+    dense *= 0.08 / np.sqrt(np.mean(dense ** 2))
+    sparse *= 0.08 / np.sqrt(np.mean(sparse ** 2))                                 # the same whole-bar RMS, as render() leaves them
+    assert np.abs(sparse).max() > 3 * np.abs(dense).max()                          # but the sparse loop's hit is far louder
+    gd, gs = stems.skip_gain(np.stack([dense, dense])), stems.skip_gain(np.stack([sparse, sparse]))
+    gate = 10 ** (-50 / 20)
+    loud = lambda y, g: np.sqrt(np.mean((y[np.abs(y) > gate] * g) ** 2))
+    assert abs(loud(dense, gd) - loud(sparse, gs)) / loud(dense, gd) < 0.05       # the same loudness of what sounds
+    assert np.abs(sparse).max() * gs <= 0.95 + 1e-6 and gd <= 6 and gs <= 6
+    assert stems.skip_gain(np.zeros((2, 100), np.float32)) <= 6                    # silence: a finite gain

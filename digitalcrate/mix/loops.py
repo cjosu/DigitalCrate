@@ -293,6 +293,17 @@ def rack_render(p, bpm):
 
 
 SKIP_KEYS = ("from", "loops", "seq", "res", "n")
+SKIP_GATE, SKIP_TARGET, SKIP_MAX_GAIN, SKIP_PEAK = 10 ** (-50 / 20), 0.07, 6.0, 0.95
+
+
+def skip_gain(y):
+    """The gain that levels one of a skipper's loops with the others: the loudness of what sounds (samples above
+    -50 dBFS, so a sparse loop is not boosted for its gaps, as the sketchpad levels its lanes) brought to 0.07 RMS,
+    at most x6, the peaks held under 0.95. The page's skLoopGain is the same, so the mixer and this render agree."""
+    a = np.abs(y)
+    m = a > SKIP_GATE
+    rms = float(np.sqrt(np.mean(y[m].astype(np.float64) ** 2))) if m.any() else 0.05
+    return float(min(SKIP_MAX_GAIN, SKIP_TARGET / max(rms, 1e-4), SKIP_PEAK / max(float(a.max()), 1e-9)))
 SKIP_XF = 0.004   # (seconds: the crossfade at each step's edges; two steps on one loop sum to the loop itself)
 
 
@@ -326,8 +337,8 @@ def skip_loop(p, bpm, out):
             y = None
             try:
                 q = loops[i]
-                f = render(q["track"], frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0), q.get("k") or 1,
-                           with_tops=False if frm == "drums" else None)
+                f = render(q["track"], "drums" if frm == "low" else frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0),
+                           q.get("k") or 1, with_tops=False if frm == "drums" else None)   # (low: the drums without their tops)
                 y, _ = sf.read(str(f), dtype="float32", always_2d=True)
                 y = np.ascontiguousarray(y.T)
                 if y.shape[0] == 1:
@@ -335,6 +346,8 @@ def skip_loop(p, bpm, out):
                 y = y[:2]
                 if not y.shape[1]:
                     y = None
+                else:
+                    y = (y * skip_gain(y)).astype(np.float32)   # level-matched with the other loops
             except (FileNotFoundError, KeyError, OSError, TypeError, ValueError, IndexError, RuntimeError):
                 y = None
             audio[i] = y

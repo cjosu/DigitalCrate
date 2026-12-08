@@ -240,6 +240,8 @@ def test_it_plays_by_gating_one_voice_a_loop_and_is_saved_and_restored(page):
     time.sleep(0.6)
     v = page.evaluate(f"CRATE.MX.slots['{sid}']._sk.map(e=>[e.v,e.k])")
     assert sum(x[0] for x in v) <= 1 and all(x[1] >= 0 for x in v)            # at most one loop open at a time; the clock has moved
+    gains = page.evaluate(f"CRATE.MX.slots['{sid}'].loops.map(l=>l._gain)")
+    assert len(gains) == 4 and all(isinstance(g, (int, float)) and 0 < g <= 6 for g in gains)   # each loop level-matched
     page.click("#mxplay")
     page.wait_for_function(f"!CRATE.MX.on && !CRATE.MX.slots['{sid}']._sk")
     saved = json.loads(page.evaluate("localStorage.getItem('dcStems')"))
