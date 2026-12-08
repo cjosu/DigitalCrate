@@ -32,7 +32,7 @@ FX = ("sub", "wall", "vowel", "space", "shadow")
 ROLE_FX = dict(vocals=("sub", "wall", "space", "shadow"), vox=("sub", "wall", "space"), other=("sub", "space"),
                pad=("sub", "space"), oneshot=("sub", "space"), tops=("sub",), bass=("sub",), drums=("sub",), rack=("sub",))
 ROLE_W = dict(vocals=1.0, vox=0.85, other=0.6, pad=0.6, oneshot=0.6, tops=0.4)
-ANCHORS = ("bass", "drums", "rack")
+ANCHORS = ("bass", "drums", "rack", "skip")
 ANCHOR = 0.12        # an anchor's depth beside a voice's (a curve at 1: Submerge 7% wet at the default depth)
 
 DT = 1.0             # s: the curves' grid

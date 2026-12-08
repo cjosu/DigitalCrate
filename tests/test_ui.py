@@ -1518,12 +1518,14 @@ def test_blend_audio_core(page):
 def test_duck_is_on_for_bass_and_remembered(site, page):
     """Bass Duck starts on at 3 dB, and keeps its switch and amount across a reload."""
     _mixer(site, page)
+    _device(page,'bass',None)
     assert page.locator('[data-mxduckon="bass"]').count() == 1
     assert page.locator('[data-mxduckon="drums"], [data-mxduckon="vocals"]').count() == 0
     assert page.evaluate("CRATE.MX.duck.bass?.db ?? BLEND.DUCK.db") == 3
     page.wait_for_function("CRATE.MX.slots.bass._c&&CRATE.MX.slots.bass._c.ducked===true&&CRATE.MX.slots.drums._c.ducked===false")
     page.evaluate("CRATE.TR.set('bass','duck',6)")
     assert page.evaluate("CRATE.MX.duck.bass.db") == 6
+    _device(page,'bass',None)
     page.click('[data-mxduckon="bass"]')
     page.wait_for_function("CRATE.MX.slots.bass._c.ducked===false&&CRATE.MX.duck.bass.on===false")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).duck.bass") == {"on": False, "db": 6}
@@ -2259,6 +2261,7 @@ def test_mashup_reverb_send_and_bar_axis(site, page):
     sid = page.evaluate("CRATE.MX.order.find(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c)")   # (a slot's chain exists once it plays)
     page.evaluate("id=>CRATE.TR.set(id,'rev',50)", sid)
     page.wait_for_function(f"Math.abs(CRATE.MX.slots['{sid}']._c.rsend.gain.value-0.5)<0.02", timeout=5000)
+    _device(page,sid,None)
     page.click(f'[data-mxrevon="{sid}"]')                                # off: nothing is sent, the setting is kept
     page.wait_for_function(f"CRATE.MX.slots['{sid}']._c.rsend.gain.value<0.02", timeout=5000)
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].rev") == 0.5
@@ -2304,6 +2307,7 @@ def test_mashup_one_shot_slot(site, page):
     page.click(f'[data-mxstep="{sid}:30"]')                          # ... and one at the end of bar 2
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].steps") == [0, 10, 30]
     # trim: drag across the small waveform to choose the piece that plays; double-click for the whole sample
+    page.click(f'[data-tredit="{sid}:shape"]')
     tb = page.locator(f'canvas[data-mxtrim="{sid}"]').bounding_box()
     page.mouse.move(tb["x"] + tb["width"] * 0.25, tb["y"] + 10)
     page.mouse.down()
@@ -2313,8 +2317,11 @@ def test_mashup_one_shot_slot(site, page):
     assert abs(tr[0] - 0.25) < 0.03 and abs(tr[1] - 0.75) < 0.03
     page.dblclick(f'canvas[data-mxtrim="{sid}"]')
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].trim") is None
+    page.click(f'[data-tredit="{sid}:fx"]')
+    _device(page,sid,None)
     page.click(f'[data-mxhk="{sid}"]')
     page.wait_for_function("id=>!CRATE.MX.slots[id].hk", arg=sid)
+    _device(page,sid,None)
     harmonics = page.locator(f'[data-mxharm="{sid}"]')
     harmonics.click()
     assert harmonics.get_attribute("aria-pressed") == "true"
@@ -2327,10 +2334,10 @@ def test_mashup_one_shot_slot(site, page):
     page.click(f'[data-mxaud="{sid}"]')
     page.wait_for_function("id=>CRATE.MX.slots[id]._c.hg.gain.value<0.01", arg=sid)
     # ⤢ the large trim view: the same drag on a much wider waveform, shift for fine, nudges of 5 ms
-    page.click(f'[data-mxtrimopen="{sid}"]')
+    page.click(f'[data-tredit="{sid}:shape"]')
     big = page.locator(f'canvas.mxtrim.big[data-mxtrim="{sid}"]')
     bb = big.bounding_box()
-    assert bb["width"] > 4 * tb["width"]
+    assert bb["width"] >= tb["width"] and bb["height"] == 84
     page.mouse.move(bb["x"] + bb["width"] * 0.2, bb["y"] + 40)
     page.mouse.down()
     page.mouse.move(bb["x"] + bb["width"] * 0.6, bb["y"] + 40, steps=5)
@@ -2374,7 +2381,7 @@ def test_mashup_one_shot_slot(site, page):
     assert f"fit {odd:g} beats" in page.inner_text(f'[data-mxwarp="{sid}"]')
     page.fill(f'[data-mxwarpn="{sid}"]', ""); page.dispatch_event(f'[data-mxwarpn="{sid}"]', "change")
     page.wait_for_function(f"!CRATE.MX.slots['{sid}'].wbuf", timeout=20000)
-    page.click(f'.mxtrimbar [data-mxtrimopen="{sid}"]')              # done
+    page.click(f'[data-tredit="{sid}:shape"]')              # done
     assert page.locator(".mxtrimbox").count() == 0
     # ⧉ duplicate: the same sample, placement and settings in a new slot right below
     _more(page, sid)
@@ -2555,7 +2562,9 @@ def test_eq_high_knob_low_pass_and_harmonics_through_the_eq(site, page):
     page.evaluate("CRATE.TR.set('vocals','g2',-6)")
     page.wait_for_function(f"{lp}.every(f=>Math.abs(f-{nyq})<1)")
     assert page.evaluate("[BLEND.eqLowpassHz(0,22050),BLEND.eqLowpassHz(6,22050),BLEND.eqLowpassHz(-6,22050)]") == [22050] * 3
-    assert "low-pass" in page.get_attribute('[data-v="vocals:g2"]', "title")
+    _device(page,'vocals',None)
+    assert page.locator('[data-eqpoint]').count()==8
+    assert page.evaluate('BLEND.eq8(CRATE.MX.slots.vocals)[3].on') is False
     page.evaluate("CRATE.TR.set('vocals','g2',0)")
     top = page.evaluate("""async()=>{
       const sr=44100,n=sr,out={};
@@ -2571,27 +2580,56 @@ def test_eq_high_knob_low_pass_and_harmonics_through_the_eq(site, page):
     assert top["0"] - top["-12"] >= 15
 
 
-def test_effects_are_numbers_under_every_track(site, page):
+def _chain_in_view(page):
+    assert page.locator('.trfxrail').count()==1
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert page.locator('.trfxrail').evaluate("""e=>{
+        const r=e.getBoundingClientRect(),old=e.scrollLeft;
+        e.scrollLeft=e.scrollWidth;
+        const last=e.querySelector('.trfxgroup:last-child').getBoundingClientRect();
+        const ok=r.left>=0&&r.right<=innerWidth+1&&last.right<=r.right+1;
+        e.scrollLeft=old;return ok;
+    }""")
+
+
+def _open_pending_pitch(page):
+    slot=page.evaluate('CRATE.TR.selected')
+    button=page.locator(f'[data-tredit="{slot}:pitch"]')
+    if button.get_attribute('aria-expanded')!='true':button.click()
+
+
+def _device(page, slot, device):
+    page.click(f'[data-mxrow="{slot}"] .trname')
+    button=page.locator(f'[data-tredit="{slot}:fx"]')
+    if button.get_attribute('aria-expanded')!='true':button.click()
+    if device:page.locator(f'[data-mxrow="{slot}"] [data-dev="{device}"]').scroll_into_view_if_needed()
+
+
+def test_effects_are_numbers_in_selected_track_chain(site, page):
     _mixer(site, page)
-    devs = lambda s: page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trfx .trdev')].map(d=>d.dataset.dev)")
-    assert devs("drums") == ["eq", "dly", "rev", "breath", "harm"]
-    assert devs("vocals") == ["eq", "dly", "rev", "breath", "harm", "clean"]      # (Clean: on vocals and other)
-    assert devs("bass") == ["eq", "dly", "rev", "breath", "harm", "even", "duck"]
-    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath"]) and devs("other")[:5] == ["eq", "dly", "rev", "breath", "harm"]
+    def devs(s):
+        _device(page,s,None)
+        return  page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trdock .trcards>.trdev')].map(d=>d.dataset.dev).sort()")
+    assert devs("drums") == sorted(["eq", "dly", "rev", "breath", "harm"])
+    assert devs("vocals") == sorted(["eq", "dly", "rev", "breath", "harm", "clean"])      # (Clean: on vocals and other)
+    assert devs("bass") == sorted(["eq", "dly", "rev", "breath", "harm", "even", "duck"])
+    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath"])
     page.evaluate("CRATE.TR.set('bass','fb',60)")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.fb") == 0.6
     page.evaluate("CRATE.TR.set('bass','dly',50)")
     page.wait_for_function("Math.abs(CRATE.MX.slots.bass._c.fb.gain.value-0.6)<0.02")
     assert page.evaluate("CRATE.MX.slots.drums._c.fb.gain.value") == pytest.approx(0.35, abs=0.01)   # untouched: as it was fixed
-    box = page.locator('[data-v="vocals:g0"]').bounding_box()
+    _device(page,'vocals','eq')
+    box = page.locator('[data-v="vocals:eq8Gain"]').bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y - 30); page.mouse.move(x + 25, y - 30)   # up, then right: both mean more
-    page.wait_for_function("CRATE.MX.slots.vocals._c.lo.gain.value>2")                 # heard while dragging
+    page.wait_for_function("CRATE.MX.slots.vocals._c.eq8[0].gain.value>2")                 # heard while dragging
     page.mouse.up()
-    assert page.evaluate("CRATE.MX.slots.vocals.eq[0]") == 6                            # 55 px of 220 for 24 dB
+    assert page.evaluate("CRATE.MX.slots.vocals.eq8[0].gain") == 7.5                            # 55 px of 220 for 24 dB
     # a line under the number shows where it sits (from the middle for a ± value)
-    assert page.evaluate("(()=>{const e=document.querySelector('[data-v=\"vocals:g0\"]');return [e.style.getPropertyValue('--a'),e.style.getPropertyValue('--w')]})()") == ["50.0%", "25.0%"]
+    assert page.evaluate("(()=>{const e=document.querySelector('[data-v=\"vocals:eq8Gain\"]');return [e.style.getPropertyValue('--a'),e.style.getPropertyValue('--w')]})()") == ["50.0%", "25.0%"]
     # ⇧ makes a drag five times finer
+    _device(page,'other','rev')
     box = page.locator('[data-v="other:rev"]').bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
     page.keyboard.down("Shift"); page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x + 20, y); page.mouse.move(x + 60, y); page.mouse.up(); page.keyboard.up("Shift")
@@ -2609,17 +2647,16 @@ def test_effects_are_numbers_under_every_track(site, page):
     page.wait_for_function("(CRATE.MX.slots.other.rev||0)===0")
     page.wait_for_timeout(400)
     assert page.locator("input.trtype").count() == 0
+    _device(page,'vocals','eq')
     page.click('[data-mxrow="vocals"] [data-mxeqon]')
-    page.wait_for_function("Math.abs(CRATE.MX.slots.vocals._c.lo.gain.value)<0.1")
-    assert page.evaluate("CRATE.MX.slots.vocals.eq[0]") == 6 and page.locator('[data-mxrow="vocals"] .trdev[data-dev="eq"].mxoff').count() == 1
+    page.wait_for_function("Math.abs(CRATE.MX.slots.vocals._c.eq8[0].gain.value)<0.1")
+    assert page.evaluate("CRATE.MX.slots.vocals.eq8[0].gain") == 7.5 and page.locator('[data-mxrow="vocals"] .trdev[data-dev="eq"].mxoff').count() == 1
     assert page.evaluate("CRATE.MX.slots.bass.dly") == pytest.approx(0.4)
     assert page.locator('[data-mxrow] input[data-mxeq], [data-mxrow] input[data-mxdly], [data-mxrow] select[data-mxdt], [data-mxrow] input[data-mxrev], [data-mxrow] input[data-mxduck]').count() == 0
     page.set_viewport_size({"width": 1280, "height": 800})
-    for s in ("drums", "bass", "vocals", "other"):                  # every row's effects are inside it, without clicking them
-        r = _box(page, f'[data-mxrow="{s}"]')
-        assert page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trfx .trdev')].every(d=>d.getBoundingClientRect().right<={r['r']}+1)")
+    _chain_in_view(page)
     os = _one_shot(page)
-    assert devs(os) == ["eq", "dly", "rev", "breath", "harm", "trim"] and page.locator(f'[data-mxrow="{os}"] .trfx canvas[data-mxtrim="{os}"]').count() == 1
+    assert devs(os) == sorted(["eq", "dly", "rev", "breath", "harm"])
 
 
 EMOJI = "[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]"
@@ -2646,7 +2683,7 @@ def test_track_header_holds_every_control(site, page):
         shut, more = _box(page, f"{row} .trh [data-mxshut]"), _box(page, f"{row} .trh [data-trmore]")
         assert shut["l"] >= more["r"] and shut["r"] - shut["l"] >= 24, (slot, shut, more)
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     assert page.locator('[data-mxrow="bass"] .trmenu').is_hidden()
     _more(page, "bass")
     menu = page.locator('[data-mxrow="bass"] .trmenu')
@@ -2808,6 +2845,7 @@ def test_a_loop_moves_in_half_bars_with_the_snap_at_half(site, page):
     # a pitch area of half a bar: Shift-drag across two beats of the loop
     a, b = page.evaluate(LINE_X, ["bass", 1.6]), page.evaluate(LINE_X, ["bass", 1.9])
     page.keyboard.down("Shift"); _drag(page, a["x"], b["x"], a["y"]); page.keyboard.up("Shift")
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.id==='bass'", timeout=10000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [0, 8]
     page.keyboard.press("Escape")
@@ -2866,7 +2904,7 @@ def test_a_stem_track_fades_in_and_out(site, page):
     g = page.evaluate(lv)
     assert abs(g[0] - 0.125) < 0.03 and abs(g[1] - 0.5) < 0.03 and abs(g[2] - 0.875) < 0.03 and abs(g[3] - 1) < 1e-3 and abs(g[4] - 1) < 1e-3
     page.wait_for_timeout(700)                                                               # (its own undo step)
-    page.click('[data-mxtrimopen="vocals"]')
+    page.click('[data-tredit="vocals:shape"]')
     assert page.locator('[data-trfade="vocals:in"]').input_value() == "2" and page.inner_text('[data-trfadeo="vocals:in"]') == "2 beats"
     page.evaluate(SLIDE, ['[data-trfade="vocals:out"]', 1])
     page.wait_for_function("CRATE.MX.slots.vocals.fadeout===1")
@@ -2915,11 +2953,11 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
     page.evaluate("CRATE.TR.setLoop('vocals',4,2)")
     page.wait_for_function("CRATE.MX.slots.vocals.bar0===4&&CRATE.MX.slots.vocals.buf&&!CRATE.MX.slots.vocals._loading", timeout=60000)
     page.click('#trview [data-trview="loop"]'); page.wait_for_timeout(200)
-    assert page.locator('[data-mxrow="vocals"] .trfx [data-mxtrimopen="vocals"]').count() == 1    # Shape, after the effects
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
-    page.click('[data-mxtrimopen="vocals"]')
+    assert page.locator('[data-mxrow="vocals"] .tractions [data-tredit="vocals:shape"]').count() == 1    # Shape, after the effects
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    page.click('[data-tredit="vocals:shape"]')
     page.wait_for_selector('canvas[data-mxshape="vocals"]')
-    assert page.get_attribute('[data-mxtrimopen="vocals"][aria-expanded]', "aria-expanded") == "true"
+    assert page.get_attribute('[data-tredit="vocals:shape"][aria-expanded]', "aria-expanded") == "true"
     assert page.get_attribute('[data-trfade="vocals:in"]', "max") == "8" and page.get_attribute('[data-trfade="vocals:in"]', "step") == "0.25"
     mirrored = """()=>{const p=CRATE.MX.slots.vocals,a=p.buf.getChannelData(0),b=p._s.src.buffer.getChannelData(0),n=a.length;
       return b.length===n&&[0.3,0.45,0.5,0.62].every(f=>{const i=Math.floor(f*n);return Math.abs(b[i]-a[n-1-i])<1e-6})}"""
@@ -3015,7 +3053,7 @@ def test_reverse_and_fades_are_steps_of_a_parts_history_and_carry_on(site, page)
     page.wait_for_function("CRATE.TR.has('vocals')&&CRATE.MX.slots.vocals.buf&&!CRATE.MX.slots.vocals._loading", timeout=60000)
     _calls(page, block_prefetch=True)
     back = "(p=>p.buf&&!p._loading&&p._s&&{})(CRATE.MX.slots.vocals)"
-    page.click('[data-mxtrimopen="vocals"]')
+    page.click('[data-tredit="vocals:shape"]')
     page.click('[data-mxback="vocals"]')
     page.wait_for_function(back.format("p.back===true&&p._s.src.buffer!==p.buf"), timeout=60000)
     page.click('[data-mxhist="vocals:-1"]')
@@ -3054,20 +3092,18 @@ def test_a_half_time_loop_snaps_to_every_second_bar(site, page):
 
 
 def test_tracks_fit_the_window(site, page):
-    _kits(site)
-    _mixer(site, page)
-    page.wait_for_function("CRATE.MX.order.length===5&&CRATE.MX.order.every(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf)", timeout=60000)
-    page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    for w, h in ((1512, 857), (1280, 800)):
-        page.set_viewport_size({"width": w, "height": h}); page.wait_for_timeout(200)
-        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.mx,.mx *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
-        assert page.evaluate("[...document.querySelectorAll('.trwave')].map(e=>Math.round(e.getBoundingClientRect().height))") == [58] * 5, w
-        tk = page.evaluate("[...document.querySelectorAll('.trk')].map(e=>Math.round(e.getBoundingClientRect().height))")
-        assert all(x <= 122 for x in tk), (w, tk)                     # no taller than a slot is on main
-    page.set_viewport_size({"width": 1512, "height": 857}); page.wait_for_timeout(200)
-    last = f'[data-mxrow="{page.evaluate("CRATE.MX.order[4]")}"] .trfx'
-    for sel in (".mxtop", "#snbar", last):                         # the top bar, the strip and all five tracks, without scrolling
-        b = _box(page, sel); assert b["t"] >= 0 and b["b"] <= 858, (sel, b)
+    _kits(site);_mixer(site,page)
+    page.wait_for_function("CRATE.MX.order.length===5&&CRATE.MX.order.every(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf)",timeout=60000)
+    page.click('#sncap');page.wait_for_function('CRATE.MX.snaps.length===1')
+    _device(page,'drums',None)
+    for w,h in ((1512,857),(1280,800),(900,650)):
+        page.set_viewport_size({'width':w,'height':h})
+        assert page.evaluate("[...document.querySelectorAll('.trwave')].map(e=>Math.round(e.getBoundingClientRect().height))")==[56,56,56,56,56]
+        assert page.locator('.trdock').count()==1
+        _chain_in_view(page)
+    page.locator('.trk').last.locator('.tractions').scroll_into_view_if_needed()
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+
 
 def test_zoom_and_the_view_switch(site, page):
     _mixer(site, page)
@@ -3094,8 +3130,9 @@ def test_zoom_and_the_view_switch(site, page):
     assert page.evaluate("CRATE.MX.slots.drums._viewMode") == "loop"
     wave.locator('[data-trz="song"]').click()
     assert page.evaluate("CRATE.MX.slots.drums._viewMode") == "song"
-    page.click("#tabS"); page.click("#tabM"); page.wait_for_selector(".trfx")                 # away and back: still there, nothing stuck
-    assert page.locator(".trfx").count() == 4   # the four tracks with parts
+    _device(page,'drums',None)
+    page.click("#tabS"); page.click("#tabM"); page.wait_for_selector(".trdock")                 # away and back: still there, nothing stuck
+    assert page.locator(".trdock").count() == 1   # the four tracks with parts
 
 
 HARM = r"""async () => {
@@ -3190,7 +3227,8 @@ def test_state_saved_before_tracks_still_opens(site, page, bass_harm):
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).v") == 5
     page.evaluate("CRATE.TR.set('bass','harm',50)")
     page.wait_for_function("Math.abs(CRATE.MX.slots.bass._c.hg.gain.value-0.175)<0.01")
-    assert page.locator("[data-mxharm]").count() == 0 and page.locator('[data-mxrow="bass"] .trfx [data-v="bass:harm"]').count() == 1
+    _device(page,'bass',None)
+    assert page.locator("[data-mxharm]").count() == 0 and page.locator('[data-mxrow="bass"] .trdock [data-v="bass:harm"]').count() == 1
 
 
 def test_duplicating_a_track_while_its_loop_renders(site, page):
@@ -3275,6 +3313,7 @@ def test_tops_is_a_track(site, page):
     assert page.evaluate("document.querySelector('[data-mxrow=\"tops\"]').style.getPropertyValue('--trcol').trim()") == "var(--MEL)"
     stems_asked = page.evaluate("__calls.filter(c=>c[0]==='api/stems/render').map(c=>c[1].stem)")
     assert "tops" in stems_asked and "drums" in stems_asked
+    _device(page,'tops',None)
     assert page.evaluate("CRATE.MX.slots.tops.db") == -2 and page.locator('[data-mxduckon="tops"]').count() == 1
     page.select_option("#mxkey", "E")
     page.wait_for_function("!CRATE.MX.slots.tops._loading&&CRATE.MX.info&&CRATE.MX.info.slots.tops")
@@ -3468,8 +3507,13 @@ def test_vocal_duck_audio(page):
 
 def test_vocals_duck_tops_and_other(site, page):
     _kits(site); _mixer(site, page); _roll(page, "drums", 904); _roll(page, "tops", 905)
-    assert page.locator("[data-mxduckon]").count() == 3 and all(page.locator(f'[data-mxduckon="{s}"]').count() == 1 for s in ("bass", "tops", "other"))
-    assert "vocals" in page.inner_text('[data-mxrow="other"] [data-dev="duck"]') and "lows" in page.inner_text('[data-mxrow="bass"] [data-dev="duck"]')
+    for stem in ('bass','tops','other'):
+        _device(page,stem,None)
+        assert page.locator(f'[data-mxduckon="{stem}"]').count()==1
+    _device(page,'other',None)
+    assert 'vocals' in page.inner_text('[data-dev="duck"]')
+    _device(page,'bass',None)
+    assert 'lows' in page.inner_text('[data-dev="duck"]')
     page.wait_for_function("(()=>{const c=id=>CRATE.MX.slots[id]._c;return c('other').vbanded&&!c('other').vducked&&c('tops').vducked&&!c('tops').vbanded&&!c('bass').vducked&&c('bass').ducked&&!c('vocals').vducked})()")
     assert page.evaluate("BLEND.duckDb(CRATE.MX.duck.other)") == 3
     page.click("#mxfx")                                                              # the ducks are not effects
@@ -3484,14 +3528,16 @@ def test_vocals_duck_tops_and_other(site, page):
     page.click("#mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.evaluate("CRATE.TR.set('other','duck',6)")
     assert "dirty" in page.get_attribute("#mxsave", "class") and page.evaluate("BLEND.changed()") is True
+    _device(page,'tops',None)
     page.click('[data-mxduckon="tops"]')
     page.wait_for_function("CRATE.MX.slots.tops._c.vducked===false&&CRATE.MX.duck.tops.on===false")
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.duck.other", timeout=30000)
     assert page.evaluate("[CRATE.MX.duck.other,CRATE.MX.duck.tops]") == [{"on": True, "db": 6}, {"on": False, "db": 3}]
+    _device(page,'other',None)                                                       # (a reload opens no editor)
     for w in (1512, 1280):                                                           # the longer rows still fit
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
-        assert page.evaluate("[...document.querySelectorAll('.trfx,.trfx *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
+        _chain_in_view(page)
 
 
 def test_state_saved_before_the_vocal_duck_uses_its_default(site, page):
@@ -3614,7 +3660,11 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     _mixer(site, page)
     page.wait_for_function("['drums','bass','vocals','other'].every(s=>CRATE.TR.has(s)&&CRATE.MX.slots[s].buf)", timeout=60000)
     _calls(page, block_prefetch=True)
-    assert page.evaluate("[...document.querySelectorAll('[data-mxclean]')].map(b=>b.dataset.mxclean).sort()") == ["other", "vocals"]
+    cleans = []
+    for stem in ('drums', 'bass', 'vocals', 'other'):                                # (each track's own FX editor)
+        _device(page, stem, None)
+        cleans += page.evaluate("[...document.querySelectorAll('[data-mxclean]')].map(b=>b.dataset.mxclean)")
+    assert sorted(cleans) == ["other", "vocals"]
     asked = lambda: page.evaluate("""() => {
         const p = CRATE.MX.slots.other;
         return __calls.filter(([path, args]) => path === 'api/stems/render' &&
@@ -3651,6 +3701,7 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.other.cond===2&&CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=120000)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.other&&CRATE.MX.slots.other.buf", timeout=60000)
+    _device(page, 'other', None)                                                     # (a reload opens no editor)
     assert page.evaluate("CRATE.MX.slots.other.cond") == 2 and page.text_content(btn) == "Clean+"
 
 
@@ -3665,21 +3716,24 @@ def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):
             args.stem === 'bass' && args.track === p.track && args.bar0 === p.bar0).pop()[1].cond || 0;
     }""")
     assert page.evaluate("CRATE.MX.slots.bass.cond") == 1 and asked() == 1
+    _device(page,'bass',None)
     assert page.locator("[data-mxeven]").count() == 1 and page.get_attribute('[data-mxeven="bass"]', "aria-pressed") == "true"
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.cond") == 1
     page.click("#mxfx")
     assert page.evaluate("CRATE.MX.fx===false&&CRATE.MX.slots.bass.cond===1")
+    _device(page,'bass',None)
     assert page.get_attribute('[data-mxeven="bass"]', "aria-pressed") == "true"
     page.click("#mxfx")
     assert page.evaluate("(()=>{const a=CRATE.MX.slots.bass;return BLEND.sameAudio({...a,stem:'bass'},{...a,stem:'bass',cond:undefined})})()") is False
     for w in (1512, 1280):                                                           # the bass row still fits
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
-        assert page.evaluate("[...document.querySelectorAll('[data-mxrow=\"bass\"] .trfx,[data-mxrow=\"bass\"] .trfx *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
+        _chain_in_view(page)
     # what counts as a change: a part with Even has one thing more in its signature; a part without has none (4)
     longer = "(()=>{const s=JSON.parse(CRATE.mxSig()).slots,len=r=>s.find(x=>x[0]===r)[1].length;return len('bass')-len('drums')})()"
     assert page.evaluate(longer) == 1
     page.fill("#mxname", "even"); page.click("#mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.evaluate("window.evenBuffer = CRATE.MX.slots.bass.buf")
+    _device(page,'bass',None)
     page.click('[data-mxeven="bass"]')                                               # off: a new render, and a change
     page.wait_for_function("""() => {
         const p = CRATE.MX.slots.bass;
@@ -3692,10 +3746,12 @@ def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.reload()                                                                    # a part without it stays without it
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.bass&&CRATE.MX.slots.bass.buf", timeout=60000)
+    _device(page,'bass',None)
     assert page.get_attribute('[data-mxeven="bass"]', "aria-pressed") == "false"
     assert "dirty" not in (page.get_attribute("#mxsave", "class") or "")
     # 5. the play-strip view asks for the same render as the mixer
     page.evaluate("window.plainBuffer = CRATE.MX.slots.bass.buf")
+    _device(page,'bass',None)
     page.click('[data-mxeven="bass"]')
     page.wait_for_function("""() => {
         const p = CRATE.MX.slots.bass;
@@ -3724,13 +3780,18 @@ def test_even_bass_prefetch_follows_the_new_role(site, page):
 def test_even_bass_history_keeps_both_renders_of_one_part(site, page):
     _mixer(site, page)
     _roll(page, "bass", 901)
+    _device(page,'bass',None)
     page.click('[data-mxeven="bass"]')
     page.wait_for_function("document.querySelector('[data-mxeven=bass]')?.getAttribute('aria-pressed') === 'false'")
     before = page.evaluate("""() => {
         const {track, bar0, n, k} = CRATE.MX.slots.bass;
         return [track, bar0, n, k];
     }""")
+    # This checks history for the same part; source picking can choose different bars of a song.
+    part=page.evaluate("""() => {const p=CRATE.MX.slots.bass;return {track:p.track,bar0:p.bar0,n:p.n,k:p.k,bars:p.bars,artist:p.artist,title:p.title,cond:1}}""")
+    page.route('**/api/stems/pick',lambda route:route.fulfill(json={'part':part}))
     _roll(page, "bass", 901)
+    page.unroute('**/api/stems/pick')
     assert page.evaluate("""() => {
         const {track, bar0, n, k} = CRATE.MX.slots.bass;
         return [track, bar0, n, k];
@@ -3747,6 +3808,7 @@ def test_new_parts_use_the_octave_and_parts_from_before_the_clipper(site, page):
     _mixer(site, page)
     bass = page.evaluate("CRATE.MX.slots.bass.track")
     _roll(page, "bass", 902 if bass != 902 else 903)
+    _device(page,'bass',None)
     switch = page.locator('[data-mxhk="bass"]')
     assert page.evaluate("CRATE.MX.slots.bass.hk") == "oct"
     assert switch.get_attribute("aria-pressed") == "true"
@@ -3783,11 +3845,12 @@ def test_new_parts_use_the_octave_and_parts_from_before_the_clipper(site, page):
     page.click("#mxplay")
     page.wait_for_function(f"!!{live}", timeout=60000)
     gains(live, "drive")
+    _device(page,'bass',None)
     assert switch.get_attribute("aria-pressed") == "false"
     assert "dirty" not in (page.get_attribute("#mxsave", "class") or "")
     for w in (1512, 1280):
         page.set_viewport_size({"width": w, "height": 800})
-        assert page.evaluate("[...document.querySelectorAll('.trfx,.trfx *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
+        _chain_in_view(page)
     page.click("#sncap")
     page.evaluate("CRATE.TR.set('other','harm',50)")
     page.click("#sncap")
@@ -3816,16 +3879,18 @@ def test_one_shot_uses_octave_harmonics(site, page):
     slot = _one_shot(page)
     p = f"CRATE.MX.slots['{slot}']"
     assert page.evaluate(p + ".hk") == "oct"
+    _device(page,slot,None)
     assert page.get_attribute(f'[data-mxhk="{slot}"]', "aria-pressed") == "true"
     page.evaluate(f"CRATE.TR.set('{slot}','harm',100)")
     page.wait_for_function(f"{p}._hc&&{p}._c.hg.gain.value<0.001&&Math.abs({p}._c.hgo.gain.value-BLEND.HARM.oct.gain)<0.001")
-    page.click(f'[data-mxtrimopen="{slot}"]')
+    page.click(f'[data-tredit="{slot}:shape"]')
     beat = 60 / page.evaluate("CRATE.MX.bpm")
     dur = page.evaluate(p + ".buf.duration")
     fit = next(b for b in (1, 2, 4, 8) if 0.45 < b * beat / dur < 2.4)
     page.select_option(f'[data-mxwarp="{slot}"]', str(fit))
     page.wait_for_function(f"{p}.wbuf&&!{p}._loading", timeout=60000)
     assert page.evaluate(f"async()=>{p}._hc===await BLEND.harmMeasure({p}.wbuf,'oct')")
+    _device(page,slot,None)
     page.click(f'[data-mxhk="{slot}"]')
     page.wait_for_function(f"!{p}.hk&&{p}._hc===null&&Math.abs({p}._c.hg.gain.value-0.35)<0.001")
     # The scheduler must see a freshly dealt one-shot and its compensation together.
@@ -3850,6 +3915,7 @@ def test_one_shot_uses_octave_harmonics(site, page):
 def test_octave_measurement_follows_the_current_part(site, page):
     _mixer(site, page)
     slot = "CRATE.MX.slots.bass"
+    _device(page,'bass',None)
     switch = page.locator('[data-mxhk="bass"]')
     # Hold the first measurement on the old buffer while the mixer handles other input.
     def hold_drive():
@@ -3873,6 +3939,7 @@ def test_octave_measurement_follows_the_current_part(site, page):
 
     hold_drive()
     page.evaluate(f"window.__oldBuf={slot}.buf")
+    _device(page,'bass',None)
     page.click('[data-mxeven="bass"]')
     page.wait_for_function(f"{slot}.buf!==__oldBuf&&!{slot}._loading")
     page.evaluate("releaseDrive()")
@@ -3905,6 +3972,7 @@ def test_octave_toggle_after_snapshot_recall_keeps_other_bars_history(site, page
     page.evaluate(f"CRATE.TR.setLoop('bass',{b},2)")
     page.click('[data-sn="0"]')
     page.wait_for_function(f"{p}.bar0==={a}&&{p}.buf")
+    _device(page,'bass',None)
     page.click('[data-mxhk="bass"]')
     page.wait_for_function(f"!{p}.hk")
     page.click('[data-mxhist="bass:-1"]')
@@ -3920,6 +3988,7 @@ def test_a_trim_drag_goes_on_through_a_redraw(site, page):
     _mixer(site, page)
     slot = _one_shot(page)
     _loaded(page)
+    page.click(f'[data-tredit="{slot}:shape"]')                                       # (the trim is in the Shape editor)
     box = page.locator(f'canvas[data-mxtrim="{slot}"]').first.bounding_box()
     y = box["y"] + box["height"] / 2
     page.mouse.move(box["x"] + 0.3 * box["width"], y); page.mouse.down()
@@ -3945,6 +4014,7 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
       CRATE.TR.set(id,'harm',100);
     }""", slot)
     _loaded(page)
+    page.click(f'[data-tredit="{slot}:shape"]')                                       # (the trim is in the Shape editor)
     canvas = page.locator(f'canvas[data-mxtrim="{slot}"]').first
     canvas.wait_for(state="visible")
     box = canvas.bounding_box()
@@ -4089,6 +4159,7 @@ def test_another_take_of_a_spliced_part_plays_and_keeps_its_cents(site, page):
 def test_other_take_keeps_driven_harmonics_if_render_fails(site, page):
     _mixer(site, page)
     p = "CRATE.MX.slots.other"
+    _device(page,'other',None)
     page.click('[data-mxhk="other"]')
     page.wait_for_function(f"!{p}.hk")
     page.evaluate("""()=>{
@@ -4650,10 +4721,13 @@ def test_drum_duck_audio(page):
 
 def test_drums_duck_other(site, page):
     _kits(site); _mixer(site, page); _roll(page, "drums", 904); _roll(page, "tops", 905)
+    _device(page,'other',None)
     assert page.locator('[data-mxduckon="other"]').count() == 1                      # still one switch
     text = page.inner_text('[data-mxrow="other"] [data-dev="duck"]')
     assert "vocals" in text and "drums" in text
-    assert all("drums" not in page.inner_text(f'[data-mxrow="{s}"] [data-dev="duck"]') for s in ("tops", "bass"))
+    for stem in ('tops','bass'):
+        _device(page,stem,None)
+        assert 'drums' not in page.inner_text('[data-dev="duck"]')
     page.wait_for_function("(()=>{const c=id=>CRATE.MX.slots[id]._c;return c('other').gbanded&&c('other').vbanded&&!c('tops').gbanded&&!c('bass').gbanded})()")
     assert page.evaluate("BLEND.gduckDb(CRATE.MX.duck.other)") == 2
     page.click("#mxfx")                                                              # the ducks are not effects
@@ -4669,16 +4743,19 @@ def test_drums_duck_other(site, page):
     page.evaluate("CRATE.TR.set('other','gduck',0)")                                 # 0 is off, for the drums alone
     page.wait_for_function("(c=>!c.gbanded&&c.vbanded)(CRATE.MX.slots.other._c)")
     page.evaluate("CRATE.TR.set('other','gduck',5)")
+    _device(page,'other',None)
     page.click('[data-mxduckon="other"]')                                            # the one switch turns both off
     page.wait_for_function("(c=>!c.gbanded&&!c.vbanded)(CRATE.MX.slots.other._c)")
+    _device(page,'other',None)
     page.click('[data-mxduckon="other"]')
     page.wait_for_function("(c=>c.gbanded&&c.vbanded)(CRATE.MX.slots.other._c)")
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.duck.other", timeout=30000)
     assert page.evaluate("CRATE.MX.duck.other") == {"on": True, "db": 3, "ddb": 5}
+    _device(page,'other',None)                                                       # (a reload opens no editor)
     for w in (1512, 1280):                                                           # the longer row still fits
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
-        assert page.evaluate("[...document.querySelectorAll('.trfx,.trfx *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
+        _chain_in_view(page)
 
 
 def test_old_mixes_default_to_drum_duck_and_keep_explicit_settings(site, page):
@@ -4828,7 +4905,7 @@ def test_one_shot_plays_backwards_and_in_part(site, page):
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots['%s'].gate['%s']" % (sid, step)) == 0.25
     page.click(sel, modifiers=["Shift"])
     assert page.evaluate(f"Object.keys(CRATE.MX.slots['{sid}'].gate).length") == 0 and page.evaluate(f"CRATE.MX.slots['{sid}'].steps.length") >= 1
-    page.click(f'[data-mxrow="{sid}"] [data-mxtrimopen]')
+    page.click(f'[data-tredit="{sid}:shape"]')
     page.click(f'[data-mxback="{sid}"]')
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].back") is True and "dirty" in page.get_attribute("#mxsave", "class")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots['%s'].back" % sid) is True
@@ -5120,7 +5197,7 @@ def test_favorite_layers_tags_and_put_back(site, page):
     _mixer(site, page)
     page.evaluate("CRATE.api('api/stems/layers',{}).then(r=>Promise.all(r.layers.map(x=>CRATE.api('api/stems/layer_remove',{id:x.id}))))")
     page.reload(); page.click("#tabM"); _loaded(page)
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     assert page.locator('[data-mxfav="bass"] svg').count() == 1 and page.locator('[data-mxnope="bass"] svg').count() == 1
     assert page.get_attribute('[data-mxfav="bass"]', "aria-label") == "Favorite" and "dislike" in page.get_attribute('[data-mxnope="bass"]', "title")
     part = page.evaluate("(({track,bar0,n})=>({track,bar0,n}))(CRATE.MX.slots.bass)")
@@ -5184,7 +5261,7 @@ def test_favorite_layers_tags_and_put_back(site, page):
     h = _box(page, f"{row} .trh")
     assert page.evaluate(f"[...document.querySelectorAll('{row} .trh *')].every(e=>e.getBoundingClientRect().right<={h['r']}+1)")
     page.click("#mxlayersbtn")
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     page.click(f'[data-mxfav="{sid}"]')                                         # (the sample's star goes with it)
     page.wait_for_function("!CRATE.MX.ly.list.some(x=>x.role==='oneshot')")
     page.evaluate("CRATE.mxPlay(false)")
@@ -5289,7 +5366,7 @@ def test_a_pad_track_holds_a_library_pad(site, page):
       AC.createBufferSource=()=>{{const s=mk(),st=s.stop.bind(s),sa=s.start.bind(s);let t0=0;s.start=(w,...a)=>{{t0=w;return sa(w,...a)}};s.stop=w=>{{if(w!=null)stopAt=w-t0;return st(w)}};return s}};
       CRATE.mxPlay(false);CRATE.mxPlay(true);return new Promise(r=>setTimeout(()=>{{AC.createBufferSource=mk;r(stopAt)}},600))}})()""")
     assert got is not None and abs(got - 4 * 2.4) < 0.1
-    page.click(f'[data-mxrow="{sid}"] [data-mxtrimopen]')
+    page.click(f'[data-tredit="{sid}:shape"]')
     page.click(f'[data-mxhold="{sid}"]')
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].hold") is False
 
@@ -5452,11 +5529,12 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.wait_for_function("(p=>p.bar0===2&&p.n===2&&p.buf&&!p._loading)(CRATE.MX.slots.other)", timeout=60000)
     page.click('#trview [data-trview="song"]'); page.wait_for_timeout(300)
     _calls(page, block_prefetch=True)
-    assert page.locator('[data-mxpropen="drums"]').count() == 0 and page.locator('[data-mxpropen="other"]').count() == 1
-    page.click('[data-mxpropen="other"]')                                           # the whole loop
+    assert page.locator('[data-tredit="drums:pitch"]').is_enabled() and page.locator('[data-tredit="other:pitch"]').count() == 1
+    page.click('[data-tredit="other:pitch"]')                                           # the whole loop
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
-    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [0, 32] and "Shift-drag along the waveform" in page.inner_text(".mxprm")
-    page.click('[data-mxpropen="other"]')
+    assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [0, 32] and "Shift-drag along the waveform" in page.text_content(".mxprm")
+    page.click('[data-tredit="other:pitch"]')
     page.wait_for_function("!CRATE.MX.pr")
     e = _edge(page, "other")
     beat = (e["xb"] - e["xa"]) / 8
@@ -5465,11 +5543,13 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.mouse.move(e["xa"] + 7.5 * beat, e["y"], steps=6)
     assert "bar 2.1 to 2.4" in page.inner_text('[data-mxwave="other"] .trtip')
     page.mouse.up(); page.keyboard.up("Shift")
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b,CRATE.MX.slots.other.bar0,CRATE.MX.slots.other.n]") == [16, 32, 2, 2]
     opts = page.evaluate("CRATE.MX.pr.data.options")
     assert any(o["semis"] == 0 for o in opts) and len(opts) >= 2
     s = next(o["semis"] for o in opts if o["semis"])
+    page.click('[data-mxprsuggest]')
     page.click(f'.mxprm [data-mxprpick="{s}"]')
     page.wait_for_function(f"JSON.stringify(CRATE.MX.slots.other.pr)==='[[16,32,{s}]]'")
     page.wait_for_function(f"(p=>p.buf&&!p._loading&&p._key.endsWith('|p16-32{s:+d}'))(CRATE.MX.slots.other)", timeout=60000)
@@ -5478,7 +5558,7 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     assert abs(page.evaluate("CRATE.MX.slots.other.buf.duration") - 2 * 2.4) < 0.01       # as long as without it
     assert page.evaluate("CRATE.MX.slots.other._prx.length") == 1
     page.wait_for_function(f"CRATE.MX.info.slots.other.pr&&CRATE.MX.info.slots.other.pr[0].semis==={s}")
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     page.keyboard.press("Escape"); page.wait_for_timeout(700)
     page.keyboard.press("Meta+z")                                                   # ⌘Z takes the area off, ⌘⇧Z puts it back
     page.wait_for_function("(p=>!p.pr&&p.buf&&!p._loading&&!p._key.includes('|p'))(CRATE.MX.slots.other)", timeout=60000)
@@ -5489,10 +5569,12 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     page.wait_for_function("!CRATE.MX.pr")
     r = page.locator('[data-mxwave="other"]').bounding_box()
     page.mouse.click(e["xa"] + 6 * beat, r["y"] + r["height"] - 4)                  # the band: its menu again
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.a===16&&CRATE.MX.pr.b===32", timeout=30000)
     assert page.evaluate("[CRATE.MX.slots.other.bar0,CRATE.MX.slots.other.n]") == [2, 2]
     page.keyboard.press("Escape")
     # a plain drag moves the loop a bar on; the area keeps its steps
+    e = _edge(page, "other")                                                        # (the row may have moved: a ↶ in its head can wrap it)
     _drag(page, e["xa"] + 0.5 * e["bar"], e["xa"] + 1.5 * e["bar"], e["y"])
     page.wait_for_function(f"(p=>p.bar0===3&&p.n===2&&JSON.stringify(p.pr)==='[[16,32,{s}]]')(CRATE.MX.slots.other)", timeout=30000)
     page.focus('[data-mxwave="other"]'); page.keyboard.press("Shift+ArrowRight")
@@ -5570,9 +5652,10 @@ def test_a_pitch_area_on_a_quarter_step(site, page):
     page.mouse.move(x(9.1), y, steps=10)
     page.wait_for_function(f"(document.querySelector('[data-mxwave=\"{os}\"] .trtip')?.textContent||'').includes('bar 1.3.1½ to 1.3.2¼')", timeout=5000)
     page.mouse.up(); page.keyboard.up("Alt")
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8.5, 9.25]
-    assert "1.3.1½" in page.inner_text(".mxprm .mxprfine") and "⌥" in page.inner_text(".mxprm .mxprhint")
+    assert "1.3.1½" in page.inner_text(".mxprm .mxprfine") and "⌥" in page.text_content(".mxprm .mxprhint")
     page.fill("[data-mxprn]", "12"); page.press("[data-mxprn]", "Enter")
     page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8.5,9.25,12]]'")
     band = page.locator(f'[data-mxrow="{os}"] .mxprb')
@@ -5628,11 +5711,12 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()
     page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6)
     assert "bar 1.3 to 1.4" in page.inner_text(f'[data-mxwave="{os}"] .trtip')   # where the area runs, while dragging
-    page.click(f'[data-mxpropen="{os}"]')                                          # the Pitch button: the whole cycle
+    page.click(f'[data-tredit="{os}:pitch"]')                                          # the Pitch button: the whole cycle
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate(f"[CRATE.MX.pr.a,CRATE.MX.pr.b,16*CRATE.MX.slots['{os}'].n]")[1] == page.evaluate(f"16*CRATE.MX.slots['{os}'].n")
-    assert "Shift-drag" in page.inner_text(".mxprm")
-    page.click(f'[data-mxpropen="{os}"]')                                          # again: closes
+    assert "Shift-drag" in page.text_content(".mxprm")
+    page.click(f'[data-tredit="{os}:pitch"]')                                          # again: closes
     page.wait_for_function("!CRATE.MX.pr")
     # a hit that rings into an area (not held): the part of the sound under the area plays the area's render, from
     # where the sample had got to, at the same speed; then the sample goes on
@@ -5649,7 +5733,8 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert [a1, a2, a3] == [False, True, False] and r1 == r2 == r3                  # the render inside the area only, same speed
     assert abs((t2 - t1) - got["st"]) < 0.01 and abs((t3 - t2) - got["st"]) < 0.01   # on the steps
     assert abs((f2 - f1) - got["st"] * r1) < 0.01 and abs((f3 - f2) - got["st"] * r1) < 0.01   # from where it had got to
-    page.click(f'[data-mxpropen="{os}"]')                                          # a free shift: typed, kept through a redraw, Enter sets it
+    page.click(f'[data-tredit="{os}:pitch"]')                                          # a free shift: typed, kept through a redraw, Enter sets it
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     before = page.evaluate(f"JSON.stringify(CRATE.MX.slots['{os}'].pr||null)")
     page.fill("[data-mxprn]", "-7")
@@ -5681,27 +5766,30 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     y = wave["y"] + wave["height"] / 2
     page.mouse.move(wave["x"] + wave["width"] * 0.52, y); page.mouse.down(); page.wait_for_timeout(80)
     page.mouse.move(wave["x"] + wave["width"] * 0.98, y, steps=12); page.wait_for_timeout(80); page.mouse.up()
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16]
     page.keyboard.press("Escape"); page.wait_for_function("!CRATE.MX.pr")
-    page.click(f'[data-mxtrimopen="{os}"]')                                        # with Shape open, Pitch takes its place
+    page.click(f'[data-tredit="{os}:shape"]')                                        # with Shape open, Pitch takes its place
     page.wait_for_selector(".mxtrimbox")
-    page.click(f'[data-mxpropen="{os}"]')
+    page.click(f'[data-tredit="{os}:pitch"]')
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.locator(".mxtrimbox").count() == 0 and page.locator(".mxprm").is_visible()
     page.click(f'[data-mxrow="{os}"] [data-mxsolo]'); page.click(f'[data-mxrow="{os}"] [data-mxsolo]')   # the track's own controls leave it open
     assert page.locator(".mxprm").is_visible()
     page.click('[data-mxrow="drums"] [data-mxmute]'); page.click('[data-mxrow="drums"] [data-mxmute]')   # and so does mixing another track
     assert page.locator(".mxprm").is_visible()
-    page.click(f'[data-mxtrimopen="{os}"]')                                        # and Shape takes Pitch's
+    page.click(f'[data-tredit="{os}:shape"]')                                        # and Shape takes Pitch's
     page.wait_for_selector(".mxtrimbox")
     assert page.locator(".mxprm").count() == 0
-    page.click(f'[data-mxtrimopen="{os}"]')
+    page.click(f'[data-tredit="{os}:shape"]')
     a, b = step(8), step(15)
     page.keyboard.down("Shift")
     page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2); page.mouse.down()
     page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2, steps=6)
     page.mouse.up(); page.keyboard.up("Shift")
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [8, 16] and page.locator(".mxprm").count() == 1
     assert page.evaluate(f"[CRATE.MX.slots['{os}'].steps,CRATE.MX.slots['{os}'].gate||{{}}]") == [[0], {}]   # the drag set no step
@@ -5710,11 +5798,12 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     fits = [o["fit"] for o in opts if o["fit"] is not None]
     assert all(0 <= f <= 1 for f in fits)                                           # the fit itself, ranked server-side
     s = next(o["semis"] for o in opts if o["semis"])
+    page.click('[data-mxprsuggest]')
     page.click(f'.mxprm [data-mxprpick="{s}"]')
     page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,{s}]]'")
     band = page.locator(f'[data-mxrow="{os}"] .mxprb')
     assert band.count() == 1 and band.inner_text().isascii()
-    assert page.evaluate(f"[...document.querySelectorAll('.trk')].every(e=>!/{EMOJI}/u.test(e.textContent))")
+    assert page.evaluate(f"[...document.querySelectorAll('.trh,.trwave,.tractions')].every(e=>!/{EMOJI}/u.test(e.textContent))")
     assert page.evaluate(f"JSON.parse(localStorage.getItem('dcStems')).slots['{os}'].pr") == [[8, 16, s]]
     # a hit in the area plays at its shift, on top of the track's own semitones and cents
     page.keyboard.press("Escape")
@@ -5732,6 +5821,7 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     # a click on the band opens its menu again: a free number, then clear; ⌘Z brings it back
     page.wait_for_timeout(700)
     page.click(f'[data-mxrow="{os}"] .mxprb')
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&CRATE.MX.pr.a===8&&CRATE.MX.pr.b===16", timeout=30000)
     page.fill("[data-mxprn]", "3"); page.click("[data-mxprfree]")
     page.wait_for_function(f"JSON.stringify(CRATE.MX.slots['{os}'].pr)==='[[8,16,3]]'")
@@ -6543,6 +6633,7 @@ def test_a_pitch_area_on_one_of_two_pieces_of_the_same_bars(site, page):
     page.mouse.move(s["x"] + s["width"] * 0.53, y); page.mouse.down()
     page.mouse.move(s["x"] + s["width"] * 0.97, y, steps=8); page.mouse.up()
     page.keyboard.up("Shift")
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.data&&!CRATE.MX.pr.loading", timeout=30000)
     assert page.evaluate("[CRATE.MX.pr.a,CRATE.MX.pr.b]") == [16, 32]
     assert page.evaluate("CRATE.MX.slots.vocals.cut.length") == 2                       # no piece was dragged
@@ -6556,6 +6647,7 @@ def test_a_pitch_area_on_one_of_two_pieces_of_the_same_bars(site, page):
     assert abs((bb["x"] - sb["x"]) / sb["width"] - 0.5) < 0.02                         # over the second piece
     page.wait_for_function("(()=>{const c=document.querySelector('.mxpcstrip canvas');return c.width>100&&c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===2&&v>150)})()", timeout=10000)
     band.click()
+    _open_pending_pitch(page)
     page.wait_for_function("CRATE.MX.pr&&CRATE.MX.pr.a===16&&CRATE.MX.pr.b===32")
 
 
@@ -6941,6 +7033,50 @@ def test_a_chain_idles_after_its_scheduled_mute_and_wakes_at_once(page):
     assert o == [False, True, False, False]
 
 
+def test_an_fx_order_chain_plays_as_before_and_idles(page):
+    """A track with an FX order and the 8-band EQ: its harmonics and delay are wired in and out where the order puts
+    them (a flat EQ and the first order play exactly as the chain without one), and muted it idles and wakes as any
+    chain does, through a new order while idle and back to no order."""
+    o = page.evaluate("""async () => {
+      const BL = BLEND, sr = 44100, n = sr;
+      const mix = (gain, extra) => ({ gain, eq: [0, 0, 0], send: 0.4, delay: 0.1, fb: 0.4, harm: 1, hk: 'drive', rev: 0, key: false, duck: 0, ...extra });
+      const flat = BL.eq8({ eq: [0, 0, 0] }), out = {};
+      for (const [name, extra] of [['plain', {}], ['ordered', { fxOrder: BL.FX_ORDER, eq8: flat }]]) {
+        const ctx = new OfflineAudioContext(1, n, sr), c = BL.mkChain(ctx, ctx.destination, BL.duckBus(ctx));
+        BL.applyChain(c, mix(1, extra), 0);
+        const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 110; g.gain.value = 0.3;
+        g.gain.setValueAtTime(0, 0.25); o.connect(g); g.connect(c.in); o.start();
+        out[name] = { y: (await ctx.startRendering()).getChannelData(0), hon: c.hon.drive, loop: !!c.loop };
+      }
+      let d = 0, e = 0, tail = 0;
+      for (let i = 0; i < n; i++) { d = Math.max(d, Math.abs(out.plain.y[i] - out.ordered.y[i])); e = Math.max(e, Math.abs(out.plain.y[i])); }
+      for (let i = Math.round(0.3 * sr); i < Math.round(0.5 * sr); i++) tail = Math.max(tail, Math.abs(out.ordered.y[i]));   // (the echoes)
+      // live: muted, it idles; a new order while idle, then woken; then muted, back to no order, woken
+      await AC.resume();
+      const bus = BL.duckBus(AC), tap = AC.createGain(), c = BL.mkChain(AC, tap, bus);
+      const sp = AC.createScriptProcessor(1024, 1, 1), sink = AC.createGain(); sink.gain.value = 0; let lv = 0;
+      sp.onaudioprocess = ev => { const a = ev.inputBuffer.getChannelData(0); let s = 0; for (const x of a) s += x * x; lv = Math.sqrt(s / a.length); };
+      tap.connect(sp); sp.connect(sink); sink.connect(AC.destination);
+      const osc = AC.createOscillator(); osc.frequency.value = 220; osc.connect(c.in); osc.start();
+      const wait = ms => new Promise(r => setTimeout(r, ms)), now = () => AC.currentTime, steps = [];
+      const ord = { fxOrder: BL.FX_ORDER, eq8: flat };
+      BL.applyChain(c, mix(1, ord), now()); await wait(500); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, ord), now()); await wait(1200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, { fxOrder: ['rev', 'dly', 'eq', 'harm', 'spatial', 'duck'], eq8: flat }), now()); await wait(200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(1, { fxOrder: ['rev', 'dly', 'eq', 'harm', 'spatial', 'duck'], eq8: flat }), now()); steps.push([c.idle, 0]); await wait(600); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, {}), now()); await wait(1200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(1, {}), now()); await wait(600); steps.push([c.idle, lv, !!c.ordered]);
+      osc.stop(); c.drop(); sp.disconnect();
+      return { d, e, tail, hon: [out.plain.hon, out.ordered.hon], loop: [out.plain.loop, out.ordered.loop], steps }; }""")
+    assert o["hon"] == [True, True] and o["loop"] == [True, True]
+    assert o["d"] < 1e-3 * o["e"] and o["tail"] > 0.01, o                         # the same sound: harmonics, echoes and all
+    st = o["steps"]
+    assert [x[0] for x in st] == [False, True, True, False, False, True, False], st
+    loud = st[0][1]
+    assert loud > 0.01 and st[1][1] < 1e-4 and st[2][1] < 1e-4 and st[5][1] < 1e-4, st
+    assert st[4][1] > 0.5 * loud and st[6][1] > 0.5 * loud and st[6][2] is False, st
+
+
 def test_audio_buffer_setting(site, page):
     """The audio buffer is a setting by the mixer's FX: stable (the default, a bigger buffer, so a heavy mix has time to
     render) or low latency. A click switches it for the next reload and says so; the page's context then has it."""
@@ -7090,14 +7226,16 @@ def test_breath_knobs_on_a_track(site, page):
     the mix moves it below that; the mix's own breath is not saved until something of it is set."""
     _mixer(site, page)
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath") is None
-    assert page.locator('[data-mxbr="vocals"]').count() == 1 and page.get_attribute('[data-mxbr="vocals"]', "aria-pressed") == "false"
+    _device(page,'vocals',None)
+    assert page.locator('[data-dev="breath"]').count()==1
     assert page.locator("#brdepth").count() == 0
-    page.click('[data-mxbr="vocals"]')
+    _device(page,'vocals',None)
+
     # the open menu is on top of the rows below it (the element at its middle is the menu) and shown unfaded
-    assert page.evaluate("""(()=>{const m=document.querySelector('.brpop'),r=m.getBoundingClientRect(),
+    assert page.evaluate("""(()=>{const m=document.querySelector('.brcontrols'),r=m.getBoundingClientRect(),
       e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!e&&m.contains(e)})()""")
-    assert page.evaluate("getComputedStyle(document.querySelector('.brdev:has(.brpop)')).opacity") == "1"
-    keys = page.evaluate("[...document.querySelectorAll('.brpop [data-v]')].map(e=>e.dataset.v.split(':')[1])")
+    assert page.evaluate("getComputedStyle(document.querySelector('.brdev')).opacity") == "1"
+    keys = page.evaluate("[...document.querySelectorAll('.brcontrols [data-v]')].map(e=>e.dataset.v.split(':')[1])")
     assert keys == ["brhall", "brdist", "brwall", "brwidth", "brvowel", "brshadow"]
     assert page.inner_text('[data-v="vocals:brwall"] output') == "off" and page.inner_text('[data-v="vocals:brwidth"] output') == "100 %"
     page.evaluate("CRATE.TR.set('vocals','brhall',40)")
@@ -7105,7 +7243,7 @@ def test_breath_knobs_on_a_track(site, page):
     assert page.inner_text('[data-v="vocals:brwall"] output') == "1.5 kHz" and page.inner_text('[data-v="vocals:brhall"] output') == "40 %"
     saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath")
     assert saved == {"v": 2, "on": False, "tracks": {"vocals": {"hall": 0.4, "wall": 0.6}}}
-    assert page.get_attribute('[data-mxbr="vocals"]', "aria-pressed") == "true"
+    assert page.locator('[data-v="vocals:brhall"]').count()==1
     # held: the stage at the knobs, its hall in, without the mix breathing
     page.wait_for_function("(s=>s&&s.cv)(CRATE.MX.slots.vocals._c._br)")
     P = page.evaluate("BREATH.now.tracks.vocals")
@@ -7113,8 +7251,9 @@ def test_breath_knobs_on_a_track(site, page):
     assert page.evaluate("!CRATE.MX.slots.bass._c._br")                                # (nothing set on bass)
     # a one-shot or a rack has no shadow (only stem parts have one)
     sid = _one_shot(page)
-    page.click(f'[data-mxbr="{sid}"]')
-    assert page.locator(f'.brpop [data-v="{sid}:brshadow"]').count() == 0 and page.locator(f'.brpop [data-v="{sid}:brhall"]').count() == 1
+    _device(page,sid,None)
+
+    assert page.locator(f'.brcontrols [data-v="{sid}:brshadow"]').count() == 0 and page.locator(f'.brcontrols [data-v="{sid}:brhall"]').count() == 1
     # breathing: the mix's controls, then the knob moves below where it is set, from dry
     page.click("#bron")
     assert page.locator("#brdepth").count() == 1 and page.evaluate("CRATE.MX.breath.on") is True
@@ -7124,7 +7263,8 @@ def test_breath_knobs_on_a_track(site, page):
     P = page.evaluate("BREATH.now.tracks.vocals")
     assert 0 <= P["sub_wet"] <= 0.4 + 1e-9 and P["lp_hz"] >= 1500 - 1
     # the track's breathe off: held at its knobs again
-    page.click('[data-mxbr="vocals"]')
+    _device(page,'vocals',None)
+
     page.click('[data-brbreathe="vocals"]')
     assert page.evaluate("CRATE.MX.breath.tracks.vocals.breathe") is False
     page.wait_for_function("BREATH.now.tracks.vocals&&Math.abs(BREATH.now.tracks.vocals.sub_wet-0.4)<1e-9")
@@ -7152,7 +7292,8 @@ def test_a_duplicated_track_keeps_its_spatial_fx(site, page):
     nid = page.evaluate("CRATE.MX.order[CRATE.MX.order.indexOf('vocals')+1]")
     saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
     assert saved[nid] == saved["vocals"] == {"hall": 0.4, "wall": 0.6}
-    assert page.get_attribute(f'[data-mxbr="{nid}"]', "aria-pressed") == "true"
+    _device(page,nid,None)
+    assert page.inner_text(f'[data-v="{nid}:brhall"] output')=='40 %'
     page.evaluate(f"CRATE.TR.set('{nid}','brhall',10)")
     saved = page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.tracks")
     assert saved[nid]["hall"] == 0.1 and saved["vocals"]["hall"] == 0.4
@@ -7165,10 +7306,12 @@ def test_spatial_modulation_controls(site, page):
     the mix modulates; with no swing the meter shows the track at its knobs; a duplicate keeps them all."""
     _mixer(site, page)
     page.evaluate("CRATE.TR.set('vocals','brhall',40)")
-    page.click('[data-mxbr="vocals"]')
-    assert page.locator(".brpop .brmod").count() == 0 and page.locator("#brpace").count() == 0
+    _device(page,'vocals',None)
+
+    assert page.locator(".brcontrols .brmod").count() == 0 and page.locator("#brpace").count() == 0
     page.click("#bron")
-    assert page.locator(".brpop .brmod").count() == 1
+    assert page.locator(".brcontrols .brmod").count() == 1
+    page.locator('.bradvanced summary').click()
     keys = page.evaluate("[...document.querySelectorAll('.brmod [data-v]')].map(e=>e.dataset.v.split(':')[1])")
     assert keys == ["bramt", "brspd", "brprio"]
     assert [page.inner_text(f'[data-v="vocals:{k}"] output') for k in keys] == ["100 %", "1×", "1×"]

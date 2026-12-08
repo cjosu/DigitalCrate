@@ -11,7 +11,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
   [Drum Racks from songs](#drum-racks-from-songs) · [Drum check](#drum-check)
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
   [mixing and effects](#mixing-and-effects) · [Spatial FX](#spatial-fx) · [the dice and fits](#the-dice-and-fits) ·
-  [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) ·
+  [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) · [drum skipper tracks](#drum-skipper-tracks) ·
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
 - [Search](#search) · [Editing](#editing) · [Taste](#taste) · [Scout](#scout) · [Organizing](#organizing) ·
@@ -146,6 +146,8 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
   track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
 - **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo and
   shifted by the smallest interval to the key.
+  Drag the tempo number up or right to increase it, down or left to decrease it; hold **Shift** for finer changes.
+  Release to apply the tempo. You can still click and type a value; **Esc** cancels a drag.
 - **💾 save** keeps a named combination. Saving under the name of another saved combination, or over one saved again
   elsewhere (another window) since you opened it, asks first. **↺ revert** and **🗑** act on the combination you
   opened; 🗑 asks *sure?*.
@@ -162,7 +164,7 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
 
 ### Tracks and parts
 
-Each track has a header, a waveform and a row of effects. The header shows the stem, the song and the loop's bars.
+Each track has a header, a waveform and stable **Shape / Pitch / FX** buttons. Click a button to open its attached editor; click that same yellow **▾** button to close it. **▸** means closed. Selecting a track does not open an editor automatically. Each layer remembers its last mode and whether you left it open during this session. Escape also closes the editor after canceling an active gesture or text edit. Other tracks keep playing with their settings. Track names support Enter and Space selection. At narrow widths the full-size cards scroll horizontally. The header shows the stem, song and loop's bars.
 Hover over the song for the full name and why that part was picked.
 
 Each track has a number, shown in a small box before its role. It is given when the track is added and kept for the
@@ -182,12 +184,13 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Copy to
     snapshots…** puts the track into other snapshots (see [snapshots](#snapshots-and-the-play-strip)). **Empty this
     track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad** or a
-  **drum rack**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
+- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad**, a
+  **drum rack** or a **drum skipper**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
   Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
   gray to start the loop there. With the waveform focused, **← →** move it and **⇧← ⇧→** shorten or lengthen it.
+  For a splice, plain clicks audition the nearest existing section, drags preserve its pieces, and **← →** select sections.
   The edges snap to whole mixer bars, up to 16. Half-time snaps to every second song bar and double-time takes two
   mixer bars per song bar. The old loop keeps playing until the new one is ready.
   - **Half and quarter bars:** set **Snap** to **½ bar** or **¼ bar** in the track's **⋯** menu. Dragging the loop,
@@ -207,13 +210,10 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 
 ### Mixing and effects
 
-- **Effects** are the same kind of numbers as Pitch and follow as you drag. **EQ** has lo, mid and hi bands at
-  200 Hz, 1 kHz and 5 kHz. Past -6 dB, hi also rolls off the top like a steep low-pass, from out of hearing at -6
-  down to about 1.2 kHz at -12, so a full cut sounds darker, not just quieter. Harmonics go through the EQ with
-  the part, so a cut takes their top off too. **Delay** has time in notes, feedback and amount. **Reverb** sends to the mixer's room,
-  plate or hall, with the type and decay at the top. The dots on EQ, Delay and Reverb turn them on or off and keep
-  their settings. **FX** switches those effects and harmonics together. A muted track costs nothing to play, so a
-  big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
+- **Effects:** open **FX** to edit the track's device cards. Numbers follow as you drag; Shift is finer, click to type, and double-click resets. Device power and editor selection are separate.
+- **EQ Eight** has eight draggable numbered points over the actual response curve. Select a point or its numbered button, then edit Frequency, Gain, Q/Resonance, Type and On below. Bell and shelves use vertical gain; Low cut and High cut move horizontally and use resonance in dB. Shelf Q and cut Gain are unavailable. Shift-drag is finer; Escape cancels a drag. The whole EQ power keeps stored settings. Disabled bands stay selectable; selecting one does not turn it on. Opening the graph preserves legacy audio; the first actual edit carries its original filters into the eight-band state.
+- **Effect order:** drag a card's header grip, or focus it and press Alt+Left/Right. Spatial FX, Harmonics, EQ, Duck, Delay and Reverb can move; Source Even/Clean stays outside the chain. Untouched mixes keep their original Processing/parallel Sends routing. The first committed reorder puts Delay and Reverb into the track's chain as dry-plus-wet inserts; the cards then show **Effect order**. Bypassed devices keep their position. Order and EQ follow saves, snapshots, Layers and undo.
+- **Delay** has time in notes, feedback and amount. **Reverb** uses the mixer's room, plate or hall, with type and decay at the top. Device dots turn power on/off while retaining settings. Global **FX** switches processing and harmonics together; Duck retains its existing independent behavior. A muted track costs nothing to play, so a big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
 - **🛡 stable / ⚡ low latency** (next to FX) sets the audio buffer, from the next reload. Stable, the default, gives a
   heavy mix time to render (on a Mac a buffer that comes late plays as silence); low latency makes pads and keys answer
   quicker. If a mix is too heavy to play in real time, a message says so.
@@ -409,8 +409,46 @@ and through Glue with Drums and Tops.
   with its layer's transition like any other layer, playing its pattern as one loop rendered on the server. For the
   Live set, see [export to Ableton](#export-to-ableton).
 
+### Drum skipper tracks
+
+**＋ add slot → drum skipper** adds a track that hops between loops. It is dealt four drums parts from four songs,
+each one bar long at the mixer's tempo (the whole kit), and a sequence over the bar's sixteen steps saying which
+loop plays on each step. Every loop keeps the mixer's phase, so a step plays its loop from that step's own place in
+the bar: the first beat of one song's drums, then the second beat of another's. The track plays through one chain
+(volume, mute, solo, EQ, delay, reverb and the other effects, under the lane as on every track) and through Glue with
+Drums and Tops.
+
+- **The lane** shows a row a loop: its die and its song at the left, its waveform under the steps, and a light step
+  over the loop that plays there. The loops are level-matched by the loudness of what sounds in them, so a hop
+  never jumps in volume. The line follows playback. A row's **die** deals another loop for that row alone;
+  the track's die deals them all.
+- **Steps** behave as a step sequencer's. Click an empty step to have that loop play there; click a step to select
+  it (**⇧-click** or **⌘-click** for more, or drag across empty steps); drag a step to another loop, or along the bar,
+  and the selection moves with it; double-click a step, or press **Backspace** or **Delete** with the lane focused,
+  to take it out (a rest: nothing plays there); **Esc** drops the selection; the arrow keys nudge it.
+- **The stem** it skips between is the first select in the header: **drums** (the whole kit), **drums (low)** (the
+  kit without its tops, from songs that have Tops), **tops**, **bass**, **vocals** or **other**. Changing it deals new loops of that stem and keeps the sequence. Pitched loops are shifted
+  to the mixer's key, bar by bar, like a track's part, and follow the key when it changes.
+- **loops** sets how many it hops between (1 to 8): more are dealt at once; with fewer, the last ones go. The **×**
+  on a row takes that loop out. Either way the steps that lose their loop go to the loops that stay, so the density
+  holds. **1/8**, **1/16** and **1/32** set the step size; the sequence is kept as closely as it can be.
+- **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
+  loop again. **run** is the range randomize draws from: **1 – 3** means a run stays on one loop for one to three
+  steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
+- **The die** and **all** deal new loops and keep the sequence (**Keep on "all"** keeps the loops). **↶ ↷** go back
+  through the loops it had, and **⌘Z** undoes a step edit.
+- Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the loops and the sequence. In **▶ play
+  strip** it plays as one loop rendered on the server, and in the Live set it is an audio clip, like a rack as audio.
+
 ### Shaping and splicing
 
+- **Draw another loop:** **⌘-drag** (or **Ctrl-drag**) across a stem's waveform. It adds a section to the existing
+  splice without opening an editor. Whole-bar Snap draws whole bars; the finer Snap settings draw half bars.
+  **Esc** cancels. The numbered chips above the waveform show the sections in playback order; drag them to reorder.
+- **Repeat loop / Follow order:** click a section's chip to audition it repeatedly. **Follow order** lets that
+  section finish, then continues through the following sections and wraps back to the first. This repeat-one
+  audition is temporary: saved mixes, snapshots, Layers and exports keep the full section order. The original
+  splice editor below still provides section lengths, repeats, reverse, stretch, rests and crossfades.
 - **Splice pieces…** (in **⋯**) builds the part from pieces of its song played one after the other.
   - Set each piece's bar and length (whole bars; ½ and 1½ are in the menu, and 12.5 as a bar means the middle of
     bar 12). Add one with **＋ piece** or by **⌥-clicking** the waveform (**⌥⇧** for a half bar), drag a block to
@@ -421,7 +459,7 @@ and through Glue with Drums and Tops.
     from in the same color, and the play line goes through them in turn.
   - **Crossfade** blends every join (and where the loop comes round): each piece runs on a moment into its song,
     fading out under the next.
-  - Moving the loop, or **one stretch again**, drops the splice.
+  - **One stretch again** explicitly replaces the splice with one continuous loop.
 - **Play it as a one-shot** (in **⋯**) turns the part into a one-shot track: the same audio, placed on steps of a
   cycle (it starts as once, then a rest of the same length), with a one-shot's trim, fades and warp. ↶ brings the
   loop back.
@@ -484,10 +522,10 @@ and through Glue with Drums and Tops.
     shift gets its own render, which plays as soon as it has come.
   - The fit tint under the bars and the other tracks' fit follow the areas. A new sample from the die drops them
     (another sample has another chord); a shorter cycle cuts them; undo, snapshots, duplicates and saves keep them.
-- **Pitch areas on Bass, Vocals and Other tracks.**
+- **Pitch areas on Bass, Vocals and Other tracks.** Pitch shifts notes higher or lower while keeping the tempo. It opens the attached editor with Semitones/Cents fields and Apply first; **Suggested shifts** reveals the ranked choices, with **all** showing every shift.
   - **Pitch** (at the end of the track's effects row) opens the choices for the whole loop. For a part only,
-    **Shift-drag** along the waveform inside the loop, snapped to beats (Shift-click: one beat); a plain drag still
-    moves the loop.
+    **Shift-drag** along the waveform inside the loop, snapped to beats (Shift-click: one beat); a plain drag
+    moves a single loop and preserves a splice.
   - The choices are every shift from -12 to 12, named by where the chord the area's bars hold most lands (an area
     across a chord change names them all; they move together), scored with the same fit as **Best fits**.
   - The part is rendered again with the area at its pitch, the same length, with a 30 ms crossfade at each edge; the
@@ -532,7 +570,7 @@ and through Glue with Drums and Tops.
   **master** moves them all. Fully on the right snapshot, the arrow moves the view on. **auto** holds each snapshot
   (**hold**: 4, 8 or 16 bars, saved with the mix; 8 for a mix saved before it), makes the transition over its bars
   and moves on by itself. The design is in [docs/plans/blend.md](plans/blend.md).
-- Every track plays in the strip: stem parts, drum racks, and one-shot, vocal one-shot and pad tracks, each as it
+- Every track plays in the strip: stem parts, drum racks, drum skippers, and one-shot, vocal one-shot and pad tracks, each as it
   plays in the mixer (steps, hold, trim, warp, fades, pitch areas, level and effects). A one-shot or pad track counts
   as changed between two snapshots when anything on it differs, its level, EQ or reverb included, so it gets a
   transition of its own; when nothing differs it plays on through the move without starting again.
@@ -608,9 +646,9 @@ its track's number. The menus before the button, after **Live set**, choose the 
     harmonics, and the message after the export says how many snapshots that leaves out (**effects rendered** keeps
     them). **As the strip plays** instead puts such a part on a second track set its way, except a layer that stays
     into the next snapshot, which keeps its first settings (the message says which).
-  - **effects rendered** writes EQ, delay and reverb into each part's audio exactly as you hear them here, the
+  - **effects rendered** writes EQ, delay and reverb into each part's audio, the
     echoes and reverb wrapped round the loop, each snapshot with its own settings. Nothing to change in Live, and no
-    harmonics, glue or master.
+    glue or master. Ordered tracks additionally render their harmonics in the chosen order. Ordered rendered export explicitly rejects active Spatial FX or Duck rather than dropping them; bypass ineffective stages or use native Live devices.
   - **dry**, or FX switched off, leaves them out. The ducks and the blends between snapshots are not exported.
 - **Spatial FX** comes along with **effects as Live devices**: each track with a Spatial FX knob set gets a
   Spatial FX EQ (EQ Eight), Submerge (Hybrid Reverb playing the dark hall, for Hall) and a Spatial FX Utility
@@ -618,7 +656,7 @@ its track's number. The menus before the button, after **Live set**, choose the 
   arrangement, they are automated over the run, and a track with a shadow gets a **Shadow** track beside it. Scenes
   have no timeline: a scenes-only set has the knobs held, and no Spatial FX at all while the mix modulates (with
   **both** or **as the strip plays**, the scenes play through the Arrangement's automation). Effects
-  rendered or dry leave Spatial FX out. Not yet checked against a bounce in Live.
+  dry leaves Spatial FX out. Legacy rendered export retains its earlier Spatial limitation; ordered rendered export reports an error when it would omit active Spatial FX. Native ordered export maps the representable device blocks and EQ8, with its Duck limitation reported in the export result. Native mapping is not a sample-identical bounce in Live.
 - Named snapshots name the scenes and locators: a snapshot called *Drop* is the scene *Drop* and the locator *Drop*
   (*Intro › Drop* for the transition into it); one without a name keeps its letter.
 - **Fades** become a Utility first on the track and, on each of its clips, an envelope on the Utility's Gain (Clip

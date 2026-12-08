@@ -1,4 +1,4 @@
-"""One-shot loops and drum racks rendered to audio: shot_source, oneshot_warp, oneshot_loop, rack_*."""
+"""One-shot loops, drum racks and drum skippers rendered to audio: shot_source, oneshot_warp, oneshot_loop, rack_*, skip_*."""
 import hashlib
 import json
 from pathlib import Path
@@ -289,6 +289,103 @@ def rack_render(p, bpm):
     core.CACHE.mkdir(parents=True, exist_ok=True)
     with _cache_output(out) as tmp:
         rack_loop(q, bpm, tmp)
+    return out
+
+
+SKIP_KEYS = ("from", "loops", "seq", "res", "n")
+SKIP_GATE, SKIP_TARGET, SKIP_MAX_GAIN, SKIP_PEAK = 10 ** (-50 / 20), 0.07, 6.0, 0.95
+
+
+def skip_gain(y):
+    """The gain that levels one of a skipper's loops with the others: the loudness of what sounds (samples above
+    -50 dBFS, so a sparse loop is not boosted for its gaps, as the sketchpad levels its lanes) brought to 0.07 RMS,
+    at most x6, the peaks held under 0.95. The page's skLoopGain is the same, so the mixer and this render agree."""
+    a = np.abs(y)
+    m = a > SKIP_GATE
+    rms = float(np.sqrt(np.mean(y[m].astype(np.float64) ** 2))) if m.any() else 0.05
+    return float(min(SKIP_MAX_GAIN, SKIP_TARGET / max(rms, 1e-4), SKIP_PEAK / max(float(a.max()), 1e-9)))
+SKIP_XF = 0.004   # (seconds: the crossfade at each step's edges; two steps on one loop sum to the loop itself)
+
+
+def _skip_shape(p):
+    """A skipper part's cycle: (bars, steps a bar, loops [{track, bar0, n, k, semis}], seq, the loops' stem)."""
+    n = max(1, int(p.get("n") or 1))
+    res = max(1, int(p.get("res") or 16))
+    loops = [{k: (x or {}).get(k) for k in ("track", "bar0", "n", "k", "semis")} for x in p.get("loops") or ()]
+    return n, res, loops, list(p.get("seq") or ()), str(p.get("from") or "drums")
+
+
+def skip_loop(p, bpm, out):
+    """A drum skipper's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
+    place (a drums part rendered whole at the tempo, n bars long) as a slice with 4 ms linear fades at both ends,
+    reaching 2 ms past the step each side, summed (wrapping round the loop). Two steps on one loop sum to the loop
+    itself; a hop is a crossfade; a rest (-1, an index with no loop, anything else) adds nothing. A loop that cannot be
+    rendered is silence. Stereo float32 WAV at the library's rate. -> beats"""
+    import soundfile as sf
+    n, res, loops, seq, frm = _skip_shape(p)
+    beats = n * 4
+    N = int(round(beats * 60.0 / float(bpm) * C.SR))
+    steps = n * res
+    mix = np.zeros((2, N), np.float32)
+    X = max(2, int(round(SKIP_XF * C.SR)))
+    up = ((np.arange(X) + 0.5) / X).astype(np.float32)
+    down = (1 - up).astype(np.float32)
+    audio = {}
+
+    def loop_of(i):
+        if i not in audio:
+            y = None
+            try:
+                q = loops[i]
+                f = render(q["track"], "drums" if frm == "low" else frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0),
+                           q.get("k") or 1, with_tops=False if frm == "drums" else None)   # (low: the drums without their tops)
+                y, _ = sf.read(str(f), dtype="float32", always_2d=True)
+                y = np.ascontiguousarray(y.T)
+                if y.shape[0] == 1:
+                    y = np.repeat(y, 2, 0)
+                y = y[:2]
+                if not y.shape[1]:
+                    y = None
+                else:
+                    y = (y * skip_gain(y)).astype(np.float32)   # level-matched with the other loops
+            except (FileNotFoundError, KeyError, OSError, TypeError, ValueError, IndexError, RuntimeError):
+                y = None
+            audio[i] = y
+        return audio[i]
+
+    for s in range(steps):
+        i = seq[s] if s < len(seq) else None
+        if isinstance(i, bool) or not isinstance(i, (int, np.integer)) or not 0 <= i < len(loops):
+            continue
+        y = loop_of(int(i))
+        if y is None:
+            continue
+        a, b = int(round(s * N / steps)), int(round((s + 1) * N / steps))
+        lo, hi = a - X // 2, b - X // 2 + X
+        idx = np.arange(lo, hi)
+        if hi - lo > N:
+            continue
+        seg = np.take(y, idx, axis=1, mode="wrap").copy()
+        w = np.ones(hi - lo, np.float32)
+        w[:X] = up
+        w[-X:] *= down
+        mix[:, idx % N] += seg * w
+    sf.write(str(out), np.clip(mix, -1, 1).T, C.SR, subtype="FLOAT")
+    return beats
+
+
+def skip_render(p, bpm):
+    """A drum skipper slot's cycle as one loop at bpm (skip_loop), cached by what it plays: the play strip plays it, as it
+    plays the other parts' rendered loops. -> the WAV"""
+    n, res, loops, seq, frm = _skip_shape(p)
+    q = {"from": frm, "loops": loops, "seq": seq, "res": res, "n": n}
+    h = hashlib.sha1(json.dumps([q, float(bpm)], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    out = core.CACHE / f"sk-{h}.wav"
+    if out.exists():
+        return out
+    core.CACHE.mkdir(parents=True, exist_ok=True)
+    with _cache_output(out) as tmp:
+        skip_loop(q, bpm, tmp)
     return out
 
 

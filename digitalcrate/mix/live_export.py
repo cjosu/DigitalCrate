@@ -11,13 +11,13 @@ from .core import DRUM_ROLES
 from .prep import library
 from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
 from .fits import info
-from .strip import section_label, section_name
-from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell
+from .strip import _skip_plays, section_label, section_name
+from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell, skip_loop
 
 
 # ---------------------------------------------------------------- to Ableton Live (docs/plans/mashup-ableton.md)
 
-ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", rack="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
+ROLE_CAT = dict(pad="Pads & Atmospheres", drums="Percussion", tops="Percussion", rack="Percussion", skip="Percussion", bass="Bass & Sub", vocals="Vocals", other="Chords & Keys", oneshot="Vocal Atmospheres")
 
 
 def _copy_fresh(src, g):
@@ -153,8 +153,13 @@ def _export_fx(p):
     """A slot's effects as the Live set takes them: {eq, eq_on, delay, send, dry} with only what is in use.
     dry: what the Delay device leaves of the dry sound (made up in the clip's gain)."""
     out = {}
+    from .. import mixfx
+    if p.get("eq8") is not None:
+        out["eq8"], out["eq_on"] = mixfx.eq8_bands(p["eq8"]), p.get("eqOn") is not False
+    if p.get("fxOrder") is not None:
+        out["fxOrder"] = mixfx.fx_order(p["fxOrder"])
     eq = [float(g or 0) for g in (list(p.get("eq") or []) + [0, 0, 0])[:3]]
-    if any(eq):
+    if any(eq) and "eq8" not in out:
         out["eq"], out["eq_on"] = eq, p.get("eqOn") is not False
     amount = float(p.get("dly") or 0)
     if amount > 0 and p.get("dlyOn") is not False:
@@ -286,6 +291,30 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     mode = {True: "live", False: "dry", None: "dry"}[effects] if isinstance(effects, (bool, type(None))) else effects
     if mode not in ("rendered", "live", "dry"):
         raise ValueError(f"unknown effects {effects!r}: rendered, live or dry")
+    ordered = [(sec, sid, p) for sec in sections for sid, p in (sec.get("slots") or {}).items()
+               if p and p.get("fxOrder") is not None]
+    if mode == "rendered" and ordered:
+        from . import breath as BRm
+        br_cfg = BRm.config(breath)
+        roles = dict(BRm.run_tracks(sections))
+        for sec, sid, p in ordered:
+            role = roles.get(sid, p.get("stem", sid))
+            if BRm.moving(BRm.track(br_cfg, sid, role)):
+                raise ValueError(f"Ordered rendered export cannot render active Spatial FX on {sid}. Use effects as Live devices, or reset that track's Spatial FX.")
+            d = (sec.get("duck") or {}).get(sid) or {}
+            # A configured duck is silent without an audible key source in this snapshot.
+            slots = sec.get("slots") or {}
+            solo = any(q and q.get("solo") for q in slots.values())
+            keys = {roles.get(i, q.get("stem", i)) for i, q in slots.items()
+                    if q and not q.get("mute") and (not solo or q.get("solo"))}
+            vocal = "vocals" in keys
+            drum = bool(keys & {"drums", "tops"})
+            depth = float(d.get("db", 3))
+            active = ((role == "bass" and "drums" in keys and depth > 0)
+                      or (role in ("tops", "other") and vocal and depth > 0)
+                      or (role == "other" and drum and float(d.get("ddb", 3)) > 0))
+            if d.get("on") is not False and active:
+                raise ValueError(f"Ordered rendered export cannot render active Duck on {sid}. Switch Duck off on that track, or choose dry export. Live devices retain the documented Duck limitations.")
     fx_note = None
     if mode == "live":
         from .. import als as _als
@@ -336,6 +365,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     rev_decay = (reverb or {}).get("decay")
     used = dict(eq=set(), delay=set(), reverb=set())
     ir_ = []
+    rendered_harmonics = set()
 
     def baked(f, p, sid):
         """The part's file with this slot's effects rendered in (f itself when it has none in use)."""
@@ -344,16 +374,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         fx = _export_fx(p)
         if fx.get("eq_on") is False:
             fx.pop("eq", None)
+            fx.pop("eq8", None)
         on = mixfx.in_use(fx)
-        if not any(on.values()):
+        if p.get("fxOrder") is not None and float(p.get("harm") or 0) > 0:
+            rendered_harmonics.add(sid)
+            fx["harm"] = dict(amount=max(0.0, min(1.0, float(p["harm"]))), kind="oct" if p.get("hk") == "oct" else "drive", up=bool(p.get("hup")))
+        if not any(on.values()) and not fx.get("harm"):
             return f
         for k_, v in on.items():
             if v:
                 used[k_].add(sid)
         # (keyed by the part's own audio too: a pattern, sample or area changed under the same effects is a new file)
-        sig = json.dumps([fx.get("eq") if on["eq"] else None, fx.get("delay") if on["delay"] else None,
-                          [fx.get("send"), rev_kind, rev_decay] if on["reverb"] else None, float(bpm), _digest(f)],
-                         sort_keys=True)
+        sig = json.dumps([fx, rev_kind, rev_decay, float(bpm), _digest(f)], sort_keys=True)
         g = f.with_name(f"{f.stem} fx{hashlib.sha1(sig.encode()).hexdigest()[:8]}.wav")
         if not g.exists():
             y, sr = sf.read(str(f), dtype="float32", always_2d=True)
@@ -367,7 +399,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             return None
         fx_ = _export_fx(p_)
         if fx_.get("eq_on") is False:   # (an EQ switched off sounds as none)
-            fx_.pop("eq"); fx_.pop("eq_on")
+            fx_.pop("eq", None); fx_.pop("eq8", None); fx_.pop("eq_on")
         return json.dumps([fx_, max(0.0, min(1.0, float(p_.get("harm") or 0))) if "harmonics" in extras else 0,
                            p_.get("hk") == "oct"], sort_keys=True)
     if layout not in ("session", "arrangement", "both", "strip"):
@@ -501,6 +533,18 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                         f = g
                 ar = []
                 label = f"{p.get('artist', '')} — {p.get('title', '')} (drum rack)"
+            elif role == "skip":  # a drum skipper: its cycle as one loop (always audio, whatever racks says)
+                if not _skip_plays(p):
+                    continue
+                f = parts / (_safe(f"Drum skipper - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
+                beats = skip_loop(p, bpm, f)
+                if mode == "rendered":
+                    g = baked(f, p, sid)
+                    if g != f:
+                        f.unlink(missing_ok=True)
+                        f = g
+                ar = []
+                label = f"{p.get('artist', '')} — {p.get('title', '')} (drum skipper)"
             elif p.get("track") is not None and int(p["track"]) in lib:
                 m = lib[int(p["track"])]
                 k, n = float(p.get("k") or 1), int(p.get("n") or 4)
@@ -540,7 +584,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             db = float(p.get("db") or 0)
             if tk not in tracks:
                 order.append(tk)
-                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
+                tracks[tk] = dict(label={"oneshot": "One-shot", "vox": "Vocal shot", "rack": "Drum rack", "skip": "Drum skipper"}.get(role, role.capitalize()), category=ROLE_CAT.get(role),
                                    volume=10 ** (db / 20), db=db, drums=role in DRUM_ROLES, clips=[], names=set(),
                                    mute=sid in off_all, solo=sid in solo, lane=lanes[si, sid] if plan else 0,
                                    tag=track_tag(nums, sid, lanes[si, sid] if plan else 0), **(_export_fx(p) if effects else {}))
@@ -569,7 +613,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
             # (both curves measured in Live); one after the other, the two make-ups multiply)
             from ..als import series_makeup
-            makeup = series_makeup(tr.get("delay"), dict(wet=REVERB_WET * tr["send"], level=_live_reverb(rev_kind, rev_decay)[1]) if tr.get("send") else None)
+            makeup = 1.0 if tr.get("fxOrder") is not None else series_makeup(tr.get("delay"), dict(wet=REVERB_WET * tr["send"], level=_live_reverb(rev_kind, rev_decay)[1]) if tr.get("send") else None)
             if tr.get("harm"):  # a shaper must get the part at its own level: the make-up goes after it, on the rack's chains
                 if "made_up" not in tr["harm"]:
                     tr["harm"]["gain"] *= makeup
@@ -581,7 +625,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 sp = plan["spans"][si, sid]
                 tr["clips"][-1].update(start=sp["start"], end=sp["end"], offset=sp["start"] % beats, span=sp)
             if "shadow" in (br_auto.get(sid) or {}).get("fx", ()) and p.get("track") is not None and f is not None \
-                    and role not in ("oneshot", "vox", "pad", "rack") and int(p["track"]) in lib:
+                    and role not in ("oneshot", "vox", "pad", "rack", "skip") and int(p["track"]) in lib:
                 import soundfile as sf
                 sh = BRm.shadow_render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
                                        xf=p.get("xf") or 0, pr=ar or None)
@@ -695,7 +739,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     for t_ in out_tracks:
         (t_.get("harm") or {}).pop("made_up", None)
     if "glue" in extras and glue:
-        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops", "rack") and sid in tracks]
+        members = [sid for sid in order if roles_of.get(sid) in ("drums", "tops", "rack", "skip") and sid in tracks]
         if members:  # a group's tracks sit together, after their group track: the tops move up beside the drums
             at = order.index(members[0])
             order[:] = [s_ for s_ in order[:at] if s_ not in members] + members + [s_ for s_ in order[at:] if s_ not in members]
@@ -717,8 +761,12 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         written["harmonics"] = sum(1 for t_ in out_tracks if t_.get("harm"))
     als = write_mashup(dest, set_name, out_tracks, float(bpm), plan["end"] if plan else len(sections) * bars * 4, locators, scenes=scenes,
                        arrangement=layout != "session", groups=groups, main=main)
-    fx = dict(mode=mode, eq=sum(1 for t in out_tracks if t.get("eq")), delay=sum(1 for t in out_tracks if t.get("delay")),
+    fx = dict(mode=mode, eq=sum(1 for t in out_tracks if t.get("eq") or t.get("eq8")), delay=sum(1 for t in out_tracks if t.get("delay")),
               reverb=sum(1 for t in out_tracks if t.get("send"))) if mode == "live" else dict(mode=mode, **{k_: len(v) for k_, v in used.items()})
+    if rendered_harmonics:
+        fx["extras"] = dict(harmonics=len(rendered_harmonics))
+    if ordered and mode == "live":
+        fx_note = (fx_note + "; " if fx_note else "") + "Ordered insert devices; Duck retains Live export limitations (not the mixer's cross-track envelopes)."
     if fx_note:
         fx["note"] = fx_note
     if fx_lost:   # (each track's devices are set from the first snapshot it plays in)

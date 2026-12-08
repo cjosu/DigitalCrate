@@ -90,6 +90,39 @@ def eq_filters(gains, sr):
     return out + [biquad("lowpass", sr, hz, q=EQ_LP_Q_DB)] * 2 if hz and hz < sr / 2 else out   # (Web Audio: 1 at Nyquist)
 
 
+# Optional EQ Eight and ordered insert routing. Missing keys keep the original channel.
+FX_ORDER = ("spatial", "harm", "eq", "duck", "dly", "rev")
+EQ_TYPES = ("lowshelf", "peaking", "highshelf", "lowpass", "highpass")
+
+
+def fx_order(order):
+    """Unique supported devices, completing a partial order with the default tail."""
+    return list(dict.fromkeys([x for x in (order if isinstance(order, list) else []) if x in FX_ORDER] + list(FX_ORDER)))
+
+
+def eq8_bands(bands):
+    """Eight validated Web Audio bands. Pass-filter Q is in dB; peaking Q is linear."""
+    def number(value, default, lo, hi):
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = default
+        return max(lo, min(hi, value)) if np.isfinite(value) else default
+    out = []
+    for i in range(8):
+        b = bands[i] if isinstance(bands, list) and i < len(bands) and isinstance(bands[i], dict) else {"on": False}
+        kind = b.get("type") if b.get("type") in EQ_TYPES else "peaking"
+        out.append(dict(type=kind, hz=number(b.get("hz"), 1000, 20, 20000), gain=number(b.get("gain"), 0, -15, 15),
+                        q=number(b.get("q"), 1, -12 if kind in ("lowpass", "highpass") else 0.1,
+                                 24 if kind in ("lowpass", "highpass") else 18), on=b.get("on") is not False))
+    return out
+
+
+def eq8_filters(bands, sr):
+    return [biquad(b["type"], sr, min(b["hz"], sr / 2 - 1e-6), q=b["q"], gain=b["gain"])
+            for b in eq8_bands(bands) if b["on"]]
+
+
 def delay_seconds(note, bpm):
     return min(MAX_DELAY, 240.0 / float(bpm) * NOTES.get(note, 1 / 8))
 
@@ -100,8 +133,8 @@ def responses(n, sr, bpm, fx, ir=None):
     fx: {eq: [3 dB], delay: {note, feedback, amount}, send: reverb amount}, each optional. ir: (2, m) at sr."""
     z1 = np.exp(-2j * np.pi * np.arange(n // 2 + 1) / n)
     E = np.ones(len(z1), complex)
-    if fx.get("eq") and any(fx["eq"]):
-        for ba in eq_filters(fx["eq"], sr):
+    if fx.get("eq8") is not None or (fx.get("eq") and any(fx["eq"])):
+        for ba in (eq8_filters(fx["eq8"], sr) if fx.get("eq8") is not None else eq_filters(fx["eq"], sr)):
             E = E * _resp(ba, z1)
     wet = np.zeros((2, len(z1)), complex)
     d = fx.get("delay")
@@ -144,13 +177,30 @@ def channel(y, sr, bpm, fx, ir=None):
     if y.shape[0] == 1:
         y = np.repeat(y, 2, 0)
     n = y.shape[1]
+    if fx.get("fxOrder") is not None:
+        original = y.copy()
+        for effect in fx_order(fx["fxOrder"]):
+            if effect == "harm" and fx.get("harm"):
+                amount = fx["harm"]["amount"]
+                y = y + amount * harm_path(y, sr, fx["harm"].get("kind", "drive"))
+            elif effect == "eq":
+                y = channel(y, sr, bpm, {k: fx[k] for k in ("eq", "eq8") if k in fx})
+            elif effect == "dly" and fx.get("delay"):
+                y = channel(y, sr, bpm, {"delay": fx["delay"]})
+            elif effect == "rev" and fx.get("send"):
+                y = channel(y, sr, bpm, {"send": fx["send"]}, ir)
+        # The live fader's compensation is measured on the original source, independent of insert order.
+        h = fx.get("harm")
+        if h and not h.get("up"):
+            y = y * harm_comp(original, harm_path(original, sr, h.get("kind", "drive")), h["amount"])
+        return np.asarray(y, np.float32)
     dry, wet = responses(n, sr, bpm, fx, ir)
     return np.fft.irfft(np.fft.rfft(y, axis=1) * (dry + wet), n, axis=1).astype(np.float32)
 
 
 def in_use(fx):
     """Which of a slot's effects change the sound: {eq, delay, reverb} -> bool"""
-    return dict(eq=bool(fx.get("eq") and any(fx["eq"])), delay=bool(fx.get("delay") and float(fx["delay"].get("amount") or 0) > 0),
+    return dict(eq=bool(any(b["on"] for b in eq8_bands(fx["eq8"])) if fx.get("eq8") is not None else fx.get("eq") and any(fx["eq"])), delay=bool(fx.get("delay") and float(fx["delay"].get("amount") or 0) > 0),
                 reverb=float(fx.get("send") or 0) > 0)
 
 
