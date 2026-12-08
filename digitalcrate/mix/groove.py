@@ -32,28 +32,39 @@ DELTA = 0.03       # peak picking's threshold over the local mean (librosa's 0.0
 OFF_GRID = 0.45    # a hit further than this share of a 16th from its slot is off the grid (a roll, a triplet)
 LEAST = 8          # bars with hits a groove needs
 NEAR = 0.08        # conf: a slot-bar within this of the profile follows it
-STRONG = 0.1       # a hit this strong (of its bar's loudest) is a bar's own anchor at render: a cut lands on its attack
 STEADY = 0.5       # under this conf, render follows the profile alone (no bar-by-bar wobble)
 SCALE_BARS = 4     # bars: hits are picked against the loudest moment this near, not the song's loudest
 SCALE_FLOOR = 0.1  # a passage quieter than this share of the song's loudest keeps the song's scale (its noise is not hits)
-VERSION = 2        # of the onsets and the groove: a song whose groove is older is read again by groove_up
+VERSION = 3        # of the onsets and the groove: a song whose groove is older is read again by groove_up (3: attacks at
+#                    the steepest rise; slots against the song's own grid)
 
 
 def _attack(mono, a, b, sr):
-    """The sample where a hit starts inside [a, b): the first above a quarter of the peak, backed up while it is
-    above 3% of it (at most 5 ms)."""
+    """The sample where a hit starts inside [a, b): the foot of the steepest climb of its envelope (|x| averaged over
+    the half ms before each sample; the climb over one ms), the climb extended back while it keeps a fifth of that
+    pace (at most 5 ms), the foot where a tenth of it is climbed. The first sample over a quarter of the peak took a
+    quieter sound just before the hit for its attack (a hat inside a kick's window: 15 ms early) and a soft start
+    for the body (12 ms late); the steepest climb is the hit itself."""
     a, b = max(0, a), min(len(mono), b)
     if b - a < 2:
         return a
     d = np.abs(mono[a:b])
-    pk = float(d.max())
-    if pk <= 0:
+    w = max(1, int(0.0005 * sr))
+    e = np.convolve(d, np.ones(w, dtype=d.dtype) / w)[:len(d)]   # (causal: nothing of a hit shows before it)
+    step = max(1, int(0.001 * sr))
+    if len(e) <= step:
+        return a + int(np.argmax(e))
+    rise = e[step:] - e[:-step]
+    top = float(rise.max())
+    if top <= 0:
         return a
-    i = int(np.argmax(d >= 0.25 * pk))
+    i = int(np.argmax(rise))
     lim = max(0, i - int(0.005 * sr))
-    while i > lim and d[i - 1] > 0.03 * pk:
+    while i > lim and rise[i - 1] >= 0.2 * top:
         i -= 1
-    return a + i
+    base, goal = float(e[i]), float(e[min(len(e) - 1, i + step)])
+    j = int(np.argmax(e[i:i + step + 1] >= base + 0.1 * (goal - base)))
+    return a + i + j
 
 
 def onsets(drums, sr, bars):
@@ -95,9 +106,11 @@ def onsets(drums, sr, bars):
     return [[round(float(a), 4), round(float(min(1.0, x)), 2)] for a, x in zip(t, s)]
 
 
-def _slots(ons, bars):
-    """{(bar, slot): (deviation, strength)}: each onset on its nearest 16th of the bar lines (linear inside a bar), kept
-    within OFF_GRID of it; the stronger of two on one slot."""
+def _slots(ons, bars, lag=0.0):
+    """{(bar, slot): (deviation, strength)}: each onset on its nearest 16th of the song's own grid (the bar lines,
+    linear inside a bar, plus lag: how far the song's beats sit from them), kept within OFF_GRID of it; the deviation
+    is from the bar lines; the stronger of two on one slot. Without the lag a song 0.17 late put a 32nd (0.5 + 0.17
+    from its slot) on the next 16th and the warp dragged it there, 50 ms."""
     bt = np.asarray(bars, float)
     nb = len(bt) - 1
     out = {}
@@ -110,10 +123,10 @@ def _slots(ons, bars):
     for x, (_, s) in zip(pos, ons):
         if not np.isfinite(x):
             continue
-        q = int(round(x))
+        q = int(round(x - lag))
         dev = x - q
         bar, slot = divmod(q, 16)
-        if abs(dev) > OFF_GRID or not 0 <= bar < nb:
+        if abs(dev - lag) > OFF_GRID or not 0 <= bar < nb:
             continue
         if (bar, slot) not in out or s > out[bar, slot][1]:
             out[bar, slot] = (float(dev), float(s))
@@ -134,6 +147,7 @@ def profile(ons, bars, least=LEAST):
     need = min(3, least)
     beat = [d for (b, s), (d, _) in hits.items() if s % 4 == 0] or [d for (b, s), (d, _) in hits.items() if s % 2 == 0]
     lag = float(np.median(beat)) if beat else 0.0
+    hits = _slots(ons, bars, lag)   # (the slots read again against the song's own grid, the lag known)
     per = [[d - lag for (b, s), (d, _) in hits.items() if s == i] for i in range(16)]
     prof = [float(np.median(p)) if len(p) >= need else 0.0 for p in per]
     odd = [prof[i] for i in range(1, 16, 2) if len(per[i]) >= need]
@@ -207,8 +221,8 @@ def groove_up(limit=None, *, standalone=True):
 
 
 def song_map(meta, bar0, ns, L, k=1):
-    """song_anchors and, for each step, whether its anchor is one of the song's own hits (a strong onset on that slot in
-    that bar): the places a warp may cut, since a cut at an attack is masked by it and one in a decay is heard.
+    """song_anchors and, for each step, whether its anchor is one of the song's own hits (an onset on that slot in that
+    bar): the points the warp's map follows exactly; the steps between ride.
     -> (anchors, hits) or None (no groove)"""
     g = meta.get("groove")
     if not g:
@@ -216,32 +230,41 @@ def song_map(meta, bar0, ns, L, k=1):
     bt = np.asarray(meta["bars"], float)
     nb = len(bt) - 1
     prof = g["prof"]
-    # the bar's own hits are anchors whatever the groove's confidence (they are measured, not inferred: a wobbly song
-    # needs them most); the confidence only decides whether a slot with no hit of its own follows the profile
+    lag = g.get("lag", 0.0)
+    # every hit of the bar is an anchor, whatever its strength and the groove's confidence (hits are measured, not
+    # inferred; a hat a tenth of the kick's strength that rides keeps the song's lag, 20 ms late beside a kick on the
+    # grid); the confidence only decides whether a slot with no hit of its own follows the profile
     lo, hi = int(np.floor(bar0)) - 1, int(np.ceil(bar0 + ns)) + 1
-    near = [o for o in meta.get("onsets") or () if o[1] >= STRONG and bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
-    own = _slots(near, bt)
+    near = [o for o in meta.get("onsets") or () if bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
+    own = _slots(near, bt, lag)
     steady = g.get("conf", 0) >= STEADY
+    grid = lambda pos: float(np.interp(pos, np.arange(nb + 1), bt))
     out, hits = [], []
-    for j in range(L + 1):
+    for j in range(L):
         pos = bar0 + j * ns / L
         q = int(round((pos - np.floor(pos)) * 16)) + int(np.floor(pos)) * 16
         bar, slot = divmod(q, 16)
         b = min(max(bar, 0), nb - 1)
         six = (bt[b + 1] - bt[b]) / 16
         hit = (bar, slot) in own
-        dev = own[bar, slot][0] if hit else (prof[slot] if steady else 0.0) + g.get("lag", 0.0)
-        out.append(float(np.interp(pos, np.arange(nb + 1), bt)) + dev * six)
+        dev = own[bar, slot][0] if hit else (prof[slot] if steady else 0.0) + lag
+        out.append(grid(pos) + dev * six)
         hits.append(hit)
+    # the loop point is the loop's own start one loop on, not the next bar's downbeat: the plain loop wraps, so what
+    # follows its end is its start (the next bar's downbeat, 30 ms off from this one's, put this one's attack 30 ms
+    # before the loop's end and cut it off at the start)
+    out.append(out[0] + grid(bar0 + ns) - grid(bar0))
+    hits.append(hits[0])
     return out, hits
 
 
 def song_anchors(meta, bar0, ns, L, k=1):
     """Where a part's 16th steps sit in its song, in seconds: for output step j = 0..L (the last one the loop point),
     the song's grid at bar bar0 + j * ns / L (linear between bar lines; k: the song's bars a mixer bar, already in ns)
-    plus the deviation of the nearest 16th slot in that bar: the bar's own hit there when a strong one sits there, else
-    the profile's and its lag (the profile alone when the groove is unsteady), times that bar's 16th. So a part
-    rendered straight has its hits on the mixer's grid, wherever the song's bar lines sat. None: no groove."""
+    plus the deviation of the nearest 16th slot in that bar: the bar's own hit there when one sits there, else the
+    profile's and its lag (the lag alone when the groove is unsteady), times that bar's 16th; the last step the loop's
+    own start, one loop on. So a part rendered straight has its hits on the mixer's grid, wherever the song's bar lines
+    sat. None: no groove."""
     m = song_map(meta, bar0, ns, L, k)
     return m[0] if m else None
 

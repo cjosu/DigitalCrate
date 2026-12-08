@@ -71,13 +71,24 @@ def _read(f):
 
 
 def _off_grid(f, bpm):
-    """Each hit of a rendered loop: how far (seconds) from its nearest 16th of the loop's grid."""
-    from digitalcrate.mix.groove import onsets
+    """Each hit of a rendered loop: how far (seconds) from its nearest 16th of the loop's grid. A hit is where the
+    envelope comes up through a tenth of the loop's peak after 20 ms under it (the onset detector lost a click to a
+    stretched noise tail bubbling at -30 dB within its 30 ms wait), placed at the foot of its steepest climb as the
+    detector places one; the last 15 ms are left out (the next downbeat's faded smear)."""
     y = _read(f)
     six = 60.0 / bpm / 4
-    loud = lambda t0: np.abs(y[:, int(t0 * SR):int(t0 * SR) + SR // 100]).max() >= 0.02  # (a hit, not the stretcher's
-    end = y.shape[1] / SR - 0.015   # -54 dB floor in a silence, nor the next downbeat's faded smear in the loop's last ms)
-    t = np.array([o[0] for o in onsets(y, SR, [0.0, y.shape[1] / SR]) if loud(o[0]) and o[0] < end])
+    env = np.abs(y).max(0)
+    on = env >= 0.1 * float(env.max())
+    starts = np.flatnonzero(on[1:] & ~on[:-1]) + 1
+    if on[0]:
+        starts = np.concatenate([[0], starts])
+    from digitalcrate.mix.groove import _attack
+    t, gap, w = [], int(0.02 * SR), int(0.01 * SR)
+    for s in starts:
+        if not t or s - t[-1] >= gap:
+            t.append(int(s))
+    t = np.array([_attack(env, s - w, s + w, SR) for s in t], float) / SR   # (placed as the detector places a hit)
+    t = t[t < y.shape[1] / SR - 0.015]
     return t, np.abs(t - np.round(t / six) * six)
 
 

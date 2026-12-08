@@ -151,14 +151,22 @@ def _pv_map(y, P, T, N, n_fft):
     steps = np.interp(out_times, T, P) / hop                   # the analysis frame (fractional) each output frame reads
     phi_advance = hop * np.linspace(0, np.pi, n_fft // 2 + 1)  # expected phase advance a frame, per bin
     # the input's attacks: at an output frame that reaches one, the vocoder starts again from the input's own
-    # spectrum and phases there (a phase reset), so a hit comes out as a hit, not a smear across the window
-    mono = np.ascontiguousarray(y.mean(0))
-    hits = set(int(f) for f in librosa.onset.onset_detect(y=mono, sr=C.SR, hop_length=hop, units="frames",
-                                                          wait=max(1, int(round(0.03 * C.SR / hop))), delta=0.03))
+    # spectrum and phases there (a phase reset), so a hit comes out as a hit, not a smear across the window. The
+    # attacks are the groove detector's (onsets: the steepest rise of each hit), not the flux peaks: a soft kick
+    # peaks 20 ms after it starts, and a reset there left the attack smeared until then, heard and seen 20 ms late
+    from .groove import onsets as _onsets
+    hits = set(int(round(t * C.SR / hop)) for t, _ in _onsets(y, C.SR, [0.0, y.shape[1] / C.SR]))
     out = np.zeros((y.shape[0], N), np.float32)
     for ch in range(y.shape[0]):
         D = librosa.stft(np.ascontiguousarray(y[ch]), n_fft=n_fft, hop_length=hop)
         D = np.pad(D, ((0, 0), (0, 2)))
+        # the two analysis frames before an attack already hold some of it (their windows reach into it): read before
+        # the reset, they put a smear of the hit a few ms ahead of it (a pre-echo at -30 dB, the softened attack of
+        # every phase vocoder); they take the magnitudes of the last frame clear of the hit instead
+        hold = np.arange(D.shape[1])
+        for h in hits:
+            if 0 <= h < D.shape[1]:
+                hold[max(0, h - 2):h] = max(0, h - 3)
         Z = np.zeros((D.shape[0], len(steps)), np.complex64)
         phase = np.angle(D[:, 0])
         prev = -1.0
@@ -172,7 +180,7 @@ def _pv_map(y, P, T, N, n_fft):
                 f = min(crossed[-1], D.shape[1] - 2)
                 c0, c1, alpha = D[:, f], D[:, f + 1], 0.0
                 phase = np.angle(c0)
-            mag = (1.0 - alpha) * np.abs(c0) + alpha * np.abs(c1)
+            mag = np.abs(D[:, hold[s0]]) if hold[s0] != s0 and not crossed else (1.0 - alpha) * np.abs(c0) + alpha * np.abs(c1)
             a0 = np.angle(c0)
             # identity phase locking: each bin follows the nearest spectral peak of this frame
             pk = np.flatnonzero((mag[1:-1] > mag[:-2]) & (mag[1:-1] >= mag[2:])) + 1

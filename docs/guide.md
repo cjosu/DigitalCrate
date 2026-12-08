@@ -973,7 +973,9 @@ flowchart LR
 - **Groove:** onsets from each prepared song's drums stem (librosa at 5.8 ms, set back to the attack), laid on the
   song's bar lines in sixteenths, less how far its beats lag its hits (its *lag*, 10–17 ms on the songs measured, so
   a straight song reads straight); the median offset of each of the sixteen slots is the song's groove, and the
-  median of the odd ones its swing. Parts are warped slice by slice to the target's, keeping each hit's attack.
+  median of the odd ones its swing. A part is bent to the target in one continuous phase-vocoder pass over the whole
+  loop (Live's Complex model): every hit of the bar is a point of the map, placed on its 16th, the stretch between
+  hits spread evenly, the phases reset at each attack so a hit stays a hit; nothing is cut.
 - **Sustain loops:** inside the steady part of a sound, the loop end's waveform is matched against every earlier
   position (normalized cross-correlation), checked for level and timbre, and the seam's spectral jump is measured;
   a short crossfade is baked in when needed. About 55% of sustained samples loop cleanly.

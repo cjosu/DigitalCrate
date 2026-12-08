@@ -4831,6 +4831,22 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       g.fillRect(x, (h - amp) / 2, 1, amp);
     }
   };
+  // the song's peaks with the loop's window drawn from the part's rendered buffer (what plays there), at the song's
+  // rate and at the level the song's picture has in that window; null when the window is too small to matter
+  const loopPeaks = (song, p) => {
+    const [a, b] = loopTimes(song.bars, p), i0 = Math.max(0, Math.floor(a * song.rate)), i1 = Math.min(song.pk.length, Math.ceil(b * song.rate));
+    if (i1 - i0 < 2) return null;
+    const pk = song.pk.slice(), d = p.buf.getChannelData(0), per = d.length / (i1 - i0), out = new Float32Array(i1 - i0);
+    let top = 0, was = 0;
+    for (let i = 0; i < out.length; i++) {
+      let m = 0;
+      for (let j = Math.floor(i * per), e = Math.min(d.length, Math.floor((i + 1) * per)); j < e; j += 2) { const v = Math.abs(d[j]); if (v > m) m = v; }
+      out[i] = m; if (m > top) top = m;
+    }
+    for (let i = i0; i < i1; i++) if (pk[i] > was) was = pk[i];
+    for (let i = 0; i < out.length; i++) pk[i0 + i] = Math.min(255, Math.round(out[i] / (top || 1) * (was || 255)));
+    return pk;
+  };
   const waveBox = id => document.querySelector(`.trwave[data-mxwave="${id}"]`);
   TR.barAt = (id, clientX, half) => {
     const p = H.part(id), box = waveBox(id), song = slotSong(id);
@@ -4864,7 +4880,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const sel = p._prsel ? [{ spans: prSpans(song, p, p._v, ...p._prsel), sel: true }] : [];
       // (backwards: the fade in lies over the loop's end in the song, where what you hear starts)
       const L = TR.loopBeats(p), fades = p.cut && p.cut.length && !p._d ? null : sides(p).map(b => b / L);
-      TR.drawWave(canvas, { ...song, bar0: p._d?.bar0 ?? p.bar0, n: p._d?.n ?? p.n, k: p.k, v0, v1, col, busy: p._busy,
+      // under a groove the loop's window shows what plays (the warped render), not the song's own timing
+      const pk = p.buf && !p._d && !(p.cut && p.cut.length) && !TR.back(p) && H.MX?.info?.groove?.prof ? loopPeaks(song, p) : null;
+      TR.drawWave(canvas, { ...song, ...(pk ? { pk } : {}), bar0: p._d?.bar0 ?? p.bar0, n: p._d?.n ?? p.n, k: p.k, v0, v1, col, busy: p._busy,
         cut: p._d ? null : p.cut, bands: [...p._prx, ...sel], fades, back: TR.back(p) });
     } else if (p.buf) {
       fallbackWave(canvas, p.buf, col);
