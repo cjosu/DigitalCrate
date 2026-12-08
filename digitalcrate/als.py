@@ -253,6 +253,33 @@ def eq8(bands, on=True):
     return d
 
 
+def mixer_eq8(bands, on=True):
+    """Optional eight Web Audio bands mapped to Live's corresponding filter modes."""
+    from . import mixfx
+    modes = dict(highpass=1, lowshelf=2, peaking=3, highshelf=5, lowpass=6)
+    d = eq8([], on)
+    for i, band in enumerate(mixfx.eq8_bands(bands)):
+        b = f"Bands.{i}/ParameterA"
+        for key, value in (("IsOn", band["on"]), ("Mode", modes[band["type"]]), ("Freq", band["hz"]),
+                           ("Gain", band["gain"]), ("Q", 10 ** (band["q"] / 20) if band["type"] in ("lowpass", "highpass")
+                            else 0.7071 if band["type"] in ("lowshelf", "highshelf") else band["q"])):
+            _par(d, f"{b}/{key}", value)
+    return d
+
+
+def insert_delay(delay):
+    d = mixer_delay(delay.get("note"), delay.get("feedback", 0.35), delay["amount"])
+    _par(d, "DryWet", 1.0)
+    return rack([("Dry", [], 1.0), ("Delay", [d], float(delay["amount"]))], name="Delay insert")
+
+
+def insert_reverb(reverb, dest):
+    lv = _rv_level(reverb)
+    r = convolver(reverb["ir"], dest, reverb["wet"], level=lv)
+    _par(r, "DryWet", 1.0)
+    return rack([("Dry", [], 1.0), ("Reverb", [r], float(reverb["wet"]) * lv / HR_WET)], name="Reverb insert")
+
+
 def mixer_eq(gains, on=True):
     """The mixer's EQ: low shelf 200 Hz, bell 1 kHz (Q 0.8), high shelf 5 kHz; past -6 dB on the high knob also its
     low-pass (mixfx.eq_lowpass_hz: two Butterworth stages, 24 dB an octave) as bands 4 and 5, each a 12 dB high cut at
@@ -1399,21 +1426,43 @@ def write_mashup(dest, name, tracks, bpm, total_beats, locators=(), scenes=None,
                 util = utility(rk["gain"])
                 devs.append(util)
         brdevs, brtargets = breath_devices(tr["breath"], dest) if tr.get("breath") else ([], None)
-        devs.extend(brdevs)   # (breath before the mixer's own effects, as the page has it before the EQ)
-        dl, rv = tr.get("delay"), tr.get("reverb")
-        both = series_makeup(dl, rv) if dl and rv else None   # (both: side by side in a rack, the caller's make-up taken back out)
-        if tr.get("harm"):  # before the EQ: the mixer adds its harmonics back before the EQ, which shapes both
-            h = tr["harm"]
-            devs.append(harmonics_rack(h["kind"], h["amount"], gain=h.get("gain", 1.0) / (both or 1)))
-        if tr.get("eq") is not None:
-            devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
-        if both:
-            devs.append(delay_reverb_rack(dl, rv, dest, 1.0 if tr.get("harm") else 1 / both))
-        elif dl:
-            devs.append(mixer_delay(dl.get("note"), dl.get("feedback", 0.35), dl["amount"]))
-        elif rv:
-            devs.append(convolver(rv["ir"], dest, rv["wet"], level=_rv_level(rv)))
-        devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
+        if tr.get("fxOrder") is not None:
+            from . import mixfx
+            blocks = dict(spatial=brdevs, harm=[], eq=[], duck=[], dly=[], rev=[])
+            h = tr.get("harm")
+            if h:
+                blocks["harm"] = [harmonics_rack(h["kind"], h["amount"], gain=1.0)]
+            if tr.get("eq8") is not None:
+                blocks["eq"] = [mixer_eq8(tr["eq8"], tr.get("eq_on", True))]
+            elif tr.get("eq") is not None:
+                blocks["eq"] = [mixer_eq(tr["eq"], tr.get("eq_on", True))]
+            if tr.get("delay"):
+                blocks["dly"] = [insert_delay(tr["delay"])]
+            if tr.get("reverb"):
+                blocks["rev"] = [insert_reverb(tr["reverb"], dest)]
+            blocks["duck"] = [d(ids) if callable(d) else d for d in tr.get("devices") or []]
+            for key in mixfx.fx_order(tr["fxOrder"]):
+                devs.extend(blocks[key])
+            if h and h.get("gain", 1.0) != 1:
+                devs.append(utility(h["gain"]))
+        else:
+            devs.extend(brdevs)   # (breath before the mixer's own effects, as the page has it before the EQ)
+            dl, rv = tr.get("delay"), tr.get("reverb")
+            both = series_makeup(dl, rv) if dl and rv else None   # (both: side by side in a rack, the caller's make-up taken back out)
+            if tr.get("harm"):  # before the EQ: the mixer adds its harmonics back before the EQ, which shapes both
+                h = tr["harm"]
+                devs.append(harmonics_rack(h["kind"], h["amount"], gain=h.get("gain", 1.0) / (both or 1)))
+            if tr.get("eq8") is not None:
+                devs.append(mixer_eq8(tr["eq8"], tr.get("eq_on", True)))
+            elif tr.get("eq") is not None:
+                devs.append(mixer_eq(tr["eq"], tr.get("eq_on", True)))
+            if both:
+                devs.append(delay_reverb_rack(dl, rv, dest, 1.0 if tr.get("harm") else 1 / both))
+            elif dl:
+                devs.append(mixer_delay(dl.get("note"), dl.get("feedback", 0.35), dl["amount"]))
+            elif rv:
+                devs.append(convolver(rv["ir"], dest, rv["wet"], level=_rv_level(rv)))
+            devs.extend(d(ids) if callable(d) else d for d in tr.get("devices") or [])
         nxt = _insert(t, devs, nxt)
         if bl:
             _automate(t, blend_targets(bdevs, bl))

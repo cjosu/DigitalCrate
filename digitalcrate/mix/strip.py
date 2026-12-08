@@ -119,6 +119,10 @@ def part_sig(p):
          _or(p.get("eq"), [0, 0, 0]), _or(p.get("dly"), 0), _or(p.get("dt"), "1/8"), 0.35 if p.get("fb") is None else p.get("fb"),
          p.get("eqOn") is not False, p.get("dlyOn") is not False, _or(p.get("rev"), 0), p.get("revOn") is not False, _harm_amt(p),
          _js(p.get("legacyLoop"))]
+    if p.get("eq8") is not None:
+        x += ["eq8", p["eq8"]]
+    if p.get("fxOrder") is not None:
+        x += ["fxOrder", p["fxOrder"]]
     if _js(p.get("cond")):
         x.append(p["cond"])
     if p.get("hk") == "oct":
