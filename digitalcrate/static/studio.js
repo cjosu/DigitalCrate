@@ -2259,10 +2259,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const rsend = ctx.createGain(); rsend.gain.value = 0;
     if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
     const c = { in: inp, core, out, dest, group,busRev:bus.rev, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
-      hin: { drive: harmonics.in, oct: octave.in }, hout: { drive: hg, oct: hgo }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true, first: null,
+      hin: { drive: harmonics.in, oct: octave.in }, hout: { drive: hg, oct: hgo }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true,
       dlyOn: false, dlyTimer: null,
       vkey, vduck, vdk, vb, vbk, vducked: false, vbanded: false, gkey, glow, gbk, gbanded: false };
-    c.vouts = () => [c.dest, key, ...(vbus ? [vkey] : []), ...(gbus ? [gkey] : []), ...(bus.rev && !c.ordered ? [rsend] : []), ...(c.dlyOn && !c.ordered ? [send] : [])];   // (what the volume feeds; ordered, the reverb and delay sends hang off their ports)
+    // (what the volume feeds; with an FX order the delay and reverb are inserts before it, fed from their ports)
+    c.vouts = () => [c.dest, key, ...(vbus ? [vkey] : []), ...(gbus ? [gkey] : []), ...(c.ordered ? [] : [...(bus.rev ? [rsend] : []), ...(c.dlyOn ? [send] : [])])];
     const tops = { filters: [vduck], amounts: [vdk], levels: [vbus?.env] };
     if (!vbus) tops.levels = null;
     const voice = { filters: vb, amounts: vbk, levels: vbus?.bands };
@@ -2323,7 +2324,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     };
     let links=[],eqInput=lo,eqOutput=hlp2;
     const disconnect=(a,b)=>{try{a.disconnect(b)}catch(e){}};
-    const link=(a,b)=>{a.connect(b);links.push([a,b])};
+    // (an idle chain's input stays on its sink: BL.idleWire wires it to c.head, the first stage, when it wakes)
+    const link=(a,b)=>{if(a===inp)c.head=b;if(!(a===inp&&c.idle))a.connect(b);links.push([a,b])};
+    // the dry core and the harmonics paths wired in now (BL.harmWire), and where they go: the EQ, or the harmonics port
+    const harmOuts=()=>[core,...['drive','oct'].filter(k=>c.hon[k]).map(k=>c.hout[k])];
+    c.hdest=()=>c.ordered?c.ports.harmOut:eqInput;
     const clearLinks=()=>{links.forEach(([a,b])=>disconnect(a,b));links=[]};
     const makePorts=()=>{
       if(c.ports)return c.ports;
@@ -2339,7 +2344,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if(want)c.eq8.forEach((f,i)=>{const b=bands[i];f.type=b.on?b.type:'peaking';f.frequency.setTargetAtTime(Math.min(ctx.sampleRate/2,b.hz),t,.02);f.gain.setTargetAtTime(b.on?b.gain:0,t,.02);f.Q.setTargetAtTime(b.on?b.q:1,t,.02)});
       const input=want?c.eq8[0]:lo,output=want?c.eq8[7]:hlp2;
       if(input===eqInput)return;
-      if(!c.ordered){[core,hg,hgo].forEach(n=>{disconnect(n,eqInput);n.connect(input)});disconnect(eqOutput,duck);output.connect(duck)}
+      if(!c.ordered){harmOuts().forEach(n=>{disconnect(n,eqInput);n.connect(input)});disconnect(eqOutput,duck);output.connect(duck)}
       eqInput=input;eqOutput=output;
       if(c.ordered)c.setOrder(c.ordered,true);
     };
@@ -2347,25 +2352,26 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const next=Array.isArray(order)?BL.fxOrder(order):null;
       if(!force&&JSON.stringify(next)===JSON.stringify(c.ordered||null))return;
       const P=makePorts(),was=!!c.ordered;
-      clearLinks();if(c.first)disconnect(inp,c.first);clearTimeout(c.dlyTimer);c.dlyTimer=null;  // (the input's link too, which an idle chain's waking remade untracked)
-      disconnect(was?P.delayIn:vol,send);disconnect(lp,was?P.delayOut:c.dest);c.dlyOn=false;
+      clearLinks();clearTimeout(c.dlyTimer);c.dlyTimer=null;
+      disconnect(was?P.delayIn:vol,send);disconnect(lp,was?P.delayOut:c.dest);c.dlyOn=false;BL.dlyLoop(c,false);
       if(!was&&next){
-        [core,hg,hgo].forEach(n=>disconnect(n,eqInput));disconnect(eqOutput,duck);if(vin===vol)disconnect(duck,vin);
+        harmOuts().forEach(n=>disconnect(n,eqInput));disconnect(eqOutput,duck);if(vin===vol)disconnect(duck,vin);
         if(vin!==vol){wirePath(path,'disconnect');c._duckOutput=P.duckOut;wirePath(path,'connect')}else duck.connect(P.duckOut);
-        core.connect(P.harmOut);hg.connect(P.harmOut);hgo.connect(P.harmOut);
+        harmOuts().forEach(n=>n.connect(P.harmOut));
         disconnect(vol,rsend);if(bus.rev)disconnect(rsend,bus.rev.in);P.revIn.connect(rsend);rsend.connect(c.orderedRev.in);
         if(c._br){disconnect(inp,c._br.in);disconnect(c._br.out,core);disconnect(P.spIn,P.spOut);P.spIn.connect(c._br.in);c._br.out.connect(P.spOut)}else disconnect(inp,core);
       }
       if(was&&!next){
-        [core,hg,hgo].forEach(n=>{disconnect(n,P.harmOut);n.connect(eqInput)});eqOutput.connect(duck);if(vin===vol)duck.connect(vin);
+        harmOuts().forEach(n=>{disconnect(n,P.harmOut);n.connect(eqInput)});eqOutput.connect(duck);if(vin===vol)duck.connect(vin);
         if(vin!==vol){wirePath(path,'disconnect');c._duckOutput=null;wirePath(path,'connect')}else disconnect(duck,P.duckOut);
-        disconnect(P.revIn,rsend);disconnect(rsend,c.orderedRev.in);vol.connect(rsend);if(bus.rev)rsend.connect(bus.rev.in);
-        if(c._br){disconnect(P.spIn,c._br.in);disconnect(c._br.out,P.spOut);P.spIn.connect(P.spOut);if(!c.idle)inp.connect(c._br.in);c._br.out.connect(core)}else if(!c.idle)inp.connect(core);  // (idle: the input stays on its sink and wakes onto BL.feed)
+        disconnect(P.revIn,rsend);disconnect(rsend,c.orderedRev.in);if(!c.idle)vol.connect(rsend);if(bus.rev)rsend.connect(bus.rev.in);
+        if(c._br){disconnect(P.spIn,c._br.in);disconnect(c._br.out,P.spOut);P.spIn.connect(P.spOut);if(!c.idle)inp.connect(c._br.in);c._br.out.connect(core)}else if(!c.idle)inp.connect(core);
+        c.head=null;
       }
-      c.ordered=next;c.first=null;
+      c.ordered=next;
       if(next){
         const stages={spatial:[P.spIn,P.spOut],harm:[core,P.harmOut],eq:[eqInput,eqOutput],duck:[duck,P.duckOut],dly:[P.delayIn,P.delayOut],rev:[P.revIn,P.revOut]};
-        let from=inp;for(const key of next){const [a,b]=stages[key];if(from===inp){c.first=a;if(c.idle){from=b;continue}}link(from,a);from=b}link(from,vol);
+        let from=inp;for(const key of next){const [a,b]=stages[key];link(from,a);from=b}link(from,vol);
       }
     };
     const drop=c.drop;c.drop=()=>{drop();clearLinks();c.eq8?.forEach(n=>n.disconnect());if(c.ports)Object.values(c.ports).forEach(n=>n.disconnect());c.orderedRev?.in.disconnect()};
@@ -2380,7 +2386,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     BL.idleWire(c, s.gain > 0, t);
     if (c.group && !!s.grouped !== c.grouped) {
       const dest = s.grouped ? c.group.in : c.group.rest;
-      for (const node of [...(c.idle ? [] : [c.vol]), ...(c.dlyOn && !c.ordered ? [c.lp] : [])]) {   // (an idle chain's volume feeds nothing; an ordered chain's delay comes back through its port)
+      for (const node of [...(c.idle ? [] : [c.vol]), ...(c.dlyOn && !c.ordered ? [c.lp] : [])]) {   // (an idle chain's volume feeds nothing)
         node.disconnect(c.dest);
         node.connect(dest);
       }
@@ -2394,11 +2400,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     c.send.gain.setTargetAtTime(s.send, t, T); c.dl.delayTime.setTargetAtTime(Math.min(1.9, s.delay), t, T);
     if (s.send > 0) {
       if (c.dlyTimer !== null) { clearTimeout(c.dlyTimer); c.dlyTimer = null; }
-      if (!c.dlyOn) { BL.dlyLoop(c, true, Math.min(1.9, s.delay)); if (c.ordered) c.ports.delayIn.connect(c.send); else if (!c.idle) c.vol.connect(c.send); c.lp.connect(c.ordered?c.ports.delayOut:c.dest); c.dlyOn = true; }
+      // (in an FX order the delay is an insert: its port feeds it, before the volume; else the volume does, unless idle)
+      if (!c.dlyOn) { BL.dlyLoop(c, true, Math.min(1.9, s.delay)); if (c.ordered) c.ports.delayIn.connect(c.send); else if (!c.idle) c.vol.connect(c.send); c.lp.connect(c.ordered ? c.ports.delayOut : c.dest); c.dlyOn = true; }
     } else if (c.dlyOn && c.dlyTimer === null) {
       c.dlyTimer = setTimeout(() => {
         try { if (c.ordered) c.ports.delayIn.disconnect(c.send); else if (!c.idle) c.vol.disconnect(c.send); } catch (e) {}
-        try { c.lp.disconnect(c.ordered?c.ports.delayOut:c.dest); } catch (e) {}
+        try { c.lp.disconnect(c.ordered ? c.ports.delayOut : c.dest); } catch (e) {}
         BL.dlyLoop(c, false);
         c.dlyOn = false;
         c.dlyTimer = null;
@@ -2420,8 +2427,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // only while its gain is up, and once that has glided to 0 (silent, it adds exactly nothing) it is taken out again
   // (left in, fed silence, its nodes would still be visited every block)
   BL.harmWire = (c, kind, on) => {
-    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hout[kind].connect(c.lo); c.hon[kind] = true; } return; }
-    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); c.hout[kind].disconnect(c.lo); } catch (e) { } c.hon[kind] = false; }, 500);
+    if (on) { clearTimeout(c.hoff[kind]); c.hoff[kind] = null; if (!c.hon[kind]) { c.core.connect(c.hin[kind]); c.hout[kind].connect(c.hdest()); c.hon[kind] = true; } return; }
+    if (c.hon[kind] && !c.hoff[kind]) c.hoff[kind] = setTimeout(() => { c.hoff[kind] = null; try { c.core.disconnect(c.hin[kind]); c.hout[kind].disconnect(c.hdest()); } catch (e) { } c.hon[kind] = false; }, 500);
   };
 
   // The delay's feedback loop, wired only while the delay is on: a loop with a delay in it is rendered every block
@@ -2442,7 +2449,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // has hundreds). Its source plays on through the sink, in time; a delay already ringing rings out. Unmuted, it is
   // all wired back as the volume starts to rise from 0 (no click; a hall goes on from the tail it had when it went
   // idle). Only on a live context: offline, no timers run alongside.
-  BL.feed = c => c.ordered ? c.first : c._br ? c._br.in : c.core;   // (an ordered chain: its first stage's input, setOrder)
+  BL.feed = c => c.ordered ? c.head : c._br ? c._br.in : c.core;   // (in an FX order, its first stage)
   BL.idleWire = (c, on, t) => {
     const ctx = c.in.context;
     if (!(ctx instanceof AudioContext)) return;
@@ -3812,7 +3819,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const s = BR.stage(c.in.context);
     const a=c.ordered?c.ports.spIn:c.in,b=c.ordered?c.ports.spOut:c.core;
     try { a.disconnect(b); } catch (e) { }
-    if (!c.idle || c.ordered) a.connect(s.in);   // (an idle chain's input stays on its sink, BLEND.idleWire; a port is always wired)
+    if (a !== c.in || !c.idle) a.connect(s.in);   // (an idle chain's input stays on its sink: BLEND.idleWire)
     s.out.connect(b);
     c._br = s; s.idle = 0; s.fresh = true;   // (set at once the first time: it goes in before or as its part starts)
     return s;
@@ -3822,7 +3829,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const a=c.ordered?c.ports.spIn:c.in,b=c.ordered?c.ports.spOut:c.core;
     try { a.disconnect(s.in); } catch (e) { }
     try { s.out.disconnect(b); } catch (e) { }
-    if (!c.idle || c.ordered) a.connect(b);
+    if (a !== c.in || !c.idle) a.connect(b);
     [...s.all, ...(s.cv ? [s.cv] : [])].forEach(n => { try { n.disconnect(); } catch (e) { } });
     s.cv = null; c._br = null;
   };
@@ -4508,7 +4515,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.collapse = () => {const id=TR.selected,mode=TR.mode;TR.editorOpen=false;TR.views.set(id,{mode,open:false});H.MX.pr=null;H.MX.trimOpen=null;H.draw();document.querySelector(`[data-tredit="${CSS.escape(id+':'+mode)}"]`)?.focus({preventScroll:true})};
   TR.dock = id => TR.selected===id&&TR.editorOpen?`<section class="trdock trdock-${TR.mode}" id="treditor" aria-label="${TR.label(id)} ${TR.mode} editor">${H.editorHTML(id,TR.mode)}</section>`:'';
   document.addEventListener('click', e => {
-    if(st.tab!=='M'||e.target.closest?.('.trdock,.tractions'))return;
+    if(st.tab!=='M'||e.target.closest?.('.trdock,.tractions,[data-mxsolo],[data-mxmute],[data-mxdb]'))return;   // (mixing a track leaves the selection where it is)
     const row=e.target.closest?.('[data-mxrow]');
     if(row&&TR.selected!==row.dataset.mxrow)TR.select(row.dataset.mxrow);
   });
@@ -7173,7 +7180,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // over its waveform, snapped to 16ths (with ⌥ held as the drag starts: to a quarter of a 16th). It is a drag once the pointer reaches another step (a Shift-click on one step still cycles how much it
  // plays). A click on an area's band opens its menu again.
  {let ad=null;const stepAt=(box,x,q=1)=>{const g=box.querySelector('.mxsg').getBoundingClientRect(),L=+getComputedStyle(box).getPropertyValue('--n')||16;return Math.max(0,Math.min(L-1/q,Math.floor((x-g.left)/g.width*L*q)/q))};  // (q 4: to a quarter of a step, with ⌥ held)
-  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const box=e.target.closest('.mxsteps[data-mxwave]');if(!box)return;
+  L.addEventListener('pointerdown',e=>{if(ad&&e.pointerId===ad.ptr){ad.box.querySelectorAll('.mxprsel,.mxprtip').forEach(x=>x.remove());ad=null}  // (a press elsewhere while an area is being dragged, the Pitch button say: the drag chooses nothing)
+   if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const box=e.target.closest('.mxsteps[data-mxwave]');if(!box)return;
    const id=box.dataset.mxwave,p=MX.slots[id],row=e.target.closest('.mxsax,.mxprb'),grid=e.target.closest('.mxsg');const open=!grid&&!row&&!e.target.closest('button');  // (the waveform under the steps: a plain drag selects there too)
    if(!prOK(id,p)||!(row||open||(grid&&e.shiftKey)))return;
    if(row||open)e.preventDefault();const q=e.altKey?4:1,s=stepAt(box,e.clientX,q);ad={id,box,q,s0:s,s1:s,moved:false,band:e.target.closest('[data-mxprband]')?.dataset.mxprband,ptr:e.pointerId}});

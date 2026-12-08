@@ -3535,6 +3535,7 @@ def test_vocals_duck_tops_and_other(site, page):
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.duck.other", timeout=30000)
     assert page.evaluate("[CRATE.MX.duck.other,CRATE.MX.duck.tops]") == [{"on": True, "db": 6}, {"on": False, "db": 3}]
+    _device(page,'other',None)                                                       # (a reload opens no editor)
     for w in (1512, 1280):                                                           # the longer rows still fit
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
         _chain_in_view(page)
@@ -3660,7 +3661,11 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     _mixer(site, page)
     page.wait_for_function("['drums','bass','vocals','other'].every(s=>CRATE.TR.has(s)&&CRATE.MX.slots[s].buf)", timeout=60000)
     _calls(page, block_prefetch=True)
-    assert page.evaluate("[...document.querySelectorAll('[data-mxclean]')].map(b=>b.dataset.mxclean).sort()") == ["other", "vocals"]
+    cleans = []
+    for stem in ('drums', 'bass', 'vocals', 'other'):                                # (each track's own FX editor)
+        _device(page, stem, None)
+        cleans += page.evaluate("[...document.querySelectorAll('[data-mxclean]')].map(b=>b.dataset.mxclean)")
+    assert sorted(cleans) == ["other", "vocals"]
     asked = lambda: page.evaluate("""() => {
         const p = CRATE.MX.slots.other;
         return __calls.filter(([path, args]) => path === 'api/stems/render' &&
@@ -3697,6 +3702,7 @@ def test_clean_on_other_and_vocals_tracks(site, page):
     page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.other.cond===2&&CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=120000)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.other&&CRATE.MX.slots.other.buf", timeout=60000)
+    _device(page, 'other', None)                                                     # (a reload opens no editor)
     assert page.evaluate("CRATE.MX.slots.other.cond") == 2 and page.text_content(btn) == "Clean+"
 
 
@@ -3983,6 +3989,7 @@ def test_a_trim_drag_goes_on_through_a_redraw(site, page):
     _mixer(site, page)
     slot = _one_shot(page)
     _loaded(page)
+    page.click(f'[data-tredit="{slot}:shape"]')                                       # (the trim is in the Shape editor)
     box = page.locator(f'canvas[data-mxtrim="{slot}"]').first.bounding_box()
     y = box["y"] + box["height"] / 2
     page.mouse.move(box["x"] + 0.3 * box["width"], y); page.mouse.down()
@@ -4008,6 +4015,7 @@ def test_trimmed_octave_one_shot_keeps_level_at_playback_pitch(site, page):
       CRATE.TR.set(id,'harm',100);
     }""", slot)
     _loaded(page)
+    page.click(f'[data-tredit="{slot}:shape"]')                                       # (the trim is in the Shape editor)
     canvas = page.locator(f'canvas[data-mxtrim="{slot}"]').first
     canvas.wait_for(state="visible")
     box = canvas.bounding_box()
@@ -4745,6 +4753,7 @@ def test_drums_duck_other(site, page):
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.duck.other", timeout=30000)
     assert page.evaluate("CRATE.MX.duck.other") == {"on": True, "db": 3, "ddb": 5}
+    _device(page,'other',None)                                                       # (a reload opens no editor)
     for w in (1512, 1280):                                                           # the longer row still fits
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
         _chain_in_view(page)
@@ -5566,6 +5575,7 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     assert page.evaluate("[CRATE.MX.slots.other.bar0,CRATE.MX.slots.other.n]") == [2, 2]
     page.keyboard.press("Escape")
     # a plain drag moves the loop a bar on; the area keeps its steps
+    e = _edge(page, "other")                                                        # (the row may have moved: a ↶ in its head can wrap it)
     _drag(page, e["xa"] + 0.5 * e["bar"], e["xa"] + 1.5 * e["bar"], e["y"])
     page.wait_for_function(f"(p=>p.bar0===3&&p.n===2&&JSON.stringify(p.pr)==='[[16,32,{s}]]')(CRATE.MX.slots.other)", timeout=30000)
     page.focus('[data-mxwave="other"]'); page.keyboard.press("Shift+ArrowRight")
@@ -7022,6 +7032,52 @@ def test_a_chain_idles_after_its_scheduled_mute_and_wakes_at_once(page):
       BL.applyChain(d, mix(0), 0); await wait(700); out.push(d.idle);
       return out; }""")
     assert o == [False, True, False, False]
+
+
+def test_an_fx_order_chain_plays_as_before_and_idles(page):
+    """A track with an FX order and the 8-band EQ: its harmonics and delay are wired in and out where the order puts
+    them (a flat EQ and the first order play exactly as the chain without one), and muted it idles and wakes as any
+    chain does, through a new order while idle and back to no order."""
+    o = page.evaluate("""async () => {
+      const BL = BLEND, sr = 44100, n = sr;
+      const mix = (gain, extra) => ({ gain, eq: [0, 0, 0], send: 0.4, delay: 0.1, fb: 0.4, harm: 1, hk: 'drive', rev: 0, key: false, duck: 0, ...extra });
+      // (flat: six bells at 0 dB, the low and high cuts off; a fresh track's default keeps its cuts on at 20 Hz and 20 kHz,
+      //  a phase shift no ear hears but a sample-by-sample comparison would)
+      const flat = BL.eq8({ eq: [0, 0, 0] }).map(b => ({ ...b, on: b.type === 'peaking' })), out = {};
+      for (const [name, extra] of [['plain', {}], ['ordered', { fxOrder: BL.FX_ORDER, eq8: flat }]]) {
+        const ctx = new OfflineAudioContext(1, n, sr), c = BL.mkChain(ctx, ctx.destination, BL.duckBus(ctx));
+        BL.applyChain(c, mix(1, extra), 0);
+        const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 110; g.gain.value = 0.3;
+        g.gain.setValueAtTime(0, 0.25); o.connect(g); g.connect(c.in); o.start();
+        out[name] = { y: (await ctx.startRendering()).getChannelData(0), hon: c.hon.drive, loop: !!c.loop };
+      }
+      let d = 0, e = 0, tail = 0;
+      for (let i = 0; i < n; i++) { d = Math.max(d, Math.abs(out.plain.y[i] - out.ordered.y[i])); e = Math.max(e, Math.abs(out.plain.y[i])); }
+      for (let i = Math.round(0.3 * sr); i < Math.round(0.5 * sr); i++) tail = Math.max(tail, Math.abs(out.ordered.y[i]));   // (the echoes)
+      // live: muted, it idles; a new order while idle, then woken; then muted, back to no order, woken
+      await AC.resume();
+      const bus = BL.duckBus(AC), tap = AC.createGain(), c = BL.mkChain(AC, tap, bus);
+      const sp = AC.createScriptProcessor(1024, 1, 1), sink = AC.createGain(); sink.gain.value = 0; let lv = 0;
+      sp.onaudioprocess = ev => { const a = ev.inputBuffer.getChannelData(0); let s = 0; for (const x of a) s += x * x; lv = Math.sqrt(s / a.length); };
+      tap.connect(sp); sp.connect(sink); sink.connect(AC.destination);
+      const osc = AC.createOscillator(); osc.frequency.value = 220; osc.connect(c.in); osc.start();
+      const wait = ms => new Promise(r => setTimeout(r, ms)), now = () => AC.currentTime, steps = [];
+      const ord = { fxOrder: BL.FX_ORDER, eq8: flat };
+      BL.applyChain(c, mix(1, ord), now()); await wait(500); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, ord), now()); await wait(1200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, { fxOrder: ['rev', 'dly', 'eq', 'harm', 'spatial', 'duck'], eq8: flat }), now()); await wait(200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(1, { fxOrder: ['rev', 'dly', 'eq', 'harm', 'spatial', 'duck'], eq8: flat }), now()); steps.push([c.idle, 0]); await wait(600); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(0, {}), now()); await wait(1200); steps.push([c.idle, lv]);
+      BL.applyChain(c, mix(1, {}), now()); await wait(600); steps.push([c.idle, lv, !!c.ordered]);
+      osc.stop(); c.drop(); sp.disconnect();
+      return { d, e, tail, hon: [out.plain.hon, out.ordered.hon], loop: [out.plain.loop, out.ordered.loop], steps }; }""")
+    assert o["hon"] == [True, True] and o["loop"] == [True, True]
+    assert o["d"] < 1e-3 * o["e"] and o["tail"] > 0.01, o                         # the same sound: harmonics, echoes and all
+    st = o["steps"]
+    assert [x[0] for x in st] == [False, True, True, False, False, True, False], st
+    loud = st[0][1]
+    assert loud > 0.01 and st[1][1] < 1e-4 and st[2][1] < 1e-4 and st[5][1] < 1e-4, st
+    assert st[4][1] > 0.5 * loud and st[6][1] > 0.5 * loud and st[6][2] is False, st
 
 
 def test_audio_buffer_setting(site, page):
