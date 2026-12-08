@@ -89,6 +89,8 @@ def ctx(groove_site):
             want = json.loads(route.request.post_data or "{}").get("state", {}).get("groove") or ""
             if want == "straight":
                 body["groove"] = {"prof": [0.0] * 16, "swing": 0.0, "label": "straight", "from": None}
+            elif want == "none":
+                body["groove"] = {"prof": None, "swing": 0.0, "label": "none", "from": None}
             else:
                 body["groove"] = {"prof": SWUNG, "swing": .1, "label": "drums · 18%", "from": "drums"}
             for s in (body.get("slots") or {}).values():
@@ -113,29 +115,40 @@ def fill(page):
     page.wait_for_function("!CRATE.MX.on")
 
 
-def test_the_groove_select_sits_after_key_with_auto_straight_and_a_filled_track(ctx):
+def test_master_groove_sits_above_the_rows_with_the_top_track_selected_then_none_and_straight(ctx):
     page, _, _ = ctx
     fill(page)
-    order = page.evaluate("[...document.querySelectorAll('.mxtop select, .mxtop input')].map(e=>e.id)")
-    assert order.index("mxgroove") == order.index("mxkey") + 1
+    assert page.evaluate("!document.querySelector('.mxtop #mxgroove')")
+    assert page.evaluate("(()=>{const s=document.querySelector('#mxgroove'),r=document.querySelector('.trh');return !!(s&&r&&(s.compareDocumentPosition(r)&Node.DOCUMENT_POSITION_FOLLOWING))&&s.closest('label').textContent.startsWith('Master Groove')})()")
     page.wait_for_function("document.querySelectorAll('#mxgroove option').length>=4")   # (the redraw after the last part)
     opts = page.evaluate("[...document.querySelectorAll('#mxgroove option')].map(o=>[o.value,o.textContent])")
-    assert opts[0] == ["", "auto (drums · 18%)"] and opts[1] == ["straight", "straight"]
+    assert [o[0] for o in opts[-2:]] == ["none", "straight"] and not any(o[0] == "" for o in opts)
     ids = page.evaluate("CRATE.MX.order.filter(i=>CRATE.MX.slots[i]&&CRATE.MX.slots[i].track!=null)")
     assert ids and all(any(o[0] == i for o in opts) for i in ids), (ids, opts)
-    assert page.evaluate("document.querySelector('#mxgroove').value") == ""
+    assert page.evaluate("CRATE.MX.groove") == "" and page.evaluate("document.querySelector('#mxgroove').value") == "drums"   # (the default: the track the server follows)
 
 
 def test_choosing_straight_renders_again_with_the_straight_profile(ctx):
     page, renders, _ = ctx
     fill(page)
-    assert renders and all(r.get("groove") == SWUNG for r in renders if r.get("stem") in ("drums", "bass"))   # (auto: the target's profile)
+    assert renders and all(r.get("groove") == SWUNG for r in renders if r.get("stem") in ("drums", "bass"))   # (default: the target's profile)
     renders.clear()
     page.select_option("#mxgroove", "straight")
     page.wait_for_function("CRATE.MX.groove==='straight'&&CRATE.MX.info&&CRATE.MX.info.groove.label==='straight'")
     page.wait_for_function("(()=>{const M=CRATE.MX;return M.order.filter(i=>M.slots[i]&&M.slots[i].track!=null).every(i=>M.slots[i].buf&&!M.slots[i]._loading)})()", timeout=60000)
     assert renders and all(r["groove"] == [0.0] * 16 for r in renders)
     assert page.evaluate("document.querySelector('#mxgroove').value") == "straight"
+
+
+def test_choosing_none_renders_again_with_no_groove_in_the_request(ctx):
+    page, renders, _ = ctx
+    fill(page)
+    renders.clear()
+    page.select_option("#mxgroove", "none")
+    page.wait_for_function("CRATE.MX.groove==='none'&&CRATE.MX.info&&CRATE.MX.info.groove.prof===null")
+    page.wait_for_function("(()=>{const M=CRATE.MX;return M.order.filter(i=>M.slots[i]&&M.slots[i].track!=null).every(i=>M.slots[i].buf&&!M.slots[i]._loading)})()", timeout=60000)
+    assert renders and all("groove" not in r for r in renders)
+    assert page.evaluate("document.querySelector('#mxgroove').value") == "none"
 
 
 def test_the_groove_is_saved_and_restored_with_the_mix(ctx):
@@ -161,7 +174,7 @@ def test_the_facts_line_shows_the_songs_own_swing(ctx):
     page.wait_for_function("CRATE.MX.groove==='straight'")
     page.wait_for_function(f"({line}).includes('· straight')", timeout=30000)
     swing["v"] = None
-    page.select_option("#mxgroove", "")
+    page.select_option("#mxgroove", "drums")
     page.wait_for_function(f"!({line}).includes('swing')&&!({line}).includes('· straight')", timeout=30000)
 
 

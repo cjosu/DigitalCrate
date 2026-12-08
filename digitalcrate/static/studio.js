@@ -5834,6 +5834,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   }
  }
  function sync(retry){
+  grooveFix();
   if(!retry)MX._syncTry=0;  // (each new sync gets its own retries; only the timer's own retry spends them)
   splitKits();
   const token=++syncId,want=state(),current=()=>token===syncId;
@@ -6261,10 +6262,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(MX.rename&&!document.activeElement?.matches?.('[data-mxrenin]')){const ri=L.querySelector('[data-mxrenin]');if(ri){ri.focus();ri.select()}}
   if(pcTop){const el=document.querySelector('.mxpcs');if(el)el.scrollTop=pcTop}if(drawAgain){drawAgain=false;draw()}
   if(MX.splice)requestAnimationFrame(()=>spliceDraw(MX.splice));if(MX.trimOpen&&!isOS(MX.trimOpen))requestAnimationFrame(()=>TR.shapeDraw(MX.trimOpen));if(MX.rkPe)rkWaves();if(MX._rkbFocus)rkRefocus()}
- // the groove select's options: auto (what it follows now), straight, then each filled stem part and Step Slicer (its first layer) by number and stem, the song in the title
- function grooveOpts(I){const g=I.groove,o=(v,t,ti)=>`<option value="${esc(v)}" ${MX.groove===v?'selected':''}${ti?` title="${esc(ti)}"`:''}>${esc(t)}</option>`;
-  return o('',`auto${g&&g.label?` (${g.label})`:''}`)+o('straight','straight')+MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>{const p=MX.slots[id];return o(p.loops?id+'~0':id,`${MX.num&&MX.num[id]?MX.num[id]+' ':''}${BLEND.tname(id,role(id)==='skip'?'step slicer':role(id))}`,`${p.artist||''} — ${p.title||''}`)}).join('')}
- function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;renum();lyLoad();lyVis();if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L),keepPr=prKeep(L);
+ // the Master Groove select's options: each filled stem part and Step Slicer (its first layer) by number and stem, the song in the title, then none, then straight; the default ('') shows as the track the server says it follows (info.groove.from), or none
+ function grooveOpts(I){const g=I.groove,from=g&&g.from||null,vals=MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>MX.slots[id].loops?id+'~0':id),pick=MX.groove||(from?vals.find(v=>v===from)||vals.find(v=>v.split('~')[0]===from.split('~')[0])||'':'none'),o=(v,t,ti)=>`<option value="${esc(v)}" ${pick===v?'selected':''}${ti?` title="${esc(ti)}"`:''}>${esc(t)}</option>`;
+  return MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>{const p=MX.slots[id];return o(p.loops?id+'~0':id,`${MX.num&&MX.num[id]?MX.num[id]+' ':''}${BLEND.tname(id,role(id)==='skip'?'step slicer':role(id))}`,`${p.artist||''} — ${p.title||''}`)}).join('')+o('none','none')+o('straight','straight')}
+ // a Master Groove naming a track that is gone goes back to the default
+ function grooveFix(){const m=MX.groove;if(m&&m!=='none'&&m!=='straight'){const id=m.split('~')[0],p=MX.slots[id];if(!p||!MX.order.includes(id)||!has(p))MX.groove=''}}
+ function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;grooveFix();renum();lyLoad();lyVis();if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L),keepPr=prKeep(L);
   if(MX.n===0){L.innerHTML=`<div class="empty">No songs are prepared for Mashup yet.<br>Run <code>digitalcrate stems</code> (about 2 minutes a song): it separates the sources of your favorites plus some random songs.</div>`;return}
   if(!MX.order.includes(TR.selected)||!MX.slots[TR.selected]){TR.selected=MX.order.find(id=>has(MX.slots[id]))||MX.order[0]||null;const view=TR.views.get(TR.selected)||{mode:'fx',open:false};TR.mode=view.mode;TR.editorOpen=view.open;}
   if(TR.mode==='pitch'&&!MX.pr||TR.mode==='shape'&&MX.trimOpen!==TR.selected)TR.editorOpen=false;
@@ -6311,7 +6314,6 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <button id="mxplay" class="${MX.on?'on':''}">${MX.on?'■ stop':'▶ play'}</button>
     <label>tempo <input id="mxbpm" type="number" min="50" max="200" step="0.1" value="${MX.bpm}" style="width:64px" aria-label="Tempo" title="Drag up or right for more; hold Shift for fine adjustment. Click to type. Tempo updates on release."> bpm</label>
     <label>key <select id="mxkey"><option value="">auto${!MX.key&&I.key?` (${I.key})`:''}</option>${KEYS.map(k=>`<option ${MX.key===k?'selected':''}>${k}</option>`).join('')}</select></label>
-    <label title="the feel the parts are warped to: auto follows the first drums or tops with a measured groove, straight puts every hit on the grid, or pick a track to follow">groove <select id="mxgroove">${grooveOpts(I)}</select></label>
     <span class="mxmaster"><label><input id="mxmaster" type="checkbox" ${MX.mast.on?'checked':''}> MASTER</label><span id="mxgr"></span></span>
     <span class="mxmaster"><label title="light compression on Drums, Tops and drum racks together"><input id="mxglue" type="checkbox" ${MX.glue.on?'checked':''}> GLUE</label><span id="mxglgr"></span></span>
     <button id="mxall" title="a new part in every unlocked slot, chosen to fit together">${TR.DIE} all</button>
@@ -6328,9 +6330,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <button id="mxclear" class="${MX._clr&&Date.now()-MX._clr<4000?'ask':''}" title="a clean slate: empties every slot (locked ones too) and the snapshot strip. Saved combinations are not touched">${MX._clr&&Date.now()-MX._clr<4000?'sure?':'clear all'}</button></div>
    ${MX.ask?`<div class="mxask">The ${MX.snaps.length===1?'snapshot':MX.snaps.length+' snapshots'} above came with “${esc(MX.snapsOf)}”. Save “${esc(MX.ask)}” <button id="mxdropsn">without them</button> <button id="mxkeepsn">with them</button> <button id="mxaskno">cancel</button></div>`:''}
    ${BLEND.stripHTML()}
+   <div class="sub mxgl" style="margin:6px 0"><label title="the feel the parts are warped to: it starts on the highest track whose song has a groove; none leaves every part its own feel, straight puts every hit on the grid, or pick a track to follow">Master Groove <select id="mxgroove">${grooveOpts(I)}</select></label></div>
    ${MX.order.map(row).join('')}
    ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x==='vox'?'vocal one-shot':x==='rack'?'drum rack':x==='skip'?'Step Slicer':x}</option>`).join('')}</select><button id="mxadd" title="another track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button>${MX.beats===undefined?(rkBeatsLoad(),''):(MX.beats||[]).length?`<select id="mxaddbeat" aria-label="A drum rack from a saved beat" title="a drum rack track playing a beat you saved: its pads and its pattern"><option value="">drum rack from a saved beat…</option>${MX.beats.map(g=>`<optgroup label="${esc(g.kit_name||'A kit')} · ${g.samples.length} pads">${g.beats.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('')}</optgroup>`).join('')}</select>`:''}</div>`:''}
-   <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and the groove, pitched parts follow the key</div>
+   <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and the Master Groove, pitched parts follow the key</div>
    <details class="mxsongs" id="mxsongs" ${MX.showSongs?'open':''}><summary>${MX.n==null?'':MX.n+' '}songs prepared for Mashup</summary>${songsHTML()}</details></div>`;
   const dt=$('mxsongs');if(dt)dt.ontoggle=async()=>{MX.showSongs=dt.open;if(dt.open){await refreshSongs();const el=dt.querySelector('.mxsl2');if(el)el.outerHTML=songsHTML();const sm=dt.querySelector('summary');if(sm)sm.textContent=`${MX.n} songs prepared for Mashup`}};
   markSave();mxMeter();waves();TR.eqPaint();skipWaves();restoreFocus();keepPr();if(MX.on&&!phRaf)phRaf=requestAnimationFrame(playheads);if(MX.find&&$('mxq')){const q=$('mxq');q.focus();q.setSelectionRange(q.value.length,q.value.length)}}

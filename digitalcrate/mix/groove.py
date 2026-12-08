@@ -263,14 +263,17 @@ def _drumlike(sid, stem):
 
 
 def target(state, lib):
-    """The groove the mixer follows (state["groove"]): "straight"; a slot id (its song's groove; a slot no longer
-    filled, or whose song has none, counts as auto); "" auto: the first slot in the mixer's order playing drums or tops
-    (a skipper's loops, id~i, count) whose song has a groove, else the first slot whose song has one, else straight.
-    lib: library(). -> {prof, swing, label, from: the slot id or None}"""
+    """The master groove (state["groove"]): "none" (no warp: every part keeps its song's feel; prof None); "straight"
+    (every hit on the grid); a slot id (its song's groove; a slot no longer filled, or whose song has none, counts as
+    the default); "" the default: the highest track, the first slot in the mixer's order whose song has a groove (a
+    slicer's layers, id~i, count), else none. lib: library(). -> {prof, swing, label, from: the slot id or None}"""
     want = str((state or {}).get("groove") or "")
     flat = dict(prof=list(STRAIGHT), swing=0.0, label="straight", **{"from": None})
+    none = dict(prof=None, swing=0.0, label="none", **{"from": None})
     if want == "straight":
         return flat
+    if want == "none":
+        return none
     slots = (state or {}).get("slots") or {}
 
     def groove_of(p):
@@ -287,10 +290,9 @@ def target(state, lib):
     if want and groove_of(slots.get(want)):
         g = groove_of(slots[want])
         return dict(prof=list(g["prof"]), swing=g["swing"], label=stem_of(want, slots[want]), **{"from": want})
-    filled = [(sid, p) for sid, p in slots.items() if groove_of(p)]
-    pick = next(((sid, p) for sid, p in filled if _drumlike(sid, stem_of(sid, p))), None) or (filled[0] if filled else None)
+    pick = next(((sid, p) for sid, p in slots.items() if groove_of(p)), None)   # (the highest track with a groove)
     if not pick:
-        return flat
+        return none
     sid, p = pick
     g = groove_of(p)
     stem = stem_of(sid, p)

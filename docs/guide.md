@@ -145,14 +145,15 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
   track, or **all**, deals when you want it). It asks first if you have unsaved changes. **clear all** empties every
   track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
 - **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo,
-  shifted by the smallest interval to the key, and nudged onto the **groove**.
+  shifted by the smallest interval to the key, and nudged onto the **Master Groove**.
   Drag the tempo number up or right to increase it, down or left to decrease it; hold **Shift** for finer changes.
   Release to apply the tempo. You can still click and type a value; **Esc** cancels a drag.
-- **Groove** is the feel the tracks share, the **groove** menu beside key. Every prepared song carries its own: how far
-  its hits sit off the sixteenth-note grid, measured from its drums against its own beats. With **auto** the mixer follows the first Drums
-  or Tops track whose song has one (the menu names it: *auto (drums · 18%)*), and every part is bent to it, so a
-  loose bassline and a swung break land on the same hits. **straight** puts every hit on the grid; a **track** in the
-  menu makes that track the one the rest follow. Drum racks and Step Slicers follow it too (a rack adds the groove
+- **Master Groove** is the feel the tracks share, the menu on its own line above the tracks. Every prepared song carries
+  its own: how far its hits sit off the sixteenth-note grid, measured from its drums against its own beats. The menu
+  starts on the highest track whose song has one, and every part is bent to it, so a loose bassline and a swung
+  break land on the same hits. **none** leaves every part its own feel; **straight** puts every hit on the grid; a
+  **track** in the menu makes that track the one the rest follow (remove it and the menu goes back to the highest
+  track). Drum racks and Step Slicers follow it too (a rack adds the groove
   to its own swing), and a track's line shows its song's own feel (*· swing 18%*). A spliced part keeps its own
   timing, and a half-time part (a song at about twice the tempo) keeps the swing inside each of its steps.
   Songs prepared earlier get a groove from `digitalcrate stems --groove-only`; until then they play as
@@ -181,7 +182,7 @@ life of the mix: removing a track leaves a gap, a duplicate takes the next numbe
 every snapshot it is in. The number is saved with the mix, shows in the play strip and the copy picker, and starts
 the track's name in the Live set. A mix saved before numbers is numbered when it opens, in the mixer's order.
 
-- **Rename a track** by double-clicking its name in the header (or **⋯ → Rename…**): type in place, **Enter** or leaving the field keeps it, **Esc** leaves it, and an empty name goes back to the role's word. The icon and number stay; the name is the track's, so a deal keeps it, and it is saved with the mix, shown in the strip, the play strip and the groove menu, and sent with the Live export.
+- **Rename a track** by double-clicking its name in the header (or **⋯ → Rename…**): type in place, **Enter** or leaving the field keeps it, **Esc** leaves it, and an empty name goes back to the role's word. The icon and number stay; the name is the track's, so a deal keeps it, and it is saved with the mix, shown in the strip, the play strip and the Master Groove menu, and sent with the Live export.
 - **Speed** (in **⋯**, beside **Plays**, and the keys **\*** and **:** with the track's row focused) plays a track ×2 or :2 of the sound as dealt, one step at a time and no further than those. On a stem part and on a Step Slicer's layers it doubles or halves the song bars played per mixer bar (the facts line says **×2** or **:2**, with the half-time or double-time it was dealt in); on a one-shot, vocal one-shot or pad it goes 12 semitones up or down, tape-style, speed and pitch together; a drum rack has none (its pads have tune). A deal keeps the speed.
 - **The die** pulls another part that fits what's playing (see [the dice and fits](#the-dice-and-fits)). **All**
   deals every unlocked track. **↶ ↷** go back and forward through a track's parts. **S** solos the track, **M** mutes
@@ -453,7 +454,7 @@ Drums and Tops.
   through the layers it had, and **⌘Z** undoes a step edit.
 - Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the layers and the sequence. In **▶ play
   strip** it plays as one loop rendered on the server, and in the Live set it is an audio clip, like a rack as audio.
-- Each layer follows the mixer's **groove**, so the hops stay on one feel.
+- Each layer follows the mixer's **Master Groove**, so the hops stay on one feel.
 
 ### Shaping and splicing
 
@@ -642,9 +643,9 @@ its track's number. The menus before the button, after **Live set**, choose the 
   automation is only in the Arrangement, and a scene's clips may still play through it as it stands where the
   Arrangement's playhead is, so a track can come in silent or filtered. If one does, move its Blend Gain: Live then
   leaves that automation off until you press **Back to Arrangement**. Not yet checked in Live.
-- **Groove.** Parts are exported already bent to the mixer's groove, so the clips play it in Live as they do here.
+- **Groove.** Parts are exported already bent to the Master Groove, so the clips play it in Live as they do here.
   A drum rack's notes carry it too, and in the groove-editable form the set's Groove Pool groove holds the rack's
-  swing and the mixer's groove together, a sixteenth at a time. Not yet checked in Live.
+  swing and the Master Groove together, a sixteenth at a time. Not yet checked in Live.
 - **Where it goes.** It asks where to save, in the Mac's save dialog, starting at `Mashups/<name>/` in your Ableton
   samples folder. Enter keeps that; another place or name puts the set there and its parts in `<name> Parts` beside
   it. After saving somewhere else, **always save mashups in this folder** in the message makes that folder the usual

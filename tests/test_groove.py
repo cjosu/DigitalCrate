@@ -146,14 +146,16 @@ def test_the_target_groove_straight_a_slot_or_auto(stems_scratch):
     assert target(dict(groove="straight", slots=slots), lib) == dict(prof=STRAIGHT, swing=0.0, label="straight", **{"from": None})
     got = target(dict(groove="b", slots=slots), lib)   # (a slot: its song's groove)
     assert got["from"] == "b" and got["label"] == "bass" and got["prof"] == lib[3]["groove"]["prof"]
-    auto = target(dict(groove="", slots=slots), lib)   # (auto: the first drums whose song has a groove)
-    assert auto["from"] == "c" and auto["label"] == "drums · 25%" and abs(auto["swing"] - 0.25) < 0.03
-    assert target(dict(groove="gone", slots=slots), lib) == auto            # (a slot no longer there: auto)
-    assert target(dict(groove="d", slots=slots), lib) == auto               # (a song without a groove: auto)
-    skip = {"a": part(4, "other"), "b": part(3, "bass"), "s~1": dict(part(1, "drums"), stem=None)}
-    assert target(dict(groove="", slots=skip), lib)["from"] == "s~1"   # (a skipper's loop counts as drums)
-    assert target(dict(groove="", slots={"b": part(3, "bass")}), lib)["from"] == "b"   # (no drums: the first with one)
-    assert target(dict(groove="", slots={"a": part(4, "other"), "d": part(2, "drums")}), lib)["label"] == "straight"
+    auto = target(dict(groove="", slots=slots), lib)   # (the default: the highest track whose song has a groove)
+    assert auto["from"] == "b" and auto["label"].startswith("bass · ") and auto["prof"] == lib[3]["groove"]["prof"]
+    assert target(dict(groove="gone", slots=slots), lib) == auto            # (a slot no longer there: the default)
+    assert target(dict(groove="d", slots=slots), lib) == auto               # (a song without a groove: the default)
+    skip = {"s~1": dict(part(1, "drums"), stem=None), "a": part(4, "other"), "b": part(3, "bass")}
+    assert target(dict(groove="", slots=skip), lib)["from"] == "s~1"   # (a slicer's layer on top counts)
+    assert target(dict(groove="", slots={"c": part(1, "drums"), "b": part(3, "bass")}), lib)["label"] == "drums · 25%"
+    none = target(dict(groove="none", slots=slots), lib)   # (none: no warp at all)
+    assert none == dict(prof=None, swing=0.0, label="none", **{"from": None})
+    assert target(dict(groove="", slots={"a": part(4, "other"), "d": part(2, "drums")}), lib) == none   # (nothing with a groove)
 
 
 def test_a_swung_song_rendered_straight_hits_the_grid(stems_scratch):
@@ -308,8 +310,8 @@ def test_the_export_renders_every_part_to_each_sections_groove(stems_scratch, tm
     sk = dict(stem="skip", loops=[dict(track=1, bar0=4, n=1, k=1)], seq=[0] * 16, res=16, n=1, artist="K", title="S")
     A = dict(label="A", order=["o", "s", "d"], roles={}, slots=dict(o=part("other", 3), s=sk, d=part("drums", 3)))
     r = stems.export("Unit groove", 100, "C", [A], reveal=False, effects="dry", groove="")
-    assert r["groove"] == [{"label": "drums · 25%", "from": "s~0"}]   # (the skipper's loop comes before the drums)
-    assert seen and all(g == lib[1]["groove"]["prof"] for _, g in seen)
+    assert r["groove"] == [{"label": "other · 0%", "from": "o"}]   # (the master groove: the highest track with one)
+    assert seen and all(g == lib[3]["groove"]["prof"] for _, g in seen)
     seen.clear()
     r = stems.export("Unit groove", 100, "C", [A], reveal=False, effects="dry", groove="straight")
     assert r["groove"][0]["label"] == "straight" and all(g == STRAIGHT for _, g in seen)
