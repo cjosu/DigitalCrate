@@ -5188,6 +5188,53 @@ def test_tracks_are_rated_where_they_play(site, page):
     assert page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth")   # nothing pushed off the side
 
 
+def test_favorites_only_dice(site, page):
+    """♥ next to 🎲 all: every die deals from your favorites alone (their songs, for a stem track), remembered in this
+    browser; when no favorite fits, a toast says so and the track keeps its part."""
+    _mixer(site, page)
+    sent = []
+    page.on("request", lambda r: sent.append(json.loads(r.post_data)) if r.url.endswith("/api/stems/pick") else None)
+    assert not page.evaluate("document.getElementById('mxfavonly').classList.contains('on')")
+    # a song other than the Other track's kept in Layers: a favorite song for sure (another test may have kept others)
+    sid = page.evaluate("['bass','vocals','drums'].find(s=>CRATE.MX.slots[s].track!==CRATE.MX.slots.other.track)")
+    kept = page.evaluate(f"document.querySelector('[data-mxfav=\"{sid}\"]').classList.contains('on')")
+    if not kept:
+        page.click(f'[data-mxfav="{sid}"]')
+        page.wait_for_function(f"document.querySelector('[data-mxfav=\"{sid}\"]').classList.contains('on')")
+    r = subprocess.run([sys.executable, "-c", "from digitalcrate import stems; print(sorted(stems.fav_songs()))"],
+                       env=site["env"], capture_output=True, text=True)
+    favs = set(json.loads(r.stdout.strip().splitlines()[-1])) & {901, 902, 903}
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].track") in favs
+    page.click("#mxfavonly")
+    page.wait_for_function("document.getElementById('mxfavonly').classList.contains('on')&&localStorage.getItem('dcMxFavOnly')==='1'")
+    assert page.get_attribute("#mxfavonly", "aria-pressed") == "true"
+    since = page.evaluate("CRATE.MX.slots.other.since")
+    page.click('[data-mxroll="other"]')                                        # the deal: a favorite song's part
+    page.wait_for_function("s=>{const p=CRATE.MX.slots.other;return p&&p.since!==s&&p.buf&&!p._loading}", arg=since, timeout=60000)
+    assert page.evaluate("CRATE.MX.slots.other.track") in favs
+    assert sent and all(b.get("fav") is True for b in sent if b.get("slot") == "other")
+    # nothing among the favorites fits: said so, and the track keeps what it had (never the rest of the library)
+    page.route("**/api/stems/pick", lambda route: route.fulfill(status=200, content_type="application/json",
+                                                                body=json.dumps(dict(part=None, info=None, favs=2))))
+    before = page.evaluate("CRATE.MX.slots.vocals.track")
+    page.click('[data-mxroll="vocals"]')
+    page.wait_for_function("document.getElementById('toast').textContent.includes('favorites only: nothing from your favorite songs fits')", timeout=10000)
+    assert page.evaluate("CRATE.MX.slots.vocals.track") == before
+    page.click("#mxall")
+    page.wait_for_function("document.getElementById('toast').textContent.includes('no favorite fits')", timeout=30000)
+    page.unroute("**/api/stems/pick")
+    if not kept:                                                               # (the next tests' Layers as they were)
+        _loaded(page)
+        page.click(f'[data-mxfav="{sid}"]')
+        page.wait_for_function(f"!document.querySelector('[data-mxfav=\"{sid}\"]').classList.contains('on')")
+    # remembered on a reload; off again: the dice asks for the whole library
+    page.reload()                                                              # (the Mashup tab comes back by itself)
+    page.wait_for_selector("#mxfavonly.on", timeout=120000)
+    page.click("#mxfavonly")
+    page.wait_for_function("!document.getElementById('mxfavonly').classList.contains('on')&&localStorage.getItem('dcMxFavOnly')==='0'")
+    assert page.evaluate("CRATE.MX.favOnly") is False
+
+
 def _layer_rows(page, role=None):
     return page.evaluate("r=>[...document.querySelectorAll('#mxlayers '+(r?`[data-lygrp=\"${r}\"] `:'')+'.lyrow')].map(e=>e.innerText)", role)
 
@@ -6738,9 +6785,12 @@ def test_sixteen_snapshots_and_their_names(site, page, tmp_path):
     _roll(page, "drums", 902); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
     page.click("#snren"); page.fill("#snname", "Drop"); page.click("#mxbpm")          # clicking away keeps it
     page.wait_for_function("CRATE.MX.snaps[1].name==='Drop'")
-    _roll(page, "drums", 903); page.click('[data-sn="0"]')
+    _roll(page, "drums", 903)
+    page.wait_for_function("CRATE.MX.snapSel===1&&BLEND.changed()&&!document.getElementById('snname')", timeout=20000)
+    page.click('[data-sn="0"]')
     page.wait_for_function("CRATE.MX.snapSel===0", timeout=120000)
-    assert page.evaluate("[CRATE.MX.snaps[1].slots.drums.track,CRATE.MX.snaps[1].name,CRATE.MX.snaps[0].name]") == [903, "Drop", "Intro"]
+    got = page.evaluate("[CRATE.MX.snaps[1].slots.drums.track,CRATE.MX.snaps[1].name,CRATE.MX.snaps[0].name]")
+    assert got == [903, "Drop", "Intro"], page.evaluate("JSON.stringify({sel:CRATE.MX.snapSel,on:CRATE.MX.on,drums:CRATE.MX.slots.drums&&CRATE.MX.slots.drums.track,snaps:CRATE.MX.snaps.map(s=>s.slots.drums&&s.slots.drums.track)})")
     # double-clicking the snapshot you are on renames it, and does not drop what you changed (a single click would)
     _roll(page, "drums", 902)
     page.dblclick('[data-sn="0"]'); page.wait_for_selector("#snname"); page.press("#snname", "Escape")

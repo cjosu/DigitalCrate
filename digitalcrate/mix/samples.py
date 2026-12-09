@@ -3,7 +3,7 @@ import json
 
 import numpy as np
 
-from .core import _db, _warn
+from .core import _db, _warn, fav_samples
 from .render import clean_pr, _pr_at
 from .keys import FIT_W, key_semis, parse_key, target_key
 from .cycles import _sample_row, _sample_slots, _slot_shift
@@ -148,12 +148,13 @@ def _taste_z(con, rows):
     return np.clip(np.nan_to_num(z), -2, 2), bad
 
 
-def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, song=None, only=None):
+def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, song=None, only=None, fav=False):
     """A library sample for a one-shot slot with a cycle of n bars: drawn from the best by fit + taste (or `path`:
     the one you chose). Comes with the bar it fits best (its first hit goes there) and its fit to every bar.
     The fit is taken where the slot's own hits are when it has some (_fit_where_played), else at the best bar.
     rec: a dict to fill with what was on offer (deal()). song (with top): a sample's path: list the other samples cut
-    from its song instead, best fit first. only: the categories the dice may deal (a vocal one-shot track: VOX_CATS)."""
+    from its song instead, best fit first. only: the categories the dice may deal (a vocal one-shot track: VOX_CATS).
+    fav: the dice deals your favorite samples only (fav_samples()); None when none of them fits."""
     rng = rng or np.random.default_rng()
     con = _db()
     O = _oneshots(con)
@@ -181,10 +182,12 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
         # the dice goes by harmony, so it leaves single drum hits out (you can still choose one yourself)
         # (shifting to the key is tape-style, so it changes the length: down a tritone is 41% longer)
         long = np.array([r["dur"] for r in rows]) * 2.0 ** (-semis / 12.0)
-        aset = set(avoid)
-        ok = np.array([long[i] <= 2 * bar + 0.05 and r["path"] not in bad and r["path"] not in aset
+        favs = fav_samples(con) if fav else None
+        ok = np.array([long[i] <= 2 * bar + 0.05 and r["path"] not in bad
                        and r["category"] != "Percussion" and r["kind"] != "loop"
-                       and (only is None or r["category"] in only) for i, r in enumerate(rows)])  # a loop isn't a hit
+                       and (only is None or r["category"] in only) and (favs is None or r["path"] in favs)
+                       for i, r in enumerate(rows)])  # a loop isn't a hit
+        ok = _not_lately(ok, rows, avoid, fav)
         if not ok.any():
             return None
         cand = np.where(ok)[0]
@@ -198,7 +201,7 @@ def oneshot(state, n=1, avoid=(), rng=None, path=None, top=0, rec=None, slot=Non
             _sample_rec(rec, "oneshot", state, slot, n, target, rows, pool, probs, pool.index(k), score, fitv, z, semis,
                         dict(model="stems.oneshot", version=POLICY, score=f"{FIT_W[fmode]:g} fit + 0.35 taste", fit=fmode,
                              draw=dict(songs=DRAW_SONGS, rank_temp=DRAW_SONG_RANK)),
-                        dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
+                        dict(avoid=len(avoid), excluded=int(len(rows) - len(cand)), **({"fav": True} if fav else {})))
     def part(k):
         r = rows[k]
         return dict(stem="oneshot", sample=r["path"], sid=r["id"], artist=r["artist"] or "", title=r["title"] or "",
@@ -241,10 +244,11 @@ def _pads(con):
     return _PADS
 
 
-def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
+def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None, fav=False):
     """A library pad for a pad track with a cycle of n bars: drawn from the best by how well its notes sit on the
     harmony of every bar of the cycle (it sounds through all of them), your taste, and whether it can be held
-    seamlessly. Or `path`: the one you chose. It starts as one held hit at the top of the cycle."""
+    seamlessly. Or `path`: the one you chose. It starts as one held hit at the top of the cycle. fav: your favorite
+    samples only (fav_samples()); None when none of them is a pad."""
     rng = rng or np.random.default_rng()
     con = _db()
     P = _pads(con)
@@ -265,8 +269,9 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
             return None
         k = idx[0]
     else:
-        aset = set(avoid)
-        ok = np.array([r["path"] not in bad and r["path"] not in aset for r in rows])
+        favs = fav_samples(con) if fav else None
+        ok = _not_lately(np.array([r["path"] not in bad and (favs is None or r["path"] in favs) for r in rows], bool),
+                         rows, avoid, fav)
         if not ok.any():
             return None
         cand = np.where(ok)[0]
@@ -282,9 +287,17 @@ def pad(state, n=4, avoid=(), rng=None, path=None, top=0, rec=None, slot=None):
         else:
             _sample_rec(rec, "pad", state, slot, n, target, rows, pool, probs, pool.index(k), score, F.mean(1),
                         z, semis, dict(pol, draw=dict(songs=DRAW_SONGS, rank_temp=DRAW_SONG_RANK)),
-                        dict(avoid=len(avoid), excluded=int(len(rows) - len(cand))))
+                        dict(avoid=len(avoid), excluded=int(len(rows) - len(cand)), **({"fav": True} if fav else {})))
     out = _pad_part(rows, k, n, semis, F, z, holds, cts)
     return out if path is not None else _dealt_off(state, slot, out)
+
+
+def _not_lately(ok, rows, avoid, fav):
+    """ok without the samples dealt lately (avoid). Favorites only, a handful: when that leaves none, they come back
+    (a few rolls would otherwise use them all up)."""
+    aset = set(avoid)
+    out = ok & np.array([r["path"] not in aset for r in rows], bool)
+    return ok if fav and not out.any() else out
 
 
 def _dealt_off(state, slot, part):

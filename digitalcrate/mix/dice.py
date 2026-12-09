@@ -7,7 +7,7 @@ import numpy as np
 from .. import basscond
 from ..reco import log as RL
 from . import core
-from .core import _db, DRUM_ROLES, FEATURES, MULTS, PITCHED, ROLES, STRETCH, W0, _warn
+from .core import _db, DRUM_ROLES, FEATURES, MULTS, PITCHED, ROLES, STRETCH, W0, _warn, fav_songs
 from .prep import library
 from .render import half_bar, src_bars
 from .keys import _act_all, _chroma, _fit, key_semis, part_fit, _parts, _role, _semis, still, target_key, tune_ct
@@ -251,7 +251,7 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
     return cands
 
 
-def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=None):
+def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=None, fav=False):
     """A part of this stem for a slot (slot: its id; the stem's name when left out): scored against what the other
     slots play, drawn from the best with some randomness. track: from this song (you chose it): its best-fitting
     bars, whatever its tempo.
@@ -262,7 +262,8 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
     the library before any song comes back.
 
     rec: a dict to fill with what was on offer (for deal()): the context, each song's best part with its score and
-    its exact chance of being drawn, the policy."""
+    its exact chance of being drawn, the policy. fav: the dice deals from your favorites' songs only (fav_songs());
+    None when none of them fits (never a song from the rest of the library)."""
     slot = slot or stem
     rng = rng or np.random.default_rng()
     lib, con = library(), _db()
@@ -278,14 +279,15 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
     else:
         # a part from a song that's already playing in another slot wouldn't be recombining: only if nothing else fits
         playing = {int(p["track"]) for sid, _, p in _parts(state, lib) if sid != slot}
-        offer = sum(stem in m["stems"] for m in lib.values())
+        out = set(lib) - fav_songs(con) if fav else set()  # (favorites only: the rest of the library sits out)
+        offer = sum(stem in m["stems"] and t not in out for t, m in lib.items())
         avoid = [int(t) for t in avoid if t is not None][-max(2, offer // 4):]
-        cands = _candidates(stem, state, lib, taste, target, w, n, set(avoid) | playing | {cur.get("track")}, slot=slot,
-                            plus=plus, con=con, tgt=tgt)
+        cands = _candidates(stem, state, lib, taste, target, w, n, set(avoid) | playing | {cur.get("track")} | out,
+                            slot=slot, plus=plus, con=con, tgt=tgt)
         relaxed = not cands
         if relaxed:
-            cands = _candidates(stem, state, lib, taste, target, w, n, {cur.get("track")}, slot=slot, plus=plus, con=con,
-                                tgt=tgt)
+            cands = _candidates(stem, state, lib, taste, target, w, n, {cur.get("track")} | out, slot=slot, plus=plus,
+                                con=con, tgt=tgt)
     if not cands:
         return None
     cands.sort(key=lambda c: -c[0])
@@ -317,7 +319,7 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
             ctx = _deal_ctx(state, slot, stem, n, target, lib)
             ctx.update(song=None if track is None else int(track), avoid=[] if track is not None else list(avoid),
                        playing=sorted(playing) if track is None else [], relaxed=bool(track is None and relaxed),
-                       parts=len(cands), rank=k_)
+                       parts=len(cands), rank=k_, **({"fav": True} if fav and track is None else {}))
             _fill(rec, ctx, [dict(item=_item(stem, c[1], c[2], n), score=round(float(c[0]), 5), k=c[5],
                                   draw=round(float(c[6]), 5), semis=int(c[3]), x=[round(float(v), 4) for v in c[4]])
                              for c in pool], probs, k_,

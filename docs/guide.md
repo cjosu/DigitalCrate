@@ -320,6 +320,12 @@ dry and where you set them, never past them, a few tracks at a time:
 - **The die** picks each track's next part and renders it ahead of time, and the mixer tries to avoid songs it is
   already using. It moves through the library: each track remembers the songs it dealt lately (also after a
   reload) and leaves them out, and draws from the best-fitting quarter of the rest.
+- **♥ favorites** (next to **🎲 all**) makes every die deal from your favorites alone; click it again to deal from
+  the whole library. A stem track, a Step Slicer and a drum rack get parts from the songs of your favorites; a
+  one-shot, vocal one-shot or pad track gets your favorite samples themselves. Favorites are the samples you hearted
+  in the library and the track parts you kept in [Layers](#layers). When none of them fits a track (its tempo, key,
+  or kind), a message says so and the track keeps its part. The switch is remembered in this browser, not with the
+  mix. Best fits, More from this song and a song you choose yourself are unaffected.
 - **Best fits…** (in **⋯**) lists the parts that fit the harmony playing best, in order, with how well each fits.
   The die draws from the good ones; this shows you the top 8 to 40. Click one to hear it, and the next. It works for
   one-shot and pad tracks too.
