@@ -47,6 +47,73 @@ def fade_loop(y, fi, fo, beat):
     return y
 
 
+def clean_tenv(v):
+    """A stem track's Transients (BL.tenvOf: Live's Transient Envelope), 0..100; 100 (or none) for none."""
+    try:
+        return max(0, min(100, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return 100
+
+
+def transient_hits(y, sr):
+    """The hits in a loop y (channels, frames), as TR.hits finds them: frame indices, ascending."""
+    d = np.asarray(y, dtype=np.float64).mean(axis=0)
+    n, hop = len(d), 256
+    d = d - np.roll(d, 1)   # (the first difference, round the loop's end)
+    F = -(-n // hop)
+    e = np.zeros(F * hop)
+    e[:n] = d * d
+    cnt = np.full(F, hop, dtype=np.float64)
+    cnt[-1] = n - (F - 1) * hop
+    E = 10 * np.log10((e.reshape(F, hop).sum(axis=1) + 1e-12) / cnt)
+    N = E - np.maximum(np.roll(E, 1), np.roll(E, 2))
+    gap, top = int(np.ceil(0.05 * sr / hop)), E.max()
+    peaks = []
+    for f in range(F):
+        if N[f] < 6 or E[f] < top - 45 or N[f] < N[f - 1] or N[f] < N[(f + 1) % F]:
+            continue
+        if peaks and f - peaks[-1] < gap:
+            if N[f] > N[peaks[-1]]:
+                peaks[-1] = f
+        else:
+            peaks.append(f)
+    if len(peaks) > 1 and peaks[0] + F - peaks[-1] < gap:
+        peaks = peaks[:-1] if N[peaks[0]] >= N[peaks[-1]] else peaks[1:]
+    pre, out = int(round(0.001 * sr)), []
+    for f in peaks:
+        a, b = max(0, (f - 1) * hop), min(n, (f + 1) * hop)
+        w = np.abs(d[a:b])
+        i = a + int(np.argmax(w >= w.max() / 4))
+        out.append((i - pre) % n)
+    return sorted(out)
+
+
+def tenv_gain(n, sr, hits, v):
+    """Transients' gain a frame (TR.tenvGain): at each hit, 1 ms up to full from where the last fade had got to, then
+    down by e every 3 ms · 2^(v/10); before the first hit the last one's fade, a loop on. No hits: all 1."""
+    g = np.ones(n, dtype=np.float32)
+    if not hits:
+        return g
+    A, K = max(1, int(round(0.001 * sr))), 1 / (0.003 * 2 ** (v / 10) * sr)
+    fade = lambda t: np.exp(-np.maximum(0, t - A) * K)
+    starts = list(hits) + [n]
+    first = hits[0]
+    g[:first] = fade(np.arange(first) - (hits[-1] - n))
+    for j, h in enumerate(hits):
+        frm = g[h - 1] if h else float(fade(np.array([h - (hits[-1] - n)]))[0])
+        t = np.arange(starts[j + 1] - h, dtype=np.float64)
+        seg = fade(t)
+        r = t < A
+        seg[r] = frm + (1 - frm) * t[r] / A
+        g[h:starts[j + 1]] = seg
+    return g
+
+
+def transients_loop(y, sr, v):
+    """y (channels, frames), a loop, each sound faded out after its hit as the mixer plays it (TR.faded), v < 100."""
+    return (y * tenv_gain(y.shape[1], sr, transient_hits(y, sr), v)[None, :]).astype(np.float32)
+
+
 def tame(ref: np.ndarray) -> np.ndarray:
     """Hold the kit's peaks to PEAK_CEILING with a short, loop-aware gain curve."""
     from scipy.ndimage import maximum_filter1d, minimum_filter1d, uniform_filter1d
@@ -124,6 +191,99 @@ def _declick(y, margin):
     return out.astype(np.float32)
 
 
+# "Tune" on a Vocals track: the part's notes pulled to the mixer's key (retune.note_curve: Strength, the share of the
+# way; Glide, how slowly within a note, 0 the hard step). The loop is already shifted to that key (its semitones and
+# cents), so its pitch is compared with the key's own notes. The voice is re-pitched by Rubber Band with its formants
+# kept, its map moved onto the beat (retune.RB_LEAD), or by Praat's overlap-add where Rubber Band isn't installed; both
+# keep its timing: the tape-style "vari"
+# the sample editor uses moves it off the bar (a +30-cent pull held 2 s puts it 35 ms late). Its pitch is tracked once
+# a song (contour(), beside the stem, as peaks() keeps its picture) and read from there for every loop.
+TUNABLE = ("vocals",)
+TUNE_V = 1         # bump when Tune sounds different: its renders are keyed by it
+TUNE_GLIDE = 300   # ms: the longest glide
+TUNE_CTX = 0.3     # seconds of the loop given to the engine before its start and after its end (it loops), then cut away
+
+
+def clean_tune(tune):
+    """A Tune request {amt: 0..1, spd: ms, key: the mixer's key} as (amt to 0.01, spd in whole ms, key); None when it
+    does nothing (switched off: "off", no strength, or no key it can read)."""
+    from ..conform import parse_key
+    if not isinstance(tune, dict) or tune.get("off"):
+        return None
+    try:
+        amt = round(max(0.0, min(1.0, float(tune.get("amt") or 0))), 2)
+        spd = int(round(max(0.0, min(TUNE_GLIDE, float(tune.get("spd") or 0)))))
+        key = str(tune.get("key") or "").strip()
+        parse_key(key)
+    except (TypeError, ValueError):
+        return None
+    return (amt, spd, key) if amt > 0 and key else None
+
+
+def tune_key(tune):
+    """'1-0-Fm': a Tune for a cache key or a one-shot's name (parse_tune reads it back); '' for none."""
+    return f"{tune[0]:g}-{tune[1]}-{tune[2]}" if tune else ""
+
+
+def parse_tune(text):
+    m = re.fullmatch(r"([\d.]+)-(\d+)-(.+)", str(text or ""))
+    return clean_tune(dict(amt=m[1], spd=m[2], key=m[3])) if m else None
+
+
+CONTOUR_V = 1  # bump when the tracking changes: the songs are tracked again
+
+
+def contour(track, stem="vocals"):
+    """The stem's pitch, tracked once (retune.fast_track) and kept beside it ("vocals-f0v1.npy", made again when the
+    stem changes) -> (seconds a frame, f0 in Hz with 0 unvoiced)."""
+    import soundfile as sf
+    from .. import retune
+    source = core.DIR / f"t{int(track)}" / f"{stem}.flac"
+    out = source.with_name(f"{stem}-f0v{CONTOUR_V}.npy")
+    hop = 256 / (C.SR // 2)
+    try:
+        if out.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            return hop, np.load(out)
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    from scipy.signal import resample_poly
+    y, sr = sf.read(str(source), dtype="float32", always_2d=True)
+    m = resample_poly(y.mean(1), 1, 2) if sr == C.SR else resample_poly(y.mean(1), C.SR // 2, sr)
+    hop, f0 = retune.fast_track(m)
+    with _cache_output(out) as tmp:
+        with open(tmp, "wb") as fh:
+            np.save(fh, f0)
+    return hop, f0
+
+
+def _tuned(y, tune, src_at, shift_at, hop_c, f0):
+    """y (2, N), a vocal loop, with its notes pulled to the key (TUNABLE). src_at(t): the song's second each of the
+    loop's seconds t plays (NaN in a rest); shift_at(t): the semitones it is shifted there; hop_c, f0: the stem's
+    contour(). Exactly N frames, its timing as it was."""
+    import shutil
+    from .. import retune
+    from ..conform import parse_key
+    amt, spd, key = tune
+    tonic, mode = parse_key(key)
+    N = y.shape[1]
+    dur = N / C.SR
+    t = np.arange(0, dur, hop_c)
+    s = src_at(t)
+    i = np.where(np.isfinite(s), np.round(np.nan_to_num(s, nan=-1) / hop_c), -1).astype(int)
+    hz = np.where((i >= 0) & (i < len(f0)), f0[np.clip(i, 0, max(0, len(f0) - 1))] if len(f0) else 0, 0)
+    midi = np.where(hz > 0, 69 + 12 * np.log2(np.maximum(hz, 1e-3) / 440) + shift_at(t), np.nan)
+    if np.isfinite(midi).sum() < 3:
+        return y
+    # round the loop twice so where it comes round the curve is where it would be playing on (its note, its glide)
+    c = retune.note_curve(np.r_[t, t + dur], np.r_[midi, midi], tonic % 12, mode, amt, spd)[0][len(t):]
+    engine = "rb_formant" if shutil.which("rubberband") else "psola"
+    X = min(int(TUNE_CTX * C.SR), N)
+    ext = np.concatenate([y[:, N - X:], y, y[:, :X]], axis=1)
+    te = np.r_[t[t >= dur - X / C.SR] - dur, t, t[t < X / C.SR] + dur] + X / C.SR
+    ce = np.r_[c[t >= dur - X / C.SR], c, c[t < X / C.SR]]
+    return retune.apply_curve(ext, te, ce, engine, rb_lead=retune.RB_LEAD)[:, X:X + N]
+
+
 GROOVE_TOL = 0.001   # seconds: a groove that moves no 16th this far leaves the part as it plays plain
 GROOVE_FADE_IN, GROOVE_FADE_OUT = 0.0005, 0.012  # seconds: where a warped loop comes round (its first anchor); the fade out
 #                      covers the few ms the engine smears the next attack back into the loop's end
@@ -184,7 +344,7 @@ def _warped(y, warp, a, b, N, stem):
 
 
 def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops=None, cond=0, cut=None, xf=0, pr=None,
-           fade=None, back=False, groove=None):
+           fade=None, back=False, groove=None, tune=None, tenv=100):
     """n mixer bars of a stem from the song's bar bar0 (n * k of its bars), as a WAV exactly n bars long at bpm,
     shifted by semis. bar0 can be a half bar (12.5: from the middle of bar 12). Legacy saves retain the source span
     they played before track editing. -> path
@@ -206,12 +366,18 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     groove: the mixer's groove (16 numbers a bar, mix/groove.py): the song's 16ths (its own hits, else its groove)
     moved to where the groove puts them by one continuous stretch stream (_warped); a split's kit and tops through
     the one map. None, a song without a groove, a splice, or a groove that moves no 16th by GROOVE_TOL: as before,
-    the same file. Its own file otherwise ("|ssg" in the key)."""
+    the same file. Its own file otherwise ("|ssg" in the key).
+    tune: Vocals only, {amt, spd, key} (clean_tune): its notes pulled to the key after it is fitted to its bars
+    (_tuned), before a groove bends it, the mirror and the fades. None or no strength: as before, the same file.
+    tenv: Transients, 0..99 (clean_tenv): after the mirror and before the fades, each sound faded out after its hit
+    (transients_loop), as the mixer plays it. 100: as before. Its own file beside the plain one ("-t")."""
     import soundfile as sf
     from ..stretch import signalsmith
+    tune = (tune if isinstance(tune, tuple) else clean_tune(tune)) if stem in TUNABLE else None
+    tenv = clean_tenv(tenv)
     if fade and any(fade):
         plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr,
-                       back=back, groove=groove)
+                       back=back, groove=groove, tune=tune, tenv=tenv)
         beat = 60.0 / float(bpm) * C.SR
         fi, fo = clean_fades(fade, sf.info(str(plain)).frames / beat)
         if not (fi or fo):
@@ -222,9 +388,18 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             with _cache_output(out) as tmp:
                 sf.write(str(tmp), fade_loop(y, fi, fo, beat).T, C.SR, subtype="PCM_16")
         return out
+    if tenv < 100:
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr,
+                       back=back, groove=groove, tune=tune)
+        out = plain.with_name(f"{plain.stem}-t{tenv}.wav")
+        if not out.exists():
+            y = sf.read(str(plain), dtype="float32", always_2d=True)[0].T
+            with _cache_output(out) as tmp:
+                sf.write(str(tmp), transients_loop(y, C.SR, tenv).T, C.SR, subtype="PCM_16")
+        return out
     if back:  # (read and written as 16-bit: the mirror sample for sample)
         plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr,
-                       groove=groove)
+                       groove=groove, tune=tune)
         out = plain.with_name(f"{plain.stem}-b.wav")
         if not out.exists():
             y = sf.read(str(plain), dtype="int16", always_2d=True)[0]
@@ -279,6 +454,8 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             key += "|x" + cut_key(cut) + (f"~{xf}" if xf else "")
         if pr:
             key += "|p" + pr_key(pr)
+        if tune:
+            key += f"|t{tune_key(tune)}v{TUNE_V}"
         if warp:
             key += f"|ssg{(m.get('groove') or {}).get('v') or 1}" + warp[2]  # (the song's groove pass version: read again, rendered again)
         return core.CACHE / f"{hashlib.sha1(key.encode()).hexdigest()[:16]}.wav"
@@ -297,7 +474,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         old = cached(bar0, f"{semis:.2f}", ("v5" if split else "v4") + suffix)
         if old.is_file():
             return old
-    if not (split or cond or cut or pr or warp) and (legacy or (ns == old_ns and not source.exists())) and semis.is_integer() and (stem != "drums" or semis == 0):
+    if not (split or cond or cut or pr or warp or tune) and (legacy or (ns == old_ns and not source.exists())) and semis.is_integer() and (stem != "drums" or semis == 0):
         old = cached(bar0, int(semis), "v3")
         if old.is_file():
             return old
@@ -407,8 +584,33 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             sf.write(str(tmp), y.T, C.SR, format="FLAC", subtype="PCM_24")
         return y
 
+    def src_at(t):
+        """The song's second each of the loop's seconds t (as it plays, before a groove) comes from; NaN in a rest."""
+        if not cut:
+            return (a + np.asarray(t) * C.SR * (b - a) / N) / C.SR
+        spans = []  # (where it starts before the loop is fitted to its bars, frames, the song's frame at 0, frames a frame)
+        o = 0
+        for b0, ln, rv, st, reps in cut:
+            for _ in range(reps):
+                if b0 is None:
+                    Lr = int(round(ln * mean_bar))
+                    spans.append((o, Lr, np.nan, 0.0))
+                    o += Lr
+                    continue
+                Lb = at(b0 + ln) - at(b0)
+                Lp = int(round(Lb * st)) if st != 1 else Lb
+                spans.append((o, Lp, at(b0) + Lb if rv else at(b0), (-1.0 if rv else 1.0) / st))
+                o += Lp
+        u = np.asarray(t) * C.SR * o / N
+        out = np.full(len(u), np.nan)
+        for s0, Ls, f0_, rate in spans:
+            w = (u >= s0) & (u < s0 + Ls)
+            out[w] = (f0_ + (u[w] - s0) * rate) / C.SR
+        return out
+
     if warp:  # (the loop as it plays plain, then bent to the groove in one continuous stream: _warped)
-        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
+        plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr,
+                       tune=tune)
         y = _warped(sf.read(str(plain), dtype="float32", always_2d=True)[0].T, warp, a, b, N, stem)
         if y is None:   # (no engine on this machine: the part plays plain, and says nothing)
             return plain
@@ -421,6 +623,9 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         y = fit_length(kit - tops if stem == "drums" else tops)
     else:
         y = ref = (fit_regions if pr else fit_length)((read_clean if clean else read)(source))
+        if tune:
+            y = ref = _tuned(y, tune, src_at, lambda t: semis + (np.array([_pr_at(pr, int(x)) for x in t / (N / C.SR) * L])
+                                                                  if pr else 0.0), *contour(track, stem))
     if cond and stem == "bass":
         y = basscond.condition(y, C.SR)
         # Use the largest PCM-16 sample inside the ceiling on either side of zero.

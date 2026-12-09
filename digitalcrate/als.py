@@ -85,7 +85,7 @@ CLIP = """<AudioClip Id="{id}" Time="{a}"><LomId Value="0" /><LomIdView Value="0
 <SampleRef><FileRef><RelativePathType Value="1" /><RelativePath Value="" /><Path Value="" /><Type Value="2" /><LivePackName Value="" /><LivePackId Value="" /><OriginalFileSize Value="0" /><OriginalCrc Value="0" /></FileRef>
 <LastModDate Value="0" /><SourceContext /><SampleUsageHint Value="0" /><DefaultDuration Value="{frames}" /><DefaultSampleRate Value="{sr}" /><SamplesToAutoWarp Value="0" /></SampleRef>
 <Onsets><UserOnsets /><HasUserOnsets Value="false" /></Onsets><WarpMode Value="{warp}" /><GranularityTones Value="30" /><GranularityTexture Value="65" /><FluctuationTexture Value="25" />
-<TransientResolution Value="6" /><TransientLoopMode Value="2" /><TransientEnvelope Value="100" /><ComplexProFormants Value="100" /><ComplexProEnvelope Value="128" />
+<TransientResolution Value="6" /><TransientLoopMode Value="2" /><TransientEnvelope Value="{tenv}" /><ComplexProFormants Value="100" /><ComplexProEnvelope Value="128" />
 <Sync Value="true" /><HiQ Value="true" /><Fade Value="true" />
 <Fades><FadeInLength Value="0" /><FadeOutLength Value="0" /><ClipFadesAreInitialized Value="true" /><CrossfadeInState Value="0" /><FadeInCurveSkew Value="0" /><FadeInCurveSlope Value="0" /><FadeOutCurveSkew Value="0" /><FadeOutCurveSlope Value="0" /><IsDefaultFadeIn Value="true" /><IsDefaultFadeOut Value="true" /></Fades>
 <PitchCoarse Value="0" /><PitchFine Value="0" /><SampleVolume Value="{gain}" />
@@ -123,7 +123,7 @@ def write_set(dest, name, lanes, bpm, bars):
         for j, (a, b) in enumerate(spans(y, sr, bpm, total)):
             if b - a < 0.25:
                 continue
-            clip = ET.fromstring(CLIP.format(id=j, a=_num(a), b=_num(b), ls=_num(a), le=_num(b), loop="false", gain="1",
+            clip = ET.fromstring(CLIP.format(id=j, a=_num(a), b=_num(b), ls=_num(a), le=_num(b), loop="false", gain="1", tenv=100,
                                              color=color, frames=len(y), sr=sr,
                                              warp=WARP["beats" if lane.get("drums") else "complex"],
                                              sec1=f"{secs:.6f}", beat1=f"{secs * bpm / 60:.6f}"))
@@ -156,13 +156,14 @@ def write_set(dest, name, lanes, bpm, bars):
 def _clip(cid, c, color, drums, a, b):
     """An AudioClip looping c's file (exactly c["beats"] long) from a to b, warped 1:1 at the set's tempo.
     Warp mode: Beats, which at 1:1 plays the file as it is (Complex would process it even with nothing to stretch);
-    Complex Pro only for a clip with a Transposition envelope, where Live has to shift the pitch."""
+    Complex Pro only for a clip with a Transposition envelope, where Live has to shift the pitch. c["tenv"]: the track's
+    Transients as Beats' Transient Envelope (100: none)."""
     info = sf.info(str(c["file"]))
     secs = info.frames / info.samplerate
     return ET.fromstring(CLIP.format(id=cid, a=_num(a), b=_num(b), ls="0", le=_num(c['beats']),
                                      loop="true", gain=f"{float(c.get('gain', 1)):.6f}", color=color,
                                      frames=info.frames, sr=info.samplerate, warp=WARP["pro" if c.get("pitch") else "beats"],
-                                     sec1=f"{secs:.6f}", beat1=_num(c['beats'])))
+                                     tenv=int(c.get("tenv", 100)), sec1=f"{secs:.6f}", beat1=_num(c['beats'])))
 
 
 def _transpose(clip, target, areas):

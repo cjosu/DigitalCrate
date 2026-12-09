@@ -167,7 +167,7 @@ def test_tempo_drag_fine_type_and_cancel(section_page):
     page.wait_for_function('CRATE.MX.bpm===124.5 && !CRATE.MX.slots.drums._loading')
     page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-15,steps=3)
     # An unrelated redraw must neither commit the preview nor lose the gesture.
-    page.dispatch_event('#mxexlay','change')
+    page.dispatch_event('#mxbusfx','click')  # (the Mix bus's FX dock, opened: a redraw)
     page.mouse.move(x,y-30,steps=3);page.keyboard.press('Escape');page.mouse.up()
     assert page.evaluate('CRATE.MX.bpm')==124.5
     assert page.input_value('#mxbpm')=='124.5'
@@ -313,7 +313,7 @@ def test_expanded_editor_has_stable_actions_and_readable_cards(section_page):
     assert page.locator('.trfxrail').evaluate('(e)=>e.scrollWidth>e.clientWidth')
     page.locator('.trfxrail').evaluate('(e)=>e.scrollLeft=e.scrollWidth')
     assert page.locator('[data-v="drums:rev"]').is_visible()
-    page.click('#mxname')
+    page.click('#mxbpm')
     assert page.locator('.trdock').count()==1
     page.keyboard.press('Escape')  # text fields retain Escape editing behavior
     page.locator('[data-tredit="drums:fx"]').focus();page.keyboard.press('Escape')
@@ -488,7 +488,8 @@ def test_graph_points_edit_eq_and_headers_reorder_real_stages(section_page):
     page=section_page
     page.click('#mxplay');page.evaluate('window.graphSource=CRATE.MX.slots.drums._s.src')
     page.click('[data-tredit="drums:fx"]')
-    page.fill('#mxname','Graph test');page.click('#mxsave')
+    page.click('#mxfile');page.click('#mxrename');page.fill('#mxname','Graph test');page.press('#mxname','Enter')  # (the name menu: Rename…, then Save)
+    page.click('#mxfile');page.click('#mxsave')
     page.wait_for_function('CRATE.MX.savedSig===CRATE.mxSig()')
     assert page.locator('[data-eqpoint]').count()==8
     assert page.locator('[data-eqband]').count()==8
@@ -631,8 +632,8 @@ def test_eq8_and_order_reach_layers_and_export_payload(section_page):
     def export(route):
         sent.append(json.loads(route.request.post_data));route.fulfill(json={'als':'test.als','tracks':1,'clips':1,'sections':1,'bars':8,'effects':{'mode':'live','eq':1,'note':'Ordered insert devices; Duck export limitation'}})
     page.route('**/api/stems/export',export)
-    page.click('#mxexport')
-    page.wait_for_function('document.querySelector("#mxexport") && !document.querySelector("#mxexport").disabled')
+    page.click('#mxexport');page.click('#mxexgo')  # (⇩ Ableton…, then the modal's save)
+    page.wait_for_function('document.getElementById("modal").hidden')
     assert sent and sent[0]['sections'][0]['slots']['drums']['eq8']==state['eq8']
     assert sent[0]['sections'][0]['slots']['drums']['fxOrder']==state['fxOrder']
     assert 'Duck export limitation' in page.inner_text('#toast')
@@ -678,7 +679,7 @@ def test_a_track_can_be_renamed_in_place_or_from_its_menu(section_page):
         sent.append(route.request.post_data_json)
         route.fulfill(json={'dest':'x','als':'y.als','tracks':1,'layout':'scene','sections':1,'scenes':1,'effects':'dry','areas':0})
     page.route('**/api/stems/export',grab)
-    page.click('#mxexport')
+    page.click('#mxexport');page.click('#mxexgo')  # (⇩ Ableton…, then the modal's save)
     for _ in range(40):
         if sent:break
         page.wait_for_timeout(100)

@@ -6,6 +6,7 @@ Each module imports only from the ones above it in MODULES:
     groove        a song's onsets and groove from its drums stem; the groove the mixer follows (target)
     prep          the library pass: library(), prepare(), tops, chords
     render        a part rendered to n bars at a tempo and key; cuts, fades, pitch areas (pr), peaks
+    slicetune     a Step Slicer vocal layer pulled onto its drawn melody (the page's static/slicetune.js, in numpy)
     align         a bass part moved a few ms and/or inverted so its lows add to the kick's (align_parts)
     keys          key shifts, chroma per bar, how well chords and notes fit
     cycles        what plays in each bar of the cycle (lines, cycle_target, stem_target), sample slots
@@ -20,5 +21,5 @@ Each module imports only from the ones above it in MODULES:
     live_export   export() to Ableton Live and where it writes
     saved         saved mixes
 """
-MODULES = ("core", "ssmap", "groove", "prep", "render", "align", "keys", "cycles", "deals", "dice", "pitch", "samples",
+MODULES = ("core", "ssmap", "groove", "prep", "render", "slicetune", "align", "keys", "cycles", "deals", "dice", "pitch", "samples",
            "fits", "loops", "breath", "strip", "live_export", "saved")

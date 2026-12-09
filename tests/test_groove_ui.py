@@ -115,11 +115,12 @@ def fill(page):
     page.wait_for_function("!CRATE.MX.on")
 
 
-def test_master_groove_sits_above_the_rows_with_the_top_track_selected_then_none_and_straight(ctx):
+def test_master_groove_sits_in_the_bar_beside_tempo_and_key_with_the_top_track_selected_then_none_and_straight(ctx):
     page, _, _ = ctx
     fill(page)
-    assert page.evaluate("!document.querySelector('.mxtop #mxgroove')")
-    assert page.evaluate("(()=>{const s=document.querySelector('#mxgroove'),r=document.querySelector('.trh');return !!(s&&r&&(s.compareDocumentPosition(r)&Node.DOCUMENT_POSITION_FOLLOWING))&&s.closest('label').textContent.startsWith('Master Groove')})()")
+    # the bar: tempo, key, then the groove, what the parts are fitted to (its own line above the rows is gone)
+    assert page.evaluate("(()=>{const s=document.querySelector('.mxtop #mxgroove'),k=document.querySelector('.mxtop #mxkey');return !!(s&&k&&(k.compareDocumentPosition(s)&Node.DOCUMENT_POSITION_FOLLOWING))&&s.closest('label').textContent.trim().startsWith('groove')&&s.getAttribute('aria-label')==='Master Groove'})()")
+    assert page.locator(".mxgl").count() == 0
     page.wait_for_function("document.querySelectorAll('#mxgroove option').length>=4")   # (the redraw after the last part)
     opts = page.evaluate("[...document.querySelectorAll('#mxgroove option')].map(o=>[o.value,o.textContent])")
     assert [o[0] for o in opts[-2:]] == ["none", "straight"] and not any(o[0] == "" for o in opts)

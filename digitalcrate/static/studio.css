@@ -140,8 +140,26 @@ input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2
 .pbx.pbmaster{border-style:solid;background:#11141a}
 /* Mashup uses the full width. Tracks have a header, a waveform and an effects row. */
 body.mash .projbar{display:none}
-.mxtop{gap:8px 9px}.mxtop .mxfit{margin-left:4px}.mxrate{display:inline-flex;gap:3px}.mxsaveg{display:inline-flex;gap:6px;align-items:center;margin-left:auto}.mxsaveg .mxexl{font-size:11px;margin-right:-3px;white-space:nowrap}.mxtop #mxclear{color:var(--mute);min-width:76px;text-align:center}.mxtop #mxnew{min-width:58px;text-align:center}.mxtop #mxnew.ask,.mxtop #mxclear.ask{color:#fff;background:#a8452f;border-color:#a8452f}
-.mxmaster,.mxmaster label{display:inline-flex;align-items:center;gap:4px}.mxmaster>span{min-width:7ch;font-variant-numeric:tabular-nums;color:var(--mute)}
+.mxtop{gap:8px 9px}.mxtop .mxfit{margin-left:4px}.mxrate{display:inline-flex;gap:3px}
+/* the bar, one row: Layers · play, tempo, key, groove · deal and judge · the mix's name menu · ⇩ Ableton… */
+.mxgrp{display:inline-flex;gap:8px;align-items:center;padding-left:10px;border-left:1px solid var(--line);white-space:nowrap}.mxgrp label{white-space:nowrap}.mxgrp #mxgroove{max-width:150px}
+.mxfile{position:relative;margin-left:auto;display:inline-flex}.mxfilebtn{display:inline-flex;align-items:center;gap:5px;max-width:240px;white-space:nowrap}.mxfilenm{overflow:hidden;text-overflow:ellipsis;min-width:0;font-weight:600}.mxfilenm.none{color:var(--mute);font-weight:400}.mxfiledot{color:var(--acc);font-size:9px}.mxfilev{color:var(--mute)}
+.mxfilein{width:200px;font-weight:600}
+.mxfilemenu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:230px;display:grid;gap:1px;padding:4px;background:var(--panel,#171b21);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+.mxfilemenu button{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:5px 8px;border:0;background:none;text-align:left;font-size:12px;white-space:nowrap}.mxfilemenu button:hover:not(:disabled),.mxfilemenu button:focus-visible{background:#ffffff14}.mxfilemenu button:disabled{opacity:.4}
+.mxfilemenu kbd{font:11px ui-monospace,Menlo,monospace;color:var(--mute)}.mxfilemenu hr{border:0;border-top:1px solid var(--line);margin:3px 2px}.mxfilemenu button.ask{color:#fff;background:#a8452f}
+/* Whole song / Loops on the line above the tracks */
+.mxlisthead{display:flex;justify-content:flex-end;align-items:center;margin:6px 0}
+/* the Mix bus: a row at the foot of the tracks, its ▸ FX dock made of a track's cards */
+.trk.mxbus{--trcol:var(--mute);background:#101318}.mxbus .trh .mxbussum{margin-right:auto}.mxbus #mxfx{min-width:52px}.mxbus #mxfx.on,.mxbus #mxbusfx.on{background:transparent;color:var(--acc);border-color:var(--acc)}.mxbussum b{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
+.mxbus .trdock .trdev[data-dev=reverb]{width:180px}.mxbus .trdock .trdev[data-dev=modulate]{width:340px}.mxbusnote{font-size:11px;color:var(--mute);white-space:normal}
+.mxbusgr{font-size:11px;color:var(--mute)}.mxbusgr output{font:11px ui-monospace,Menlo,monospace;color:var(--ink)}
+.mxbusf{display:flex;align-items:center;gap:5px;font-size:12px}.mxbusf input[type=range]{width:84px}.mxbusf output{font:11px ui-monospace,Menlo,monospace;color:var(--mute)}
+.mxbus .mxbr{display:flex;flex-wrap:wrap;gap:5px}
+/* ⇩ Ableton…: the export's options in the modal */
+.mxexgrid{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;align-items:center}.mxexgrid>span{display:inline-flex;gap:6px;align-items:center}.mxexgrid>[hidden]{display:none}.mxexm .edrow{justify-content:flex-end}
+/* 🎹 MIDI controller and audio: the audio buffer */
+.midibuf{display:flex;gap:8px;align-items:center;margin:4px 0}.midibuf .seg{display:inline-flex;gap:2px}.midibuf button.on{color:var(--acc);border-color:var(--acc)}
 /* a one-shot slot's timeline: 16 steps a bar, hits lit; the axis under it numbers the cycle's bars, tinted by fit */
 .trk .mxsteps{display:grid;grid-template-rows:20px minmax(0,1fr) 13px;background:#0e1013;height:58px}
 .mxsg{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:1px;padding:2px 0 1px}
@@ -417,7 +435,6 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxskc{position:relative;z-index:1;min-width:0;box-shadow:inset 1px 0 0 #ffffff0c;cursor:pointer}
 .mxskc.q{box-shadow:inset 1px 0 0 #ffffff26}.mxskc.b{box-shadow:inset 1px 0 0 #ffffff59}
 .mxskc:hover{box-shadow:inset 0 0 0 1px var(--mute)}
-.mxskc.home{background:#ffffff12}.mxskc.act{background:#ffffff07}.mxskc.home.act{background:#ffffff16}
 .mxskc.on{background:#ffffff3a;box-shadow:inset 0 0 0 1px #ffffff8c}
 .mxskc.on.mv::after{content:"";position:absolute;right:2px;top:2px;width:4px;height:4px;border-radius:50%;background:#ffffffc0;pointer-events:none}
 .mxskc.ghost{background:#ffffff1f;box-shadow:inset 0 0 0 1px #ffffff4d}
@@ -428,6 +445,12 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxskl{gap:3px}.mxskl .skdie{flex:none;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--trcol,var(--PERC));opacity:.7;cursor:pointer}.mxskl .skdie:hover{opacity:1}.mxskl .skdie .die{width:13px;height:13px}
 .skdens{display:inline-flex;align-items:center;gap:4px}.skdens .mxlab{font-size:11px;color:var(--mute)}.skdens input[type=range]{width:64px}.skdens output{font-size:11px;color:var(--mute);min-width:30px}
 .mxskl .skname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer}.mxskl button.skname:hover{text-decoration:underline}.mxskl .skname.on{color:var(--ink)}
-.mxsklane.chops{grid-auto-rows:var(--rh,22px)}.mxskr.dim .mxskc{pointer-events:none;opacity:.4}.mxskr.dim .mxskw{opacity:.3}
-.mxskl.skchop{color:var(--mute);font-weight:500;border-left-color:#ffffff22}.mxskl.skchop .skname{flex:none;width:16px;text-align:right;cursor:default}.mxskl.skchop .skname:hover{text-decoration:none}.skchopw{flex:1;min-width:0;height:100%;opacity:.6}
+.mxsklane .skmenu{display:grid;gap:2px;left:4px;right:auto;width:150px}
+/* the melody strip of a vocals slicer (mdStripHTML): the lane's columns, about three rows tall, under the layer rows */
+.mxskmel{position:relative;display:grid;grid-template-columns:112px minmax(0,1fr);gap:1px;height:67px;padding:0 0 4px;box-sizing:border-box;background:#0e1013}
+.mxskml{align-items:flex-start;padding-top:5px;white-space:normal;line-height:1.25}
+.mxskm{position:relative;min-width:0;background:#11141a;border-radius:2px;overflow:hidden;outline:none;cursor:crosshair;touch-action:none}
+.mxskm:focus-visible{box-shadow:inset 0 0 0 1px var(--acc)}
+.mxskm canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.mdock .mdchip{display:inline-flex;align-items:center;gap:3px}.mdock .mdchip input{width:46px}.mdock .mdalts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
 .mxskl .skx{flex:none;margin-left:auto;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--mute);font-size:12px;line-height:14px;cursor:pointer;opacity:.6}.mxskl .skx:hover{opacity:1;color:var(--ink)}.mxskl .skx:disabled{opacity:.2;cursor:default}

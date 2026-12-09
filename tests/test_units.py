@@ -76,6 +76,45 @@ def test_tune_pulls_a_flat_note_into_key():
     assert after < before / 2
 
 
+def test_tune_note_bias_holds_a_vibrato_and_steps_at_a_note_change():
+    """note_curve (Mashup's Tune): an A sung 25 cents sharp with a ±45-cent vibrato crosses halfway to A# at every
+    peak. Without bias the target flips to A# there; with it (NOTE_BIAS) it stays on A all through, and a glide of 0
+    puts every frame exactly on A. A real move a whole tone up still changes note, and at once even with a glide."""
+    from digitalcrate.retune import note_curve
+    t = np.arange(0, 3, 0.0116)
+    held = 69.25 + 0.45 * np.sin(2 * np.pi * 5.5 * t)
+    midi = np.where(t < 2, held, 71.0)
+    _, flat = note_curve(t[t < 2], held[t < 2], 0, "chromatic", 1.0, 0, bias=0.0)
+    assert set(flat) == {69, 70}                                            # (the trap: without bias it flips)
+    c, aim = note_curve(t, midi, 0, "chromatic", 1.0, 0)
+    assert set(aim[t < 2]) == {69} and set(aim[t >= 2]) == {71}
+    assert np.allclose((midi + c)[t < 2], 69) and np.allclose((midi + c)[t >= 2], 71)
+    c, aim = note_curve(t, midi, 0, "chromatic", 1.0, 150)                  # a glide: the vibrato stays, its centre comes in
+    out = (midi + c)[(t > 1) & (t < 2)]
+    assert set(aim[t < 2]) == {69} and np.ptp(out) > 0.4 and abs(out.mean() - 69) < 0.1
+    assert abs((midi + c)[np.argmax(t >= 2)] - 71) < 1e-9                   # the new note: corrected from its first frame
+    c, _ = note_curve(t, midi, 0, "chromatic", 0.5, 0)                       # half strength: half the way
+    assert np.allclose(c[t < 2], (69 - held[t < 2]) / 2)
+
+
+def test_tune_rubber_band_map_lands_on_time():
+    """apply_curve with rb_lead=RB_LEAD (Mashup's Tune) shifts a tone by a step where the curve steps, not ~80 ms
+    before it (Rubber Band reads its pitch map ahead of what it plays); Praat's overlap-add needs no lead."""
+    import shutil
+    import librosa
+    from digitalcrate import retune
+    if not shutil.which("rubberband"):
+        pytest.skip("no rubberband")
+    x = np.arange(int(3 * SR)) / SR
+    y = sum(0.3 / k * np.sin(2 * np.pi * 220 * k * x) for k in range(1, 8)).astype(np.float32)
+    t = np.arange(0, 3, 0.0116)
+    for at in (1.0, 2.2):
+        z = retune.apply_curve(np.stack([y, y]), t, np.where(t >= at, 1.0, 0.0), "rb_formant", rb_lead=retune.RB_LEAD)
+        f, _, _ = librosa.pyin(z[0], fmin=100, fmax=400, sr=SR, frame_length=2048, hop_length=64)
+        heard = np.argmax(12 * np.log2(np.nan_to_num(f, nan=220) / 220) > 0.5) * 64 / SR
+        assert z.shape == (2, len(y)) and abs(heard - at) < 0.015, (at, heard)
+
+
 def test_stems_are_aligned(tmp_path, monkeypatch):
     """Stems of different lengths come out trimmed to one length, with one shared gain, plus a reference mix."""
     import base64, io
@@ -1903,6 +1942,75 @@ def test_clean_takes_leaked_drum_hits_out_of_a_part(tmp_path, monkeypatch, stems
     (clip,) = list(ls.iter("AudioClip"))
     f = clip.find("SampleRef/FileRef/Path").get("Value")
     assert " clean1" in f and rel(a) - rel(read(f)) > 10
+
+
+def _sung(nb, bpm, hz):
+    """A vocals stem: a voice-like note (harmonics) on every beat, 300 ms with a sharp attack, at hz."""
+    bar = 240.0 / bpm
+    t = np.arange(int(nb * bar * SR)) / SR
+    y = sum(0.25 / k * np.sin(2 * np.pi * hz * k * t) for k in range(1, 6))
+    env = np.zeros_like(t)
+    for j in range(nb * 4):
+        a0 = int(j * bar / 4 * SR)
+        env[a0:a0 + int(0.3 * SR)] = np.minimum(1, np.arange(min(int(0.3 * SR), len(t) - a0)) / (0.004 * SR))
+    return (y * env).astype(np.float32)
+
+
+def _onsets(y, sr=SR):
+    """Where each note starts (seconds): the 2 ms level crossing a tenth of the loudest, rising."""
+    e = np.abs(y).reshape(-1)[:len(y) // 88 * 88].reshape(-1, 88).max(1)
+    up = np.flatnonzero((e[1:] > 0.1 * e.max()) & (e[:-1] <= 0.1 * e.max())) + 1
+    return up * 88 / sr
+
+
+def test_tune_pulls_a_vocal_part_to_the_key_on_the_bar(tmp_path, monkeypatch, stems_scratch):
+    """Tune on a Vocals part: an A sung 30 cents flat, rendered at another tempo, comes out at 440 Hz in a file of
+    its own, exactly as many frames as the plain part, every note starting where it did (no drift). The song's pitch
+    is tracked once: a second Tune setting reads the kept contour. Off, no strength or another stem: the plain file."""
+    import soundfile as sf
+    from digitalcrate import retune
+    stems = stems_scratch
+    _fake_stem_song(tmp_path, 1, 100, 9, "major", 9)
+    nb = len(stems.library()[1]["bars"]) - 1
+    flat = 440 * 2 ** (-0.3 / 12)
+    y = _sung(nb, 100, flat)
+    sf.write(str(stems.DIR / "t1" / "vocals.flac"), np.stack([y, y]).T, SR, format="FLAC", subtype="PCM_16")
+    calls = []
+    real = retune.fast_track
+    monkeypatch.setattr(retune, "fast_track", lambda *a, **k: calls.append(1) or real(*a, **k))
+    read = lambda f: sf.read(str(f), dtype="float32", always_2d=True)[0].T
+    plain = stems.render(1, "vocals", 4, 4, 110)
+    hard = stems.render(1, "vocals", 4, 4, 110, tune=dict(amt=1, spd=0, key="A"))
+    a, b = read(plain), read(hard)
+    assert hard != plain and a.shape == b.shape
+    assert len(calls) == 1 and (stems.DIR / "t1" / f"vocals-f0v{stems.CONTOUR_V}.npy").exists()
+    oa, ob = _onsets(a[0]), _onsets(b[0])
+    assert len(oa) >= 15 and len(ob) == len(oa) and np.abs(ob - oa).max() < 0.004, np.abs(ob - oa).max()
+    cents = lambda z: 1200 * np.log2(_f0(z) / 440)
+    assert cents(a) < -25 and abs(cents(b)) < 8, (cents(a), cents(b))
+    soft = stems.render(1, "vocals", 4, 4, 110, tune=dict(amt=0.8, spd=60, key="A"))
+    assert soft not in (plain, hard) and read(soft).shape == a.shape and len(calls) == 1   # (the contour, kept)
+    assert stems.render(1, "vocals", 4, 4, 110, tune=dict(amt=1, spd=0, key="A")) == hard
+    assert stems.render(1, "vocals", 4, 4, 110, tune=dict(amt=1, spd=0, key="A", off=True)) == plain
+    assert stems.render(1, "vocals", 4, 4, 110, tune=dict(amt=0, spd=0, key="A")) == plain
+    assert stems.render(1, "other", 4, 4, 110, tune=dict(amt=1, spd=0, key="A")) == stems.render(1, "other", 4, 4, 110)
+    assert stems.parse_tune(stems.tune_key(stems.clean_tune(dict(amt=0.8, spd=60, key="F#m")))) == (0.8, 60, "F#m")
+    cut = [[4, 1], [None, 1], [6, 1, 1]]                                   # a splice (a rest, a piece backwards): its length
+    sp = stems.render(1, "vocals", 0, 4, 110, cut=cut, tune=dict(amt=1, spd=0, key="A"))
+    assert sf.info(str(sp)).frames == sf.info(str(stems.render(1, "vocals", 0, 4, 110, cut=cut))).frames
+
+
+def test_mashup_export_writes_a_tuned_vocal_part(tmp_path, monkeypatch, stems_scratch):
+    """A Vocals part with Tune in a snapshot: the Live set's clip is the tuned render ("tuned" in its name)."""
+    import soundfile as sf
+    stems, part, (A, B, C) = _mash_env(stems_scratch, tmp_path, monkeypatch)
+    y = _sung(24, 110, 440 * 2 ** (-0.3 / 12))
+    sf.write(str(stems.DIR / "t2" / "vocals.flac"), np.stack([y, y]).T, SR, format="FLAC", subtype="PCM_16")
+    V = dict(A, order=["vocals"], slots=dict(vocals=part("vocals", 2, tune=dict(amt=1, spd=0))))
+    r = stems.export("Unit tune", 110, "D", [V], reveal=False, effects="dry")
+    ls = _live_set(tmp_path / "ableton" / "Mashups" / "Unit tune" / r["als"])
+    (clip,) = list(ls.iter("AudioClip"))
+    assert " tuned" in clip.find("SampleRef/FileRef/Path").get("Value")
 
 
 def test_mashup_exports_go_to_the_folder_you_set(tmp_path, monkeypatch, stems_scratch):

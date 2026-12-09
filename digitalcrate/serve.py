@@ -806,9 +806,14 @@ class Handler(SimpleHTTPRequestHandler):
                     f = SM.render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
                                   req.get("k") or 1, legacy=req.get("legacy") is True, with_tops=with_tops, cond=req.get("cond"),
                                   cut=cut, xf=xf, pr=SM.parse_pr(pr) if isinstance(pr, str) else pr, back=req.get("back") is True,
-                                  groove=SM.clean_groove(req.get("groove")))
+                                  groove=SM.clean_groove(req.get("groove")),
+                                  tune=SM.parse_tune(tune) if isinstance(tune := req.get("tune"), str) else tune)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
                                            whole=req["stem"] == "drums" and not with_tops))
+                if what == "contour":  # a Step Slicer vocal layer's pitch on its own loop, as render cuts it (the drawn Tune)
+                    hop, hz = SM.layer_contour(req["track"], "vocals", req["bar0"], req.get("n") or 1, req["bpm"],
+                                               req.get("semis") or 0, req.get("k") or 1, groove=SM.clean_groove(req.get("groove")))
+                    return self._json(dict(hop=hop, hz=[float(v) for v in hz]))
                 if what == "align":  # a bass part's phase against the drums part: {kick, bass: render requests, bpm}
                     return self._json(SM.align_parts(req["kick"], req["bass"], float(req["bpm"])))
                 if what == "shadow":  # a part stretched into a slow wash (mix/breath.py): the same arguments as render
@@ -819,7 +824,8 @@ class Handler(SimpleHTTPRequestHandler):
                     pr = req.get("pr")
                     f = SM.shadow_render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
                                          req.get("k") or 1, legacy=req.get("legacy") is True, cond=req.get("cond"), cut=cut, xf=xf,
-                                         pr=SM.parse_pr(pr) if isinstance(pr, str) else pr)
+                                         pr=SM.parse_pr(pr) if isinstance(pr, str) else pr,
+                                         tune=SM.parse_tune(tune) if isinstance(tune := req.get("tune"), str) else tune)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
                 if what == "peaks":
                     picture = SM.peaks(req["track"], req["stem"])
