@@ -36,7 +36,7 @@ digitalcrate = "digitalcrate.__main__:main"
 include = ["digitalcrate*"]
 
 [tool.setuptools.package-data]
-digitalcrate = ["static/*", "dragpad.swift"]
+digitalcrate = ["static/*", "dragpad.swift", "mix/signalsmith/*", "mix/signalsmith/dsp/*"]
 
 [tool.uv]
 override-dependencies = ["resampy==0.4.3"]

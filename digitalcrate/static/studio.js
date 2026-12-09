@@ -5565,10 +5565,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   draw()}
  function startSrc(stem){const p=MX.slots[stem];if(!p||!p.buf||!MX.on||isOS(stem))return;const c=chain(stem),when=Math.max(AC.currentTime+0.03,MX.t0);stopSrc(stem,when);  // (the clock's start can lie ahead: play, or a snapshot switched to on a bar line)
   
-  const src=AC.createBufferSource(),g=AC.createGain(),pn=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null;pn.gain.value=al&&al.pol<0?-1:1;src.buffer=TR.faded(p.buf,p);src.loop=true;src.connect(pn);pn.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(1,when+0.012);
+  const src=AC.createBufferSource(),g=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null,pol=al&&al.pol<0?-1:1;src.buffer=TR.faded(p.buf,p);src.loop=true;src.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(pol,when+0.012);
   const d=p.buf.duration,span=sectionSpan(p,p._repeatPiece),loop=span||[0,d],len=loop[1]-loop[0];
   let offset=p._sectionJump&&span?span[0]:loop[0]+(((when-MX.t0)%len)+len)%len;delete p._sectionJump;
-  if(al&&al.ms)offset=loop[0]+((offset-loop[0]-al.ms/1000)%len+len)%len;  // (the bass later by ms: its loop starts that much earlier, circularly; the polarity is the gain pn)
+  if(al&&al.ms)offset=loop[0]+((offset-loop[0]-al.ms/1000)%len+len)%len;  // (the bass later by ms: its loop starts that much earlier, circularly; inverted, g fades in to -1)
   src.loopStart=loop[0];src.loopEnd=loop[1];src.start(when,offset);p._s={src,g,when,offset,loop};apply(stem)}  // joins at the right place in the bar
  function stopSrc(stem,when){const p=MX.slots[stem];if(p&&p._sk)skipStop(p,when);if(!p||!p._s)return;const t=when||AC.currentTime;try{p._s.g.gain.setTargetAtTime(0,t,0.006);p._s.src.stop(t+0.05)}catch(e){}p._s=null}
  function retire(id){

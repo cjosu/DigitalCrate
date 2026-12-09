@@ -6960,10 +6960,14 @@ def test_audio_falling_behind_says_so(site, page):
     page.evaluate("delete AC.currentTime; CRATE.MX.on = false")
 
 
+# the mix's output: [time, rms, biggest jump from one sample to the next]. A busy page can make Chromium skip a block
+# or hand the same one over again (CI): a repeat is left out, and a jump is measured across blocks only when they join.
 IDLE_TAP = r"""() => { const MX = CRATE.MX, ctx = MX.master.context, src = MX.master;
-  const sp = ctx.createScriptProcessor(1024, 2, 2), sink = ctx.createGain(); sink.gain.value = 0; window.__lv = []; let last = 0;
-  sp.onaudioprocess = e => { const a = e.inputBuffer.getChannelData(0); let s = 0, d = 0;
-    for (let i = 0; i < a.length; i++) { s += a[i] * a[i]; d = Math.max(d, Math.abs(a[i] - last)); last = a[i]; }
+  const sp = ctx.createScriptProcessor(1024, 2, 2), sink = ctx.createGain(); sink.gain.value = 0; window.__lv = []; let last = 0, lastT = -1;
+  sp.onaudioprocess = e => { const a = e.inputBuffer.getChannelData(0), pt = e.playbackTime; let s = 0, d = 0;
+    if (pt <= lastT + 1e-6) return;
+    const joined = Math.abs(pt - lastT - a.length / ctx.sampleRate) < 2 / ctx.sampleRate; lastT = pt;
+    for (let i = 0; i < a.length; i++) { s += a[i] * a[i]; if (i || joined) d = Math.max(d, Math.abs(a[i] - last)); last = a[i]; }
     __lv.push([ctx.currentTime, Math.sqrt(s / a.length), d]); };
   src.connect(sp); sp.connect(sink); sink.connect(ctx.destination); }"""
 
