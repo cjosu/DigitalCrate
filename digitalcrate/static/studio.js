@@ -5379,6 +5379,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const role=id=>MX.roles[id]||id;
  function label(id){return TR.label(id)}
  try{MX.recent=JSON.parse(localStorage.getItem('dcStemsRecent')||'{}')||{}}catch(e){MX.recent={}}
+ try{MX.favOnly=localStorage.getItem('dcMxFavOnly')==='1'}catch(e){MX.favOnly=false}  // ♥ next to 🎲 all: the dice deals from your favorites only (this browser's, not the mix's)
  function adopt(sv){const ids=sv.order&&sv.order.length?sv.order:[...new Set([...STEMS,...Object.keys(sv.slots||{})])];MX.order=ids;MX.roles=Object.fromEntries(ids.map(id=>[id,(sv.roles||{})[id]||((sv.slots||{})[id]||{}).stem||(STEMS.includes(id)?id:'other')]))}
  // undo: every saved change of the mixer is a step (a drag is one step); ⌘Z / ⌘⇧Z walk them
  const UN={u:[],r:[],cur:null,t:0,busy:false};
@@ -5565,10 +5566,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   draw()}
  function startSrc(stem){const p=MX.slots[stem];if(!p||!p.buf||!MX.on||isOS(stem))return;const c=chain(stem),when=Math.max(AC.currentTime+0.03,MX.t0);stopSrc(stem,when);  // (the clock's start can lie ahead: play, or a snapshot switched to on a bar line)
   
-  const src=AC.createBufferSource(),g=AC.createGain(),pn=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null;pn.gain.value=al&&al.pol<0?-1:1;src.buffer=TR.faded(p.buf,p);src.loop=true;src.connect(pn);pn.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(1,when+0.012);
+  const src=AC.createBufferSource(),g=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null,pol=al&&al.pol<0?-1:1;src.buffer=TR.faded(p.buf,p);src.loop=true;src.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(pol,when+0.012);
   const d=p.buf.duration,span=sectionSpan(p,p._repeatPiece),loop=span||[0,d],len=loop[1]-loop[0];
   let offset=p._sectionJump&&span?span[0]:loop[0]+(((when-MX.t0)%len)+len)%len;delete p._sectionJump;
-  if(al&&al.ms)offset=loop[0]+((offset-loop[0]-al.ms/1000)%len+len)%len;  // (the bass later by ms: its loop starts that much earlier, circularly; the polarity is the gain pn)
+  if(al&&al.ms)offset=loop[0]+((offset-loop[0]-al.ms/1000)%len+len)%len;  // (the bass later by ms: its loop starts that much earlier, circularly; inverted, g fades in to -1)
   src.loopStart=loop[0];src.loopEnd=loop[1];src.start(when,offset);p._s={src,g,when,offset,loop};apply(stem)}  // joins at the right place in the bar
  function stopSrc(stem,when){const p=MX.slots[stem];if(p&&p._sk)skipStop(p,when);if(!p||!p._s)return;const t=when||AC.currentTime;try{p._s.g.gain.setTargetAtTime(0,t,0.006);p._s.src.stop(t+0.05)}catch(e){}p._s=null}
  function retire(id){
@@ -5941,11 +5942,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // the background. A click then swaps it in at once, if nothing it was chosen against has changed since (the other
  // slots' parts, the tempo, the key); otherwise the click asks the server as before.
  MX.pre={};
- const ctxSig=id=>JSON.stringify([role(id),MX.bpm,MX.key,(MX.slots[id]||{}).n,TR.back(MX.slots[id]),MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].track!=null).map(x=>{const p=MX.slots[x];return [x,p.track,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,cutKey(p),!!p.mute,TR.prKey(p.pr),TR.back(p)]}),MX.order.filter(x=>MX.slots[x]&&MX.slots[x].solo)]);  // (only what you hear is fitted to)
+ const ctxSig=id=>JSON.stringify([role(id),MX.bpm,MX.key,(MX.slots[id]||{}).n,TR.back(MX.slots[id]),MX.order.filter(x=>x!==id&&MX.slots[x]&&MX.slots[x].track!=null).map(x=>{const p=MX.slots[x];return [x,p.track,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,cutKey(p),!!p.mute,TR.prKey(p.pr),TR.back(p)]}),MX.order.filter(x=>MX.slots[x]&&MX.slots[x].solo),!!MX.favOnly]);  // (only what you hear is fitted to; favorites only: dealt from those)
  async function prefetch(id){const p=MX.slots[id];if(isOS(id)||!p||p.track==null||p.lock)return;
   const stem=role(id),bpm=MX.bpm,sig=ctxSig(id),cur=MX.pre[id];if(cur&&cur.sig===sig)return;
   const tok=MX.pre[id]={sig,ready:false};
-  try{const r=await preApi('api/stems/pick',{stem,slot:id,state:state(),avoid:(MX.recent[id]||[]).slice(-60),n:p.n,deal:'pre'});if(!r.part||MX.pre[id]!==tok)return;
+  try{const r=await preApi('api/stems/pick',{stem,slot:id,state:state(),avoid:(MX.recent[id]||[]).filter(Number.isInteger).slice(-60),n:p.n,deal:'pre',fav:!!MX.favOnly});if(!r.part||MX.pre[id]!==tok)return;
    const q=r.part;if(CLEANED.has(stem)&&p.cond)q.cond=p.cond;
    const rr=await preApi('api/stems/render',{track:q.track,stem,bar0:q.bar0,n:q.n,k:q.k||1,bpm,semis:TR.semis(q.semis||0,q),cond:q.cond,groove:gProf(q)});
    if(rr.whole)q.kit=true;
@@ -5960,8 +5961,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  async function roll(stem,quiet,track,via,with_){if(role(stem)==='rack')return rackRoll(stem,quiet,via);if(role(stem)==='skip')return skipRoll(stem,quiet,via);via=via||(track==null?'dice':'find');const old=MX.slots[stem];if(old&&old.lock&&track==null)return;leaving(stem);
   const rec=MX.recent[stem]||(MX.recent[stem]=[]);
   const pre=track==null&&!isOS(stem)?MX.pre[stem]:null,hit=pre&&pre.ready&&TR.speedOf(old)===1&&pre.sig===ctxSig(stem)&&(!CLEANED.has(role(stem))||(pre.part.cond||0)===((old||{}).cond||0))?pre:null;delete MX.pre[stem];  // (fetched ahead before Clean was switched: not that audio)
-  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:osRecent(stem),slot:stem,deal:via},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via},with_||{}))}catch(e){toast('mashup: '+e.message);return}
-  if(!r.part){if(!quiet)toast(isOS(stem)?'no one-shot found: the library has no short samples that fit':`no ${role(stem)} part fits this tempo${PITCHED.has(role(stem))?' and key':''}: try another tempo, or prepare more songs`);return}
+  let r;try{r=hit?{part:hit.part}:isOS(stem)?await api('api/stems/oneshot',Object.assign({state:state(),kind:isPad(stem)?'pad':isVox(stem)?'vox':undefined,n:old&&old.sample?old.n:isPad(stem)?4:1,avoid:osRecent(stem),slot:stem,deal:via,fav:track==null&&!!MX.favOnly},with_||{},track==null?{}:{path:track})):await api('api/stems/pick',Object.assign({stem:role(stem),slot:stem,state:state(),avoid:rec.filter(Number.isInteger).slice(-60),n:old?old.n:null,track:track==null?null:track,deal:via,fav:track==null&&!!MX.favOnly},with_||{}))}catch(e){toast('mashup: '+e.message);return}
+  if(!r.part){if(!quiet)toast(r.favs!=null?favMiss(stem,r.favs):isOS(stem)?'no one-shot found: the library has no short samples that fit':`no ${role(stem)} part fits this tempo${PITCHED.has(role(stem))?' and key':''}: try another tempo, or prepare more songs`);return r.favs!=null?'fav':false}
   if(CLEANED.has(role(stem))&&old&&old.cond&&r.part.track!=null)r.part.cond=old.cond;  // Clean is the track's: the new part is cleaned too
   if(has(old))out('replaced',stem,{by:via});const pre_=r.part.pre;delete r.part.pre;
   if(has(old)&&!(MX.hist[stem]||[]).length)hpush(stem);  // what was there before the first roll can be gone back to as well
@@ -5974,9 +5975,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // the samples dealt lately on every one-shot, vocal-shot and pad track (this one's last: the newest), so the dice
  // leaves their songs out wherever they were dealt (stems._song_draw)
  const osRecent=id=>{const mine=(MX.recent[id]||[]).slice(-60);return Object.entries(MX.recent).filter(([k,v])=>k!==id&&Array.isArray(v)).flatMap(([,v])=>v.filter(x=>typeof x==='string').slice(-40)).slice(-140).concat(mine)};
- async function rollAll(via){const pr={drums:0,skip:0.5,tops:1,rack:1.5,other:2,bass:3,vocals:4,oneshot:5,vox:5,pad:6};  // 'other' before bass and vocals: it sets the key they fit to
+ async function rollAll(via){const pr={drums:0,skip:0.5,tops:1,rack:1.5,other:2,bass:3,vocals:4,oneshot:5,vox:5,pad:6},miss=[];  // 'other' before bass and vocals: it sets the key they fit to
   for(const s of MX.order.slice().sort((a,b)=>(pr[role(a)]??7)-(pr[role(b)]??7)))  // (a drum rack too: new sounds, your pattern stays with each kind; "Keep on all" keeps it)
-  if(!(MX.slots[s]&&MX.slots[s].lock))await roll(s,true,undefined,via||'all');if(!MX.on&&MX.order.some(s=>has(MX.slots[s])))play(true)}
+  if(!(MX.slots[s]&&MX.slots[s].lock)&&await roll(s,true,undefined,via||'all')==='fav')miss.push(s);
+  if(miss.length)toast(`favorites only: no favorite fits ${miss.map(s=>TR.label(s)).join(', ')} (${miss.length>1?'they keep their parts':'it keeps its part'}); turn ♥ off to deal from the whole library`);
+  if(!MX.on&&MX.order.some(s=>has(MX.slots[s])))play(true)}
+ // what the toast says when favorites only finds nothing for a track (favs: how many favorites there are of its kind)
+ const favMiss=(id,favs)=>!favs?`favorites only: you have no favorite ${isOS(id)?'samples':'songs'} yet (♥ samples in the library, or ♥ a track here to keep it in Layers); turn ♥ off to deal from the whole library`
+  :isOS(id)?`favorites only: none of your favorite samples fits this ${isPad(id)?'pad':isVox(id)?'vocal one-shot':'one-shot'} track (it wants a short ${isVox(id)?'vocal ':isPad(id)?'pad or string ':''}sample)`
+  :`favorites only: nothing from your favorite songs fits ${label(id)} at this tempo${PITCHED.has(role(id))?' and key':''}`;
  const why=p=>{const w=p.why;if(!w)return'';return `\n\nwhy this part: active ${Math.round(w.active*100)}% · stretched ${Math.round((Math.exp(-w.stretch)-1)*100)}% · shifted ${-w.shift} st · fits the harmony ${Math.round(w.fit*100)}% · harmony still ${Math.round((w.still??0.5)*100)}%${w.sound?` · like your liked sounds ${w.sound>0?'+':''}${w.sound.toFixed(2)}`:''}`};
  // every prepared song, with a button per stem to put it in a slot
  function songsHTML(){const L=(MX.songs||[]).slice().sort((a,b)=>(a.artist+a.title).localeCompare(b.artist+b.title));
@@ -6341,7 +6348,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <label>key <select id="mxkey"><option value="">auto${!MX.key&&I.key?` (${I.key})`:''}</option>${KEYS.map(k=>`<option ${MX.key===k?'selected':''}>${k}</option>`).join('')}</select></label>
     <span class="mxmaster"><label><input id="mxmaster" type="checkbox" ${MX.mast.on?'checked':''}> MASTER</label><span id="mxgr"></span></span>
     <span class="mxmaster"><label title="light compression on Drums, Tops and drum racks together"><input id="mxglue" type="checkbox" ${MX.glue.on?'checked':''}> GLUE</label><span id="mxglgr"></span></span>
-    <button id="mxall" title="a new part in every unlocked slot, chosen to fit together">${TR.DIE} all</button>
+    <button id="mxall" title="a new part in every unlocked slot, chosen to fit together">${TR.DIE} all</button><button id="mxfavonly" class="${MX.favOnly?'on':''}" aria-pressed="${!!MX.favOnly}" title="${MX.favOnly?'favorites only is on: every die deals from your favorites alone (click to deal from the whole library again)':'favorites only: every die deals from your favorites alone: samples you hearted in the library, track parts you kept in Layers, and their songs'}">♥ favorites</button>
     <button id="mxlayersbtn" class="${lyS().open?'on':''}" title="your favorite track parts (the heart on a track keeps one): put one in, tag, rename">Layers${lyS().list&&lyS().list.length?` <span class="sub">${lyS().list.length}</span>`:''}</button>
     <span class="mxrate"><button id="mxup" title="this combination works: teaches the recommendations">👍</button><button id="mxdown" title="this doesn't work: teaches the recommendations, and deals a new one">👎</button></span>
     <button id="mxfx" class="${MX.fx!==false?'on':''}" title="all EQ, delay, reverb and harmonics on / off at once (your settings are kept)">FX ${MX.fx!==false?'on':'off'}</button><button id="mxbuf" title="the audio buffer: stable (bigger: a heavy mix has time to render, played a little later) or low latency (pads and keys answer quicker). From the next reload">${audioBuf()==='low'?'⚡ low latency':'🛡 stable'}${audioBuf()!==audioNow()?' ↻':''}</button>
@@ -6387,6 +6394,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(!t||t.disabled)return;const ds=t.dataset;
   if(MX._prDragged&&ds.mxstep)return;  // (a Shift-drag across the steps chose an area: its last click is not a step's)
   if(t.id==='mxplay'){play(!MX.on);return}if(t.id==='mxall'){await rollAll();return}
+  if(t.id==='mxfavonly'){MX.favOnly=!MX.favOnly;try{localStorage.setItem('dcMxFavOnly',MX.favOnly?'1':'0')}catch(e){}MX.pre={};draw();prefetchSoon();toast(MX.favOnly?'favorites only: the dice deals from your favorites':'the dice deals from the whole library again');return}
   if(t.id==='mxadd'){const id='s'+Date.now().toString(36);MX.order.push(id);MX.roles[id]=$('mxaddrole').value;save();draw();await roll(id);if(!MX.on)play(true);return}
   if(ds.mxrm||ds.mxshut){const id=ds.mxrm||ds.mxshut,at=MX.order.indexOf(id),focused=document.activeElement?.closest('[data-mxrow]')?.dataset.mxrow===id;retire(id);delete MX.slots[id];delete MX.roles[id];if(MX.names)delete MX.names[id];MX.order=MX.order.filter(x=>x!==id);
    if(TR.selected===id){const next=MX.order.slice(at).find(x=>has(MX.slots[x]))||MX.order.slice(0,at).reverse().find(x=>has(MX.slots[x]));TR.selected=null;if(next){TR.select(next);if(focused)document.querySelector(`[data-mxrow="${CSS.escape(next)}"] .trname`)?.focus({preventScroll:true})}}
@@ -6681,7 +6689,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // recorded with these paths -> {kind: [library index, best first]} ({} when it can't say)
  async function rkSuggest(paths,kinds,per=6){try{const r=await api('api/drumkit',{paths,kinds,per}),at=rkAt(),out={};(r.missing||[]).forEach(m=>{out[m.kind]=m.picks.map(q=>at.get(q.path)).filter(i=>i!=null)});return out}catch(e){return {}}}
  // a kit from one song's drum hits: a kick, a snare (or a clap), a hat where it has one, and up to three more kinds
- function rkDeal(avoid,rnd=Math.random){const by=new Map();rkHits().forEach(i=>{const t=S[i][F_.tid];if(!by.has(t))by.set(t,[]);by.get(t).push(i)});
+ function rkDeal(avoid,rnd=Math.random,only=null){const by=new Map();rkHits().forEach(i=>{const t=S[i][F_.tid];if(only&&!only.has(t))return;if(!by.has(t))by.set(t,[]);by.get(t).push(i)});
   const kinds=L=>new Set(L.map(i=>rkKind(S[i][F_.sub])));
   let ok=[...by.entries()].filter(([t,L])=>{const k=kinds(L);return k.has('kick')&&(k.has('snare')||k.has('clap'))});
   if(!ok.length)ok=[...by.entries()].filter(([t,L])=>kinds(L).size>=2);if(!ok.length)ok=[...by.entries()];if(!ok.length)return null;
@@ -6706,11 +6714,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const x=c.length?rkPad(c[Math.floor(rnd()*c.length)]):{...w,steps:[],vel:{}};in_.add(x.sample);out.push([w,x])})}
   out.forEach(([w,x])=>{x.steps=w.steps.slice();x.vel={...(w.vel||{})};x.db=w.db||0;x.mute=!!w.mute;rkSet(x,'flam',w.flam&&w.flam.slice());rkSet(x,'label',w.label);rkSet(x,'choke',w.choke)});
   return [...out.map(o=>o[1]),...free].slice(0,RK_MAX)}
+ // favorites only, for a drum rack's die (the rest is the server's: stems.fav_songs): the songs of the samples you
+ // hearted in the library and of the track parts kept in Layers
+ function favTids(){const t=new Set(),paths=new Set(FAV.keys());(lyS().list||[]).forEach(x=>{const p=x.part||{};if(p.track!=null)t.add(+p.track);(p.loops||[]).forEach(l=>{if(l.track!=null)t.add(+l.track)});if(p.sample)paths.add(p.sample);(p.pads||[]).forEach(q=>{if(q.sample)paths.add(q.sample)})});
+  S.forEach(s=>{if(paths.has(s[F_.path])&&s[F_.tid]!=null)t.add(s[F_.tid])});return t}
  async function rackRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role')return;
-  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&[1,2,4].includes(old.n)?old.n:1,deal=rkDeal(rec.slice(-20));
+  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&[1,2,4].includes(old.n)?old.n:1,fav=!!MX.favOnly&&favTids(),deal=rkDeal(rec.slice(-20),Math.random,fav||null);
+  if(fav&&!deal){if(!quiet)toast(fav.size?'favorites only: none of your favorite songs has drum hits for a rack':favMiss(id,0));return 'fav'}  // (the rack keeps its kit)
   const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,_c:old._c,every:old.every,swing:old.swing,human:old.human,seed:old.seed,tall:old.tall,wide:old.wide}:{db:-2};
   let pads=[],artist='',title='';
-  if(deal){pads=deal.hits.map(i=>rkPad(i,n));pads.push(...await rkComplete(pads,n));
+  if(deal){pads=deal.hits.map(i=>rkPad(i,n));if(!fav)pads.push(...await rkComplete(pads,n));  // (favorites only: the song's own hits, nothing added from elsewhere)
    pads=await rkKeepPlaced(pads,((old&&old.pads)||[]).filter(x=>(x.steps||[]).length));rkSort(pads);
    artist=S[deal.hits[0]][F_.artist]||'';title=S[deal.hits[0]][F_.title]||'';rec.push(deal.tid);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}}
   else if(!quiet)toast('no drum hits in the library yet: an empty rack (add pads with Edit)');
@@ -7219,7 +7232,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  //   stems.skip_loop sums the same for the strip and the Live set.
  //   A layer's chops can play in another order (l.order, "the chops" below; edited in the lane with the layer open): its loop is re-cut, the gating above it unchanged.
  // what a Step Slicer's layers are: a stem, or 'low', the drums without their tops (the kit's low half) from songs that have Tops
- const SK_FROMS=['drums','low','tops','bass','vocals','other'],skFrom=f=>SK_FROMS.includes(f)?f:'drums',skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f,skDens=d=>Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85;
+ function skFrom(f){return ['drums','low','tops','bass','vocals','other'].includes(f)?f:'drums'}  // (declared, not const: mixNow can run before this line)
+ const SK_FROMS=['drums','low','tops','bass','vocals','other'],skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f;
+ function skDens(d){return Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85}
  // level-matched loops: the loudness of what sounds (above -50 dBFS, as the sketchpad levels its lanes: skNorm) to 0.07 RMS,
  // at most ×6, the peaks held under 0.95 (stems.skip_gain is the same, so the strip and the Live set agree with the mixer)
  function skLoopGain(b){let s=0,n=0,pk=0;const g=Math.pow(10,-50/20);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let k=0;k<d.length;k+=8){const v=Math.abs(d[k]);if(v>pk)pk=v;if(v>g){s+=d[k]*d[k];n++}}}
@@ -7290,14 +7305,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function skipState(id,loops,from){const s=state();loops.forEach((l,i)=>{s.slots[id+'~'+i]={stem:skStem(skFrom(from)),track:l.track,bar0:l.bar0,n:l.n||1,k:l.k||1,off:0}});return s}
  const skLoopOf=(q,n,speed=1)=>({track:q.track,bar0:q.bar0,n,k:(q.k||1)*speed,semis:q.semis||0,artist:q.artist||'',title:q.title||''});
  async function skipDeal(id,count,n,rec,via,have,from,speed){const loops=have.slice();speed=speed||1;from=skFrom(from);
-  for(let i=loops.length;i<count;i++){let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:skipState(id,loops,from),avoid:rec.slice(-60),n,deal:via})}catch(e){toast('mashup: '+e.message);break}
-   if(!r||!r.part)break;const q=r.part;loops.push(skLoopOf(q,n,speed));rec.push(q.track);if(rec.length>80)rec.splice(0,rec.length-80)}
+  for(let i=loops.length;i<count;i++){let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:skipState(id,loops,from),avoid:rec.filter(Number.isInteger).slice(-60),n,deal:via,fav:!!MX.favOnly})}catch(e){toast('mashup: '+e.message);loops.err=true;break}
+   if(!r||!r.part){if(r&&r.favs!=null)loops.favs=r.favs;break}const q=r.part;loops.push(skLoopOf(q,n,speed));rec.push(q.track);if(rec.length>80)rec.splice(0,rec.length-80)}
   try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
   return loops}
  // one row's die: another loop of the stem for that row alone (the others, and the sequence, stay)
  async function skipDealOne(id,j){const p=MX.slots[id];if(!p?.loops||!p.loops[j]||p.lock)return;const rec=MX.recent[id]||(MX.recent[id]=[]),from=skFrom(p.from);
-  let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:state(),avoid:rec.slice(-60),n:p.n||1,deal:'dice'})}catch(e){toast('mashup: '+e.message);return}
-  if(MX.slots[id]!==p||!p.loops[j])return;if(!r||!r.part){toast(`no other ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}`);return}
+  let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:state(),avoid:rec.filter(Number.isInteger).slice(-60),n:p.n||1,deal:'dice',fav:!!MX.favOnly})}catch(e){toast('mashup: '+e.message);return}
+  if(MX.slots[id]!==p||!p.loops[j])return;if(!r||!r.part){toast(r&&r.favs!=null?favMiss(id,r.favs):`no other ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}`);return}
   const o=p.loops[j].order;p.loops[j]=skLoopOf(r.part,p.n||1,TR.speedOf(p));if(o)p.loops[j].order=o;rec.push(r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
   if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}hpush(id);await sync()}
  // a row taken out (×): the loops after it move up, its steps fill back to the density with the loops that stay
@@ -7305,13 +7320,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   p.seq=skDensify((p.seq||[]).map(x=>x===j?-1:x>j?x-1:x),p.loops.length,skDens(p.density));if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skSel=null;hpush(id);skChanged(id)}
  // the die: new loops (as many as before), the sequence kept, as a rack keeps its pattern through a new kit
  async function skipRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role'&&via!=='from')return;
-  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),count=old&&old.loops?old.loops.length:4;
+  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),count=old&&old.loops&&old.loops.length?old.loops.length:4;  // (a slicer left empty deals four again)
   const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,speed:old.speed,_c:old._c}:{db:-2};
   if(has(old)&&!(MX.hist[id]||[]).length)hpush(id);
   const loops=await skipDeal(id,count,n,rec,via||'dice',[],from,speed);
   if(MX.slots[id]!==old)return;  // (the track went or changed while the loops were picked)
-  if(!loops.length&&!quiet)toast(`no ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}: try another tempo, or prepare more songs${from==='low'||from==='tops'?' (digitalcrate stems --tops-only makes Tops for songs that lack them)':''}`);
-  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
+  if(!loops.length&&loops.favs!=null){if(!quiet)toast(favMiss(id,loops.favs));return 'fav'}  // (favorites only, none fits: the slicer keeps its loops)
+  if(!loops.length&&!quiet&&!loops.err)toast(`no ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}: try another tempo, or prepare more songs${from==='low'||from==='tops'?' (digitalcrate stems --tops-only makes Tops for songs that lack them)':''}`);
+  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc&&old.seq.some(j=>j>=0&&j<loops.length)?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
   loops.forEach((l,j)=>{const o=old?.loops?.[j]?.order;if(skIsOrder(o,cyc)&&!skNatural(o))l.order=o.slice()});  // (each row's order kept through the deal, as the sequence is)
   stopSrc(id);  // (the old loops played on while the new ones were picked; their voices go with their slot)
   MX.slots[id]=Object.assign(keep,{stem:'skip',from,loops,seq,res,n,run,density:dens,artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});

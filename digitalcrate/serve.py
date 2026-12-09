@@ -783,13 +783,15 @@ class Handler(SimpleHTTPRequestHandler):
                 deal = req.get("deal")  # sent by the mixer when it deals (a check of fit etc. is not a deal): recorded
                 if what == "pick":
                     rec = {} if deal else None
+                    fav = req.get("fav") is True and req.get("track") is None  # (favorites only: the dice's, not a song you chose)
                     part = SM.pick(req["stem"], state, avoid=list(dict.fromkeys(req.get("avoid") or [])), n=req.get("n"),
-                                   track=req.get("track"), slot=req.get("slot"), rec=rec)
+                                   track=req.get("track"), slot=req.get("slot"), rec=rec, fav=fav)
                     if part and rec:
                         surface = "mashup.best" if deal == "best" else "mashup.find" if req.get("track") is not None \
                             else "mashup.dice"
                         self._dealt(SM, part, rec, surface, deal, req)
-                    return self._json(dict(part=part, info=SM.info(state)))
+                    return self._json(dict(part=part, info=SM.info(state),
+                                           **({"favs": len(SM.fav_songs())} if fav and not part else {})))
                 if what == "dealt":  # a prefetched deal was played
                     return self._json(dict(imp=SM.dealt(str(req.get("pre") or ""), req.get("via"))))
                 if what == "outcome":
@@ -868,15 +870,17 @@ class Handler(SimpleHTTPRequestHandler):
                     pad = req.get("kind") == "pad"
                     rec = {} if deal else None
                     fn = SM.pad if pad else SM.oneshot
+                    fav = req.get("fav") is True and not req.get("path")
                     part = fn(state, req.get("n") or (4 if pad else 1), list(req.get("avoid") or []),  # (in order: newest last)
-                              path=req.get("path"),
+                              path=req.get("path"), fav=fav,
                               rec=rec, slot=req.get("slot"), **(dict(only=SM.VOX_CATS) if req.get("kind") == "vox" else {}))
                     self._notes()
                     if part and rec:
                         surface = "mashup.best" if deal == "best" else "mashup.find" if req.get("path") \
                             else "mashup.pad" if pad else "mashup.oneshot"
                         self._dealt(SM, part, rec, surface, deal, req)
-                    return self._json(dict(part=part, info=SM.info(state)))
+                    return self._json(dict(part=part, info=SM.info(state),
+                                           **({"favs": len(SM.fav_samples())} if fav and not part else {})))
                 if what == "info":
                     return self._json(SM.info(state))
                 if what == "fits":  # the one-shot and pad tracks' fit and shift as things are now (no deal)

@@ -319,6 +319,7 @@ body.mash .projbar{display:none}
 .trh .trrate .tbtn{min-width:22px;padding:1px 4px}.trh .trrate .tbtn.on{background:transparent}.tbtn.on .lyico{fill:currentColor}
 .trh .trrate .trlove.on{color:#ef6f8e;border-color:#ef6f8e}.trh .trrate .trnope.on{color:var(--acc);border-color:var(--acc)}
 #mxlayersbtn.on{background:var(--acc);color:#000;border-color:var(--acc)}#mxlayersbtn.on .sub{color:#000}
+#mxfavonly{color:var(--mute)}#mxfavonly.on{color:#ef6f8e;border-color:#ef6f8e;background:color-mix(in srgb,#ef6f8e 15%,transparent)}
 .lyp{position:fixed;top:0;right:0;bottom:0;width:min(400px,calc(100vw - 32px));z-index:60;background:var(--panel);border-left:1px solid var(--line);box-shadow:-8px 0 24px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:8px;padding:12px 14px;box-sizing:border-box}
 .lyp[hidden]{display:none}.lyhead{display:flex;gap:8px;align-items:baseline}.lyhead b{font-size:15px}.lyhead [data-lyx]{margin-left:auto;font-size:16px;min-width:26px}
 .lyp #lyq{width:100%;box-sizing:border-box}.lytags{display:flex;flex-wrap:wrap;gap:4px}.lytags:empty{display:none}

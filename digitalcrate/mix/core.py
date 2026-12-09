@@ -60,6 +60,47 @@ def _db():
     return con
 
 
+def _fav_layers(con):
+    """The favorite Mashup track parts (Layers' heart, layers.py): [(kind, part)]."""
+    import json
+    try:
+        return [(r[0], json.loads(r[1] or "{}")) for r in con.execute("SELECT kind, part FROM mash_layers WHERE fav=1")]
+    except Exception:  # (an old library without the table: no layers)
+        return []
+
+
+def fav_samples(con=None):
+    """The samples the favorites-only dice deals one-shot, vocal-shot and pad tracks from: the samples you favorited
+    in the library (its heart) and the ones kept from those tracks in Layers. -> set of paths"""
+    con = con or _db()
+    out = {r[0] for r in con.execute("SELECT path FROM favorites")}
+    return out | {p.get("sample") for k, p in _fav_layers(con) if k == "sample" and p.get("sample")}
+
+
+def fav_songs(con=None):
+    """The songs the favorites-only dice deals stem tracks (and Step Slicer loops) from: every song you favorited a
+    sample of in the library, or a Mashup track part of in Layers (a stem loop, a slicer's loops, a one-shot's or a
+    rack pad's sample). -> set of track ids"""
+    con = con or _db()
+    out = {int(r[0]) for r in con.execute("SELECT DISTINCT s.track_id FROM favorites f JOIN samples s ON s.path = f.path "
+                                          "WHERE s.track_id IS NOT NULL")}
+    paths = set()
+    for kind, p in _fav_layers(con):
+        if kind == "stem" and p.get("track") is not None:
+            out.add(int(p["track"]))
+        elif kind == "skip":
+            out |= {int(x["track"]) for x in p.get("loops") or [] if x.get("track") is not None}
+        elif kind == "sample" and p.get("sample"):
+            paths.add(p["sample"])
+        elif kind == "rack":
+            paths |= {x["sample"] for x in p.get("pads") or [] if x.get("sample")}
+    for path in paths:  # (by the indexed path, one at a time: a handful)
+        r = con.execute("SELECT track_id FROM samples WHERE path = ?", (path,)).fetchone()
+        if r and r[0] is not None:
+            out.add(int(r[0]))
+    return out
+
+
 def _warn(what, e):
     import sys
     print(f"stems: {what} not recorded: {type(e).__name__}: {e}", file=sys.stderr)

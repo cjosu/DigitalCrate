@@ -343,6 +343,38 @@ def test_a_deal_records_every_candidate_with_its_exact_chance(mashup):
     assert stems.dealt(tok) is None and stems.dealt("nonsense") is None
 
 
+def test_favorites_only_deals_from_your_favorites_alone(mashup):
+    from digitalcrate import layers
+    stems, con = mashup
+    # no favorites yet: nothing, never a part from the rest of the library
+    assert stems.fav_songs() == set() and stems.fav_samples() == set()
+    assert stems.pick("bass", STATE, slot="bass", fav=True) is None
+    assert stems.oneshot(STATE, 1, slot="x", fav=True) is None and stems.pad(STATE, 4, slot="p", fav=True) is None
+    # two vocal one-shots hearted in the library (songs 4 and 8), and a bass part of song 11 kept in Layers
+    con.executemany("INSERT INTO favorites (path, sample_id) VALUES (?, ?)", [("Vocals/s3.wav", "s3"), ("Vocals/s7.wav", "s7")])
+    con.commit()
+    layers.save("bass", dict(track=11, bar0=0, n=4, k=1), con=con)
+    assert stems.fav_songs() == {4, 8, 11} and stems.fav_samples() == {"Vocals/s3.wav", "Vocals/s7.wav"}
+    rec = {}
+    got = {stems.pick("bass", STATE, slot="bass", rng=np.random.default_rng(k), rec=rec if not k else None,
+                    fav=True)["track"]
+           for k in range(12)}
+    assert got <= {4, 8, 11} and len(got) > 1 and rec["context"]["fav"] is True
+    assert all(stems.pick("bass", STATE, slot="bass", rng=np.random.default_rng(k), avoid=[4, 8, 11], fav=True)["track"]
+               in {4, 8, 11} for k in range(4))                                    # (lately dealt: back, rather than none)
+    got = {stems.oneshot(STATE, 1, slot="x", rng=np.random.default_rng(k), fav=True)["sample"] for k in range(8)}
+    assert got == {"Vocals/s3.wav", "Vocals/s7.wav"}
+    assert stems.oneshot(STATE, 1, slot="x", avoid=["Vocals/s3.wav", "Vocals/s7.wav"], fav=True)  # (a handful: they come back)
+    # a pad track: the favorites hold no pad, so nothing; one hearted pad is then the only one dealt
+    assert stems.pad(STATE, 4, slot="p", fav=True) is None
+    con.execute("INSERT INTO favorites (path, sample_id) VALUES ('Pads & Atmospheres/s30.wav', 's30')")
+    con.commit()
+    assert {stems.pad(STATE, 4, slot="p", rng=np.random.default_rng(k), fav=True)["sample"] for k in range(4)} \
+        == {"Pads & Atmospheres/s30.wav"}
+    # without favorites only, the whole library as before
+    assert len({stems.pick("bass", STATE, slot="bass", rng=np.random.default_rng(k))["track"] for k in range(16)} - {4, 8, 11})
+
+
 def test_a_deal_goes_on_when_its_record_cannot_be_written(mashup, monkeypatch, capsys):
     stems, con = mashup
     rec = {}
@@ -435,3 +467,10 @@ def test_more_from_this_song_lists_the_rest_of_a_one_shots_song(mashup):
     assert all(b <= a + 0.011 for a, b in zip(fits, fits[1:]))   # best first (equal to a hundredth: by taste)
     assert all(stems.oneshot(STATE, 1, path=p["sample"])["sample"] == p["sample"] for p in out)
     assert {p["sample"] for p in stems.top_fits("oneshot", STATE, None, 1, 12)} != same  # the ordinary list is untouched
+
+
+def test_sample_paths_in_the_avoid_list_are_passed_over(mashup):
+    """A slot that was once a one-shot track remembers sample paths among the songs it dealt: the dice skips them
+    instead of failing."""
+    stems, _ = mashup
+    assert stems.pick("bass", STATE, slot="bass", avoid=["Pads & Atmospheres/Free/x.wav", None, "5", 5]) is not None
