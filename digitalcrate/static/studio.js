@@ -7232,7 +7232,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  //   stems.skip_loop sums the same for the strip and the Live set.
  //   A layer's chops can play in another order (l.order, p.shuffle: "the chops" below): its loop is re-cut, the gating above it unchanged.
  // what a Step Slicer's layers are: a stem, or 'low', the drums without their tops (the kit's low half) from songs that have Tops
- const SK_FROMS=['drums','low','tops','bass','vocals','other'],skFrom=f=>SK_FROMS.includes(f)?f:'drums',skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f,skDens=d=>Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85;
+ function skFrom(f){return ['drums','low','tops','bass','vocals','other'].includes(f)?f:'drums'}  // (declared, not const: mixNow can run before this line)
+ const SK_FROMS=['drums','low','tops','bass','vocals','other'],skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f;
+ function skDens(d){return Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85}
  // level-matched loops: the loudness of what sounds (above -50 dBFS, as the sketchpad levels its lanes: skNorm) to 0.07 RMS,
  // at most ×6, the peaks held under 0.95 (stems.skip_gain is the same, so the strip and the Live set agree with the mixer)
  function skLoopGain(b){let s=0,n=0,pk=0;const g=Math.pow(10,-50/20);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let k=0;k<d.length;k+=8){const v=Math.abs(d[k]);if(v>pk)pk=v;if(v>g){s+=d[k]*d[k];n++}}}
@@ -7244,7 +7246,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // of the cycle, a permutation of the cycle's steps, left out when it is the song's own order (so an older save reads and
  // compares the same); p.shuffle is how many of them are out of their place (0: the song's order). The step sequence above
  // is untouched: a lit cell still says which layer plays there, and what it plays there is the chop that layer now has at that place
- const skShuf=a=>Number.isFinite(+a)&&a!==null&&a!==''?Math.max(0,Math.min(1,+a)):0;
+ function skShuf(a){return Number.isFinite(+a)&&a!==null&&a!==''?Math.max(0,Math.min(1,+a)):0}
  // the fade in of an entering loop or chop, from the line (stems.skip_xin): 1 ms where the stem is hits, 4 ms on pitched stems; the fade out is always the 4 ms before the line
  const skXin=f=>f==='drums'||f==='low'||f==='tops'?0.001:0.004;
  const skNatural=o=>!o||o.every((c,s)=>c===s);
@@ -7322,7 +7324,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   p.seq=skDensify((p.seq||[]).map(x=>x===j?-1:x>j?x-1:x),p.loops.length,skDens(p.density));if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skSel=null;hpush(id);skChanged(id)}
  // the die: new loops (as many as before), the sequence kept, as a rack keeps its pattern through a new kit
  async function skipRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role'&&via!=='from')return;
-  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),shuf=skShuf(old&&old.shuffle),count=old&&old.loops?old.loops.length:4;
+  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),shuf=skShuf(old&&old.shuffle),count=old&&old.loops&&old.loops.length?old.loops.length:4;  // (a slicer left empty deals four again)
   const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,speed:old.speed,_c:old._c}:{db:-2};
   if(has(old)&&!(MX.hist[id]||[]).length)hpush(id);
   const loops=await skipDeal(id,count,n,rec,via||'dice',[],from,speed);

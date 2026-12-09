@@ -422,3 +422,12 @@ def test_shuffle_moves_each_layers_chops_and_the_order_is_kept(page):
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].shuffle===0")
     assert orders() == [None] * 4 and page.locator(f'[data-sklane="{sid}"] .mxskc.mv').count() == 0
     assert "order" not in json.dumps(json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["loops"])
+
+
+def test_an_empty_slicer_deals_four_loops_again(page):
+    """A slicer left with no loops (a deal that found nothing) deals the default four on its die, not none."""
+    sid = add_skipper(page)
+    page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.loops=[];p.seq=p.seq.map(()=>-1);CRATE.mxSave()}})()")
+    page.evaluate(f"CRATE.mxRoll('{sid}',false)")
+    settled(page, sid, 1)
+    assert page.evaluate("document.getElementById('toast').hidden||!/fits this tempo/.test(document.getElementById('toast').innerText)")
