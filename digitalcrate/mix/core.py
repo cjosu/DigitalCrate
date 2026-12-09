@@ -26,6 +26,50 @@ FEATURES = ["active", "stretch", "shift", "fit", "sound", "still"]
 W0 = np.array([1.0, 4.0, 0.25, 3.0, 2.0, 1.0])
 MULTS = (1, 2, 0.5)
 
+REVERBS = {"room": dict(decay=0.7, pre=0.008, bright=0.75, er=5), "plate": dict(decay=1.8, pre=0.012, bright=0.9, er=0),
+           "hall": dict(decay=3.2, pre=0.028, bright=0.6, er=8)}  # (the page's BLEND.REVERBS)
+
+# A track's own reverb (the page's p.rvb, BLEND.rvbClean / rvbRes in studio.js, the same rules): any of type (a room),
+# decay (s), pre (ms, added to the room's own pre-delay) and hc (Hz, a 12 dB an octave low-pass on the send, below the
+# reverb's own 9 kHz). Unset: the mixer's type and decay, no pre-delay, no high cut; a room without a decay takes its own.
+RVB = dict(decay=(0.3, 6.0), pre=(0.0, 200.0), hc=(1000.0, 9000.0))
+
+
+def rvb_clean(v):
+    """A part's own reverb settings as the page keeps them (only those set; out-of-range values held to the range).
+    -> dict or None"""
+    if not isinstance(v, dict):
+        return None
+
+    def num(x, lo_hi):
+        if x is None or x == "" or isinstance(x, bool):
+            return None
+        try:
+            x = float(x)
+        except (TypeError, ValueError):
+            return None
+        return max(lo_hi[0], min(lo_hi[1], x)) if np.isfinite(x) else None
+    o = {}
+    d, hc, pre = num(v.get("decay"), RVB["decay"]), num(v.get("hc"), RVB["hc"]), num(v.get("pre"), RVB["pre"])
+    if d is not None:
+        o["decay"] = float(np.floor(d * 10 + 0.5)) / 10              # (as the page's Math.round)
+    if hc is not None and int(np.floor(hc + 0.5)) < RVB["hc"][1]:
+        o["hc"] = int(np.floor(hc + 0.5))
+    if pre is not None and int(np.floor(pre + 0.5)) > 0:
+        o["pre"] = int(np.floor(pre + 0.5))
+    if v.get("type") in REVERBS:
+        o["type"] = v["type"]
+    return o or None
+
+
+def rvb_res(v, kind, decay):
+    """A part's reverb given the mixer's (kind, decay): (type, decay s, pre ms, hc Hz)."""
+    r = rvb_clean(v) or {}
+    base = kind if kind in REVERBS else "plate"
+    t = r.get("type") or base
+    d = r["decay"] if "decay" in r else REVERBS[r["type"]]["decay"] if "type" in r else (float(decay or 0) or REVERBS[base]["decay"])
+    return t, float(d), float(r.get("pre") or 0), float(r.get("hc") or RVB["hc"][1])
+
 
 def _meta_path(tid):
     return DIR / f"t{tid}" / "meta.json"

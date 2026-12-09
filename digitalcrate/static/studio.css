@@ -334,8 +334,8 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .lypop>div:first-child{display:flex;gap:6px;align-items:center}.lypop [data-lypopx]{margin-left:auto}
 .trmenu label>span{white-space:nowrap}
 /* breath, shown as Spatial FX (docs/plans/spatial-fx.md): the mix's control in the top bar, a small device and menu per track */
-.mxbr{display:inline-flex;gap:5px;align-items:center}.mxbr input[type=range]{width:64px}.mxbr #bron.on{border-color:var(--acc);color:var(--acc)}
-.mxbr output{font:11px ui-monospace,Menlo,monospace;color:var(--mute);min-width:60px}.brclear{display:inline-flex;gap:2px}.brclear .tbtn{padding:1px 5px}
+.mxbr{display:inline-flex;flex-wrap:nowrap;white-space:nowrap;gap:5px;align-items:center}.mxbr input[type=range]{width:64px}.mxbr #bron.on{border-color:var(--acc);color:var(--acc)}
+.mxbr output{font:11px ui-monospace,Menlo,monospace;color:var(--mute);display:inline-block;width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}  /* (a fixed width: its text changes as tracks move, and the bar must not re-wrap) */.brclear{display:inline-flex;gap:2px}.brclear .tbtn{padding:1px 5px}
 .brdev{position:relative;flex:0 12 auto;min-width:24px;padding:1px}.brbtn{padding:2px 1px;letter-spacing:0;min-width:0;overflow:hidden;text-overflow:ellipsis}.brbtn::before{display:none}
 /* (Spatial FX: lit or not says whether a knob is set, no dot; in a crowded row it gives way first, its name cut short) */
 .brmeter{display:inline-block;width:18px;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--acc) calc(var(--v,0)*100%),var(--line) 0)}
@@ -431,3 +431,4 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxsklane.chops{grid-auto-rows:var(--rh,22px)}.mxskr.dim .mxskc{pointer-events:none;opacity:.4}.mxskr.dim .mxskw{opacity:.3}
 .mxskl.skchop{color:var(--mute);font-weight:500;border-left-color:#ffffff22}.mxskl.skchop .skname{flex:none;width:16px;text-align:right;cursor:default}.mxskl.skchop .skname:hover{text-decoration:none}.skchopw{flex:1;min-width:0;height:100%;opacity:.6}
 .mxskl .skx{flex:none;margin-left:auto;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--mute);font-size:12px;line-height:14px;cursor:pointer;opacity:.6}.mxskl .skx:hover{opacity:1;color:var(--ink)}.mxskl .skx:disabled{opacity:.2;cursor:default}
+.rvtype{display:flex;flex-direction:column;font-size:12px;gap:0}.rvtype select{font-size:12px;height:24px;padding:0 2px}

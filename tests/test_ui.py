@@ -5598,6 +5598,12 @@ def test_a_pitch_area_on_a_stem_track(site, page):
     assert any(o["semis"] == 0 for o in opts) and len(opts) >= 2
     s = next(o["semis"] for o in opts if o["semis"])
     page.click('[data-mxprsuggest]')
+    fit = {o["semis"]: o["fit"] for o in opts if o.get("fit") is not None}                  # each choice shows its fit
+    shown = page.eval_on_selector_all(".mxprm [data-mxprpick]", "bs=>bs.map(b=>[+b.dataset.mxprpick,b.innerText])")
+    assert shown and fit
+    for k, txt in shown:
+        if k in fit:
+            assert f"{round(fit[k] * 100)}%" in txt, (k, txt)
     page.click(f'.mxprm [data-mxprpick="{s}"]')
     page.wait_for_function(f"JSON.stringify(CRATE.MX.slots.other.pr)==='[[16,32,{s}]]'")
     page.wait_for_function(f"(p=>p.buf&&!p._loading&&p._key.endsWith('|p16-32{s:+d}'))(CRATE.MX.slots.other)", timeout=60000)
@@ -7592,3 +7598,140 @@ def test_solo_is_exclusive_unless_cmd_is_held(site, page):
     assert sorted(soloed()) == sorted([b, c])
     page.click(f'[data-mxsolo="{b}"]')
     assert soloed() == [c]
+
+
+def test_a_tracks_own_reverb_is_a_shared_room_and_the_default_is_as_before(page):
+    """A track's own reverb on its chain, offline and live. The impulse response with a pre-delay is the same response
+    later (silence first); a high cut darkens what the track sends. Tracks with the same room, decay and pre-delay
+    share one reverb beside the mixer's; settings that make the mixer's response (a high cut alone) send to the
+    mixer's own; a track that sends nothing holds none; the last to let go of a shared one frees it."""
+    o = page.evaluate("""async () => {
+      const BL = BLEND, sr = 44100, out = {};
+      const ctx0 = new OfflineAudioContext(2, 8, sr), a = BL.buildIR(ctx0, 'plate', 1.8), b = BL.buildIR(ctx0, 'plate', 1.8, 50), off = Math.floor(50 * sr / 1000);
+      let same = b.length === a.length + off, silent = true;
+      for (let ch = 0; ch < 2; ch++) { const x = a.getChannelData(ch), y = b.getChannelData(ch);
+        for (let i = 0; i < off; i++) if (y[i]) silent = false;
+        for (let i = 0; i < x.length; i++) if (x[i] !== y[i + off]) { same = false; break; } }
+      out.ir = [same, silent, BL.makeIR(ctx0, 'hall', 2, 30) === BL.makeIR(ctx0, 'hall', 2, 30)];
+      // offline: a click through a chain sending to the mixer's reverb, with and without a pre-delay and a high cut
+      const run = async rvb => {
+        const ctx = new OfflineAudioContext(2, sr, sr), bus = BL.duckBus(ctx); bus.rev = BL.reverb(ctx, ctx.destination, { type: 'plate', decay: 1.8 });
+        const c = BL.mkChain(ctx, ctx.createGain(), bus);   // (its dry sound goes nowhere: the reverb alone is heard)
+        BL.applyChain(c, { gain: 1, eq: [0, 0, 0], send: 0, delay: 0.1, fb: 0.35, harm: 0, hk: 'drive', rev: 0.5, key: false, duck: 0, ...(rvb ? { rvb } : {}) }, 0);
+        const buf = ctx.createBuffer(1, 64, sr); buf.getChannelData(0)[0] = 1;
+        const s = ctx.createBufferSource(); s.buffer = buf; s.connect(c.in); s.start(0.01);
+        const y = (await ctx.startRendering()).getChannelData(0); let first = -1, e = 0, hi = 0;
+        for (let i = 0; i < y.length; i++) { if (first < 0 && Math.abs(y[i]) > 1e-4) first = i; e += y[i] * y[i]; }
+        for (let i = 1; i < y.length; i++) hi += (y[i] - y[i - 1]) ** 2;   // (a difference: the highs)
+        return { first: first / sr, bright: hi / e, pool: bus.revs ? bus.revs.size : 0 };
+      };
+      out.plain = await run(null); out.pre = await run({ pre: 100 }); out.dark = await run({ hc: 2000 });
+      // live: who sends where
+      const bus = BL.duckBus(AC); bus.rev = BL.reverb(AC, AC.createGain(), { type: 'plate', decay: 1.8 });
+      const mix = (rev, rvb) => ({ gain: 1, eq: [0, 0, 0], send: 0, delay: 0.1, fb: 0.35, harm: 0, hk: 'drive', rev, key: false, duck: 0, ...(rvb ? { rvb } : {}) });
+      const cs = [0, 1, 2, 3].map(() => BL.mkChain(AC, AC.createGain(), bus)), t = AC.currentTime;
+      BL.applyChain(cs[0], mix(0.3, { type: 'hall', pre: 20 }), t); BL.applyChain(cs[1], mix(0.3, { type: 'hall', pre: 20, hc: 3000 }), t);
+      BL.applyChain(cs[2], mix(0.3, { hc: 3000, type: 'plate' }), t); BL.applyChain(cs[3], mix(0, { type: 'room' }), t);
+      out.live = { shared: cs[0].revTo === cs[1].revTo && cs[0].revTo !== bus.rev, room: [cs[0].revTo.type, cs[0].revTo.decay, cs[0].revTo.pre],
+        mixers: cs[2].revTo === bus.rev && cs[2].hcOn && !cs[0].hcOn, idle: cs[3].revTo === bus.rev, pool: bus.revs.size, users: cs[0].revTo.users };
+      const r = cs[0].revTo; cs[0].drop(); out.live.after1 = [r.users, bus.revs.size];
+      BL.applyChain(cs[1], mix(0.3, null), t); out.live.after2 = [r.users, !!r.dropT, cs[1].revTo === bus.rev, cs[1].hcOn];
+      cs.slice(1).forEach(c => c.drop());
+      return out; }""")
+    assert o["ir"] == [True, True, True], o
+    p, pre, dark = o["plain"], o["pre"], o["dark"]
+    assert pre["first"] - p["first"] == pytest.approx(0.1, abs=0.002), o          # 100 ms later
+    assert dark["bright"] < 0.5 * p["bright"], o                                   # darker
+    assert p["pool"] == 0 and pre["pool"] == 1 and dark["pool"] == 0, o           # (a high cut alone: the mixer's reverb)
+    lv = o["live"]
+    assert lv["shared"] and lv["room"] == ["hall", 3.2, 20] and lv["mixers"] and lv["idle"] and lv["pool"] == 1 and lv["users"] == 2, lv
+    assert lv["after1"] == [1, 1] and lv["after2"] == [0, True, True, False], lv  # let go: freed once its tail has rung out
+
+
+def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
+    """The Reverb card has the track's room (the mixer's, or its own), decay, pre-delay and high cut. Unset, the part
+    and the mix sign as before. Set, the track sends to its own setting, the mix and the snapshot show as changed, and
+    it is kept: saved, after a reload, by snapshots (recalled with them) and by undo."""
+    _mixer(site, page)
+    page.evaluate("CRATE.TR.set('other','rev',40);CRATE.TR.set('drums','rev',30)")
+    sig = page.evaluate("[BLEND.partSig(CRATE.MX.slots.other),CRATE.mxSig()]")
+    page.evaluate("CRATE.MX.slots.other.rvb={pre:0,hc:9000};CRATE.MX.slots.drums.rvb={}")   # (the defaults: no setting)
+    assert page.evaluate("[BLEND.partSig(CRATE.MX.slots.other),CRATE.mxSig()]") == sig
+    page.evaluate("delete CRATE.MX.slots.other.rvb;delete CRATE.MX.slots.drums.rvb")
+    page.click("#sncap")                                                         # A: the mixer's reverb
+    page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
+    page.fill("#mxname", "own reverb")
+    page.click("#mxsave")
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    _device(page, "other", "rev")
+    card = '[data-mxrow="other"] [data-dev="rev"]'
+    assert page.evaluate(f"document.querySelector('{card} [data-rvtype]').value") == ""
+    assert "mixer's" in page.inner_text(f"{card} [data-rvtype]")
+    mx = page.evaluate("CRATE.MX.reverb")
+    assert page.inner_text('[data-v="other:rvdecay"] output') == f"{float(mx['decay']):.1f} s"
+    assert page.inner_text('[data-v="other:rvpre"] output') == "0 ms" and page.inner_text('[data-v="other:rvhc"] output') == "off"
+    assert page.evaluate("CRATE.MX.slots.other._c.revTo===CRATE.MX.bus.rev")
+    page.wait_for_timeout(700)                                                   # (an undo step of its own)
+    page.select_option(f"{card} [data-rvtype]", "hall")
+    page.wait_for_function("CRATE.MX.slots.other.rvb&&CRATE.MX.slots.other.rvb.type==='hall'")
+    assert page.evaluate("(()=>{const c=CRATE.MX.slots.other._c;return [c.revTo!==CRATE.MX.bus.rev,c.revTo.type,c.revTo.decay,CRATE.MX.bus.revs.size]})()") == [True, "hall", 3.2, 1]
+    assert page.inner_text('[data-v="other:rvdecay"] output') == "3.2 s"           # the room's own decay
+    assert "dirty" in page.locator("#mxsave").get_attribute("class") and page.evaluate("BLEND.changed()")
+    assert page.evaluate("BLEND.partSig(CRATE.MX.slots.other)") != sig[0]
+    page.wait_for_timeout(700)
+    page.evaluate("CRATE.TR.set('other','rvpre',40);CRATE.TR.set('other','rvhc',3000);CRATE.TR.set('other','rvdecay',2.5)")
+    assert page.evaluate("CRATE.MX.slots.other.rvb") == {"type": "hall", "decay": 2.5, "pre": 40, "hc": 3000}
+    page.wait_for_function("(()=>{const c=CRATE.MX.slots.other._c;return c.hcOn&&Math.abs(c.hcf.frequency.value-3000)<50&&c.revTo.pre===40&&c.revTo.decay===2.5})()")
+    assert page.inner_text('[data-v="other:rvhc"] output') == "3.0 kHz"
+    page.dblclick('[data-v="other:rvdecay"]')                                    # a double-click: the room's own decay again
+    page.wait_for_function("CRATE.MX.slots.other.rvb.decay===undefined&&CRATE.MX.slots.other._c.revTo.decay===3.2")
+    # B keeps it; A has the mixer's: recalling them switches the track's reverb
+    page.click("#sncap")
+    page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    assert page.evaluate("[CRATE.MX.snaps[0].slots.other.rvb,CRATE.MX.snaps[1].slots.other.rvb]") == [None, {"type": "hall", "pre": 40, "hc": 3000}]
+    page.click('[data-sn="0"]')
+    page.wait_for_function("CRATE.MX.snapSel===0&&CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other.rvb", timeout=60000)
+    page.wait_for_function("CRATE.MX.slots.other._c&&CRATE.MX.slots.other._c.revTo===CRATE.MX.bus.rev", timeout=30000)
+    page.click('[data-sn="1"]')
+    page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.other.buf&&CRATE.MX.slots.other.rvb", timeout=60000)
+    page.wait_for_function("CRATE.MX.slots.other._c&&CRATE.MX.slots.other._c.revTo.type==='hall'", timeout=30000)
+    # saved, and kept by a reload
+    page.click("#mxsave")
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    page.reload()
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===2", timeout=30000)
+    assert page.evaluate("[CRATE.MX.slots.other.rvb,CRATE.MX.snaps[1].slots.other.rvb]") == [{"type": "hall", "pre": 40, "hc": 3000}] * 2
+    page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
+    # undo: the room picked goes back to the mixer's, redo brings it back
+    _device(page, "other", "rev")
+    page.wait_for_timeout(700)
+    page.select_option(f"{card} [data-rvtype]", "")
+    page.wait_for_function("!CRATE.MX.slots.other.rvb.type")
+    page.evaluate("document.activeElement&&document.activeElement.blur()")
+    page.wait_for_timeout(700)
+    page.keyboard.press("Meta+z")
+    page.wait_for_function("CRATE.MX.slots.other.rvb&&CRATE.MX.slots.other.rvb.type==='hall'", timeout=20000)
+    page.keyboard.press("Meta+Shift+z")
+    page.wait_for_function("CRATE.MX.slots.other.rvb&&!CRATE.MX.slots.other.rvb.type&&CRATE.MX.slots.other.rvb.pre===40", timeout=20000)
+    page.evaluate("CRATE.mxPlay(false)")
+
+
+def test_the_modulation_readout_does_not_reflow_the_top_bar(site, page):
+    """The top bar's modulation readout changes its text as tracks move: it keeps one width, so the Modulate button and
+    the rest of the bar stay where they are (a track's Modulates toggle used to send the button to the next row)."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.evaluate("CRATE.TR.set('vocals','brhall',40)")
+    _device(page, 'vocals', None)
+    page.click("#bron")
+    page.wait_for_selector("#brnow")
+    box = lambda: page.evaluate("((r,b)=>[Math.round(r.x-b.x),Math.round(r.y-b.y)])(document.getElementById('bron').getBoundingClientRect(),document.getElementById('mxbpm').getBoundingClientRect())")   # (against the tempo, in the same bar: the page may scroll)
+    width = lambda: page.evaluate("document.getElementById('brnow').getBoundingClientRect().width")
+    at, w = box(), width()
+    for text in ["", "dry", "12 Shadow · Other 100% · 3 a long track name here 87%"]:
+        page.evaluate(f"document.getElementById('brnow').textContent={json.dumps(text)}")
+        assert box() == at and abs(width() - w) < 0.5, text
+    for _ in range(2):
+        page.click('[data-brbreathe="vocals"]')
+        page.wait_for_timeout(200)
+        assert box() == at
