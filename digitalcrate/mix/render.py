@@ -125,8 +125,6 @@ def _declick(y, margin):
 
 
 GROOVE_TOL = 0.001   # seconds: a groove that moves no 16th this far leaves the part as it plays plain
-GROOVE_FFT = {"drums": 512, "tops": 512}  # the warp's analysis window: short for drums and tops (their attacks land
-GROOVE_FFT_DEFAULT = 2048                 # within 3 ms and smear less), long for the others (their tones hold better)
 GROOVE_FADE_IN, GROOVE_FADE_OUT = 0.0005, 0.012  # seconds: where a warped loop comes round (its first anchor); the fade out
 #                      covers the few ms the engine smears the next attack back into the loop's end
 GROOVE_LEAD = 0.3    # seconds of the loop given to the engine before its first anchor and after its last, then cut away
@@ -137,74 +135,14 @@ def groove_tag(groove):
     return hashlib.sha1(",".join(f"{float(v):.3f}" for v in groove).encode()).hexdigest()[:8]
 
 
-def _pv_map(y, P, T, N, n_fft):
-    """y (channels, frames) bent to a time map in one continuous phase vocoder pass, as Live's Complex warping does:
-    output frame k (every hop) takes its spectrum from the input at the map's position for k·hop (P: input positions,
-    T: output positions, increasing, T covering 0..N), magnitudes interpolated between the two analysis frames
-    either side, phases carried on from frame to frame (identity phase locking: the bins round each spectral peak
-    turn with it, so tones stay whole instead of phasing). Where the map runs at the input's own pace the pass gives
-    the input back; where it does not, the stretch is smooth and, at the extreme, robotic, never a gap or a cut.
-    -> (channels, N)"""
-    import librosa
-    hop = n_fft // 4
-    out_times = np.arange(0, N + hop, hop, dtype=float)
-    steps = np.interp(out_times, T, P) / hop                   # the analysis frame (fractional) each output frame reads
-    phi_advance = hop * np.linspace(0, np.pi, n_fft // 2 + 1)  # expected phase advance a frame, per bin
-    # the input's attacks: at an output frame that reaches one, the vocoder starts again from the input's own
-    # spectrum and phases there (a phase reset), so a hit comes out as a hit, not a smear across the window. The
-    # attacks are the groove detector's (onsets: the steepest rise of each hit), not the flux peaks: a soft kick
-    # peaks 20 ms after it starts, and a reset there left the attack smeared until then, heard and seen 20 ms late
-    from .groove import onsets as _onsets
-    hits = set(int(round(t * C.SR / hop)) for t, _ in _onsets(y, C.SR, [0.0, y.shape[1] / C.SR]))
-    out = np.zeros((y.shape[0], N), np.float32)
-    for ch in range(y.shape[0]):
-        D = librosa.stft(np.ascontiguousarray(y[ch]), n_fft=n_fft, hop_length=hop)
-        D = np.pad(D, ((0, 0), (0, 2)))
-        # the two analysis frames before an attack already hold some of it (their windows reach into it): read before
-        # the reset, they put a smear of the hit a few ms ahead of it (a pre-echo at -30 dB, the softened attack of
-        # every phase vocoder); they take the magnitudes of the last frame clear of the hit instead
-        hold = np.arange(D.shape[1])
-        for h in hits:
-            if 0 <= h < D.shape[1]:
-                hold[max(0, h - 2):h] = max(0, h - 3)
-        Z = np.zeros((D.shape[0], len(steps)), np.complex64)
-        phase = np.angle(D[:, 0])
-        prev = -1.0
-        for k, st in enumerate(steps):
-            s0 = min(int(st), D.shape[1] - 2)
-            c0, c1 = D[:, s0], D[:, s0 + 1]
-            alpha = st - s0
-            crossed = [f for f in range(int(np.floor(prev)) + 1, int(np.floor(st)) + 1) if f in hits] if st > prev else []
-            prev = st
-            if crossed:  # (an attack in the frames this output frame has reached: the input frame itself, phases and all)
-                f = min(crossed[-1], D.shape[1] - 2)
-                c0, c1, alpha = D[:, f], D[:, f + 1], 0.0
-                phase = np.angle(c0)
-            mag = np.abs(D[:, hold[s0]]) if hold[s0] != s0 and not crossed else (1.0 - alpha) * np.abs(c0) + alpha * np.abs(c1)
-            a0 = np.angle(c0)
-            # identity phase locking: each bin follows the nearest spectral peak of this frame
-            pk = np.flatnonzero((mag[1:-1] > mag[:-2]) & (mag[1:-1] >= mag[2:])) + 1
-            if len(pk) > 1:
-                edges = (pk[:-1] + pk[1:]) // 2
-                owner = pk[np.searchsorted(edges, np.arange(len(mag)))]
-                locked = phase[owner] + (a0 - a0[owner])
-            else:
-                locked = phase
-            Z[:, k] = mag * np.exp(1j * locked)
-            dphase = np.angle(c1) - a0 - phi_advance
-            dphase -= 2.0 * np.pi * np.round(dphase / (2.0 * np.pi))
-            phase = locked + phi_advance + dphase
-        out[ch] = librosa.istft(Z, hop_length=hop, n_fft=n_fft, length=N)
-    return out
-
-
 def _warped(y, warp, a, b, N, stem):
-    """The plain loop y (N frames: the song's bars at the tempo) bent to the groove's map in one continuous pass, as
-    Live's Complex warping bends a clip to its markers: no slice moved, no cut, no join. warp: (S: the song's anchors
-    in its frames, T: where they go in the loop's frames, key, H: which anchors are the song's own hits). The plain
-    loop is read round from its first anchor to its last (it loops: what follows its end is its start), each hit
-    anchor a point of the map the phase vocoder follows exactly (_pv_map), the stretch between hits spread evenly.
-    Faded where it comes round. Exactly N frames, the first anchor at T[0]."""
+    """The plain loop y (N frames: the song's bars at the tempo) bent to the groove's map by one Signalsmith Stretch
+    stream (mix/ssmap.py), as Live's Complex warping bends a clip to its markers: no slice moved, no cut, no restart.
+    warp: (S: the song's anchors in its frames, T: where they go in the loop's frames, key, H: which anchors are the
+    song's own hits). The plain loop is read round from its first anchor to its last (it loops: what follows its end
+    is its start), each hit anchor a point of the map the stream follows exactly, the stretch between hits spread
+    evenly. Faded where it comes round. Exactly N frames, the first anchor at T[0]. None: the engine cannot be built
+    (no C++ compiler), or too short a loop."""
     S, T, _, H = warp
     L = len(S) - 1
     P = (np.asarray(S, float) - a) * (N / max(1, b - a))   # the anchors in the plain loop's frames
@@ -231,7 +169,10 @@ def _warped(y, warp, a, b, N, stem):
             pout.append(o)
     pin += [float(M + lead), float(M + 2 * lead)]
     pout += [float(N + lead_out), float(N + 2 * lead_out)]
-    z = _pv_map(src, np.array(pin), np.array(pout), N + 2 * lead_out, GROOVE_FFT.get(stem, GROOVE_FFT_DEFAULT))
+    from .ssmap import ss_map
+    z = ss_map(src, np.array(pin), np.array(pout), N + 2 * lead_out)
+    if z is None:
+        return None
     z = z[:, lead_out:lead_out + N]
     z = np.pad(z, ((0, 0), (0, max(0, N - z.shape[1]))))
     fi, fo = int(GROOVE_FADE_IN * C.SR), int(GROOVE_FADE_OUT * C.SR)
@@ -262,10 +203,10 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
     much more (fit_regions). Drums and tops have none. Without areas the render is exactly as before.
     cond: a bass: its conditioning (basscond.VERSION, "Even"). Other and vocals: "Clean", 1 or 2 (CLEAN_MARGIN): drum
     hits that leaked into the stem taken out of the cut before it is stretched (_declick). Drums and tops: ignored.
-    groove: the mixer's groove (16 numbers a bar, mix/groove.py): the song's 16ths (its own hits where it has strong
-    ones, else its groove) moved to where the groove puts them, each stretch between two stretched on its own
-    (fit_groove); a split's kit and tops through the one map. None, a song without a groove, a splice, or a groove
-    that moves no 16th by GROOVE_TOL: as before, the same file. Its own file otherwise ("|pvg" in the key)."""
+    groove: the mixer's groove (16 numbers a bar, mix/groove.py): the song's 16ths (its own hits, else its groove)
+    moved to where the groove puts them by one continuous stretch stream (_warped); a split's kit and tops through
+    the one map. None, a song without a groove, a splice, or a groove that moves no 16th by GROOVE_TOL: as before,
+    the same file. Its own file otherwise ("|ssg" in the key)."""
     import soundfile as sf
     from ..stretch import signalsmith
     if fade and any(fade):
@@ -339,7 +280,7 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
         if pr:
             key += "|p" + pr_key(pr)
         if warp:
-            key += f"|pvg{(m.get('groove') or {}).get('v') or 1}" + warp[2]  # (the song's groove pass version: read again, rendered again)
+            key += f"|ssg{(m.get('groove') or {}).get('v') or 1}" + warp[2]  # (the song's groove pass version: read again, rendered again)
         return core.CACHE / f"{hashlib.sha1(key.encode()).hexdigest()[:16]}.wav"
 
     old_geometry = legacy and ns != min(src_bars(n, k), nb)
@@ -466,9 +407,11 @@ def render(track, stem, bar0, n, bpm, semis=0.0, k=1, *, legacy=False, with_tops
             sf.write(str(tmp), y.T, C.SR, format="FLAC", subtype="PCM_24")
         return y
 
-    if warp:  # (the loop as it plays plain, then bent to the groove in one continuous pass: _warped)
+    if warp:  # (the loop as it plays plain, then bent to the groove in one continuous stream: _warped)
         plain = render(track, stem, bar0, n, bpm, semis, k, legacy=legacy, with_tops=with_tops, cond=cond, cut=cut, xf=xf, pr=pr)
         y = _warped(sf.read(str(plain), dtype="float32", always_2d=True)[0].T, warp, a, b, N, stem)
+        if y is None:   # (no engine on this machine: the part plays plain, and says nothing)
+            return plain
         with _cache_output(out) as tmp:
             sf.write(str(tmp), y.T, C.SR, subtype="PCM_16")
         return out
