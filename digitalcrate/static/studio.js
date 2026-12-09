@@ -7331,7 +7331,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(MX.slots[id]!==old)return;  // (the track went or changed while the loops were picked)
   if(!loops.length&&loops.favs!=null){if(!quiet)toast(favMiss(id,loops.favs));return 'fav'}  // (favorites only, none fits: the slicer keeps its loops)
   if(!loops.length&&!quiet&&!loops.err)toast(`no ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}: try another tempo, or prepare more songs${from==='low'||from==='tops'?' (digitalcrate stems --tops-only makes Tops for songs that lack them)':''}`);
-  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
+  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc&&old.seq.some(j=>j>=0&&j<loops.length)?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
   loops.forEach((l,j)=>{const o=old?.loops?.[j]?.order;if(skIsPerm(o,cyc))l.order=o.slice();else if(shuf)skSetOrder(l,skNewOrder(cyc,shuf))});  // (each row's order kept through the deal, as the sequence is)
   stopSrc(id);  // (the old loops played on while the new ones were picked; their voices go with their slot)
   MX.slots[id]=Object.assign(keep,{stem:'skip',from,loops,seq,res,n,run,density:dens,shuffle:shuf,artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});

@@ -430,4 +430,5 @@ def test_an_empty_slicer_deals_four_loops_again(page):
     page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.loops=[];p.seq=p.seq.map(()=>-1);CRATE.mxSave()}})()")
     page.evaluate(f"CRATE.mxRoll('{sid}',false)")
     settled(page, sid, 1)
+    assert any(j >= 0 for j in seq(page, sid))                                     # an empty sequence gets a new one
     assert page.evaluate("document.getElementById('toast').hidden||!/fits this tempo/.test(document.getElementById('toast').innerText)")
