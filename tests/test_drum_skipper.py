@@ -374,53 +374,61 @@ def test_speed_doubles_or_halves_every_layer_and_the_die_keeps_it(page):
     assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["speed"] == 0.5
 
 
-def test_shuffle_moves_each_layers_chops_and_the_order_is_kept(page):
+def test_a_layer_opens_its_chops_in_the_lane_to_place_copy_take_out_shuffle_and_fold(page):
     sid = add_skipper(page)
-    orders = lambda: page.evaluate(f"CRATE.MX.slots['{sid}'].loops.map(l=>l.order||null)")
-    away = lambda o: [s for s, c in enumerate(o) if c != s]
-    assert orders() == [None] * 4 and page.evaluate(f"CRATE.MX.slots['{sid}'].shuffle") == 0
-    page.locator(f'[data-skshuf="{sid}"]').fill("0.5")
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].shuffle===0.5")
-    o = orders()
-    assert all(sorted(x) == list(range(16)) and len(away(x)) == 8 for x in o), o                 # a permutation a layer, 8 of 16 chops out of place
-    assert page.locator(f'[data-sklane="{sid}"] .mxskc.mv').count() == 32                        # a mark where a layer plays a chop from elsewhere
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.every(l=>l._pb&&l._pb!==l._buf)")    # the pictures draw the re-cut loops
-    assert "50% shuffled" in page.locator(f'[data-mxrow="{sid}"] .trsrc .sub').inner_text()
-    page.locator(f'[data-skshuf="{sid}"]').fill("1")
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].shuffle===1")
-    o1 = orders()
-    assert all(len(away(x)) == 16 for x in o1) and all(set(away(p)) <= set(away(q)) for p, q in zip(o, o1))   # up: the moved ones stay moved
-    page.locator(f'[data-skshuf="{sid}"]').fill("0.25")
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].shuffle===0.25")
-    assert all(len(away(x)) == 4 for x in orders())                                              # down: chops go home
-    page.click(f'[data-skrand="{sid}"]')                                                         # randomize: new orders at the amount, with the sequence
-    assert all(sorted(x) == list(range(16)) and len(away(x)) == 4 for x in orders())
-    page.click("#mxplay")
-    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p._sk&&p._sk.length===4&&p._sk.every(e=>e.buf===e.l._pb)}})()")   # the voices play the re-cut loops
-    page.click("#mxplay")
-    page.wait_for_function(f"!CRATE.MX.on && !CRATE.MX.slots['{sid}']._sk")
+    page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.seq=[0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3];CRATE.mxSave()}})()")   # (layer 0 on steps 1-4, so its marks are certain)
+    order = lambda j=0: page.evaluate(f"CRATE.MX.slots['{sid}'].loops[{j}].order||null")
+    lane = page.locator(f'[data-sklane="{sid}"]')
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.every(l=>!l.order)") and page.locator(f'[data-skshuf="{sid}"]').count() == 0
+    page.click(f'[data-skopen="{sid}:0"]')                                                       # the layer's name opens its chops
+    page.wait_for_function("CRATE.MX.skOpen && CRATE.MX.skOpen.j===0")
+    assert "chops" in lane.get_attribute("class") and lane.locator(".mxskr").count() == 17        # its row, then a row a chop
+    assert lane.locator("[data-skseq]").count() == 16 and lane.locator("[data-skcell]").count() == 256
+    assert lane.locator(".mxskc.on").count() == 16 + page.evaluate(f"CRATE.MX.slots['{sid}'].seq.filter(j=>j===0).length")   # the diagonal, and the layer's own steps above
+    assert page.locator(f'[data-skdens="{sid}"]').count() == 0 and page.locator(f'[data-skorder="{sid}"]').is_disabled()
+    assert order() is None
+    cell(page, sid, 2, 5).click()                                                                 # chop 2 at step 5 too
+    page.wait_for_function(f"(CRATE.MX.slots['{sid}'].loops[0].order||[])[5]===2")
+    o = order()
+    assert o[2] == 2 and o[5] == 2 and all(o[s] == s for s in range(16) if s != 5)
+    assert cell(page, sid, 2, 5).get_attribute("class").count("on") == 1 and "home" in cell(page, sid, 5, 5).get_attribute("class")
+    cell(page, sid, 2, 2).dblclick()                                                              # chop 2 out of its own place
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops[0].order[2]===-1")
+    src = cell(page, sid, 7, 7).bounding_box(); dst = cell(page, sid, 7, 9).bounding_box()        # ⌥-drag: chop 7 copied to step 9
+    page.keyboard.down("Alt")
+    page.mouse.move(src["x"] + src["width"] / 2, src["y"] + src["height"] / 2); page.mouse.down()
+    for f in (0.2, 0.5, 0.8, 1.0):
+        page.mouse.move(src["x"] + (dst["x"] - src["x"]) * f + src["width"] / 2, src["y"] + src["height"] / 2)
+    page.mouse.up(); page.keyboard.up("Alt")
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops[0].order[9]===7")
+    assert order()[7] == 7
+    src = cell(page, sid, 7, 9).bounding_box(); dst = cell(page, sid, 7, 11).bounding_box()        # a plain drag moves it
+    page.mouse.move(src["x"] + src["width"] / 2, src["y"] + src["height"] / 2); page.mouse.down()
+    for f in (0.2, 0.5, 0.8, 1.0):
+        page.mouse.move(src["x"] + (dst["x"] - src["x"]) * f + src["width"] / 2, src["y"] + src["height"] / 2)
+    page.mouse.up()
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops[0].order[11]===7 && CRATE.MX.slots['{sid}'].loops[0].order[9]===-1")   # (the place it left is empty, the lane's rule)
+    assert lane.locator(".mxskr:not(.dim) .mxskc.on.mv").count() == 0 and lane.locator(".mxskr.dim .mxskc.on.mv").count() >= 1   # (the marks sit on the layer's own row above, not in the chop rows)
+    page.click(f'[data-skrand="{sid}"]')                                                         # shuffle: every chop once
+    page.wait_for_function(f"(()=>{{const o=CRATE.MX.slots['{sid}'].loops[0].order;return o&&o.slice().sort((a,b)=>a-b).every((c,i)=>c===i)&&o.some((c,i)=>c!==i)}})()")
     saved = json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]
-    assert saved["shuffle"] == 0.25 and [l["order"] for l in saved["loops"]] == orders()         # saved
+    assert saved["loops"][0]["order"] == order() and "order" not in saved["loops"][1]          # saved; the others untouched
+    page.keyboard.press("Escape")                                                                # folds the layer
+    page.wait_for_function("!CRATE.MX.skOpen")
+    assert "chops" not in lane.get_attribute("class") and lane.locator(".mxskr").count() == 4
+    assert lane.locator("[data-skcell]").count() == 64 and lane.locator(".mxskc.on.mv").count() >= 1   # a lit step of layer 0 plays a chop from elsewhere
+    assert "1 layer re-cut" in page.locator(f'[data-mxrow="{sid}"] .trsrc .sub').inner_text()
     page.reload()
     page.click("#tabM")
     page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.loops&&p.loops.every(l=>l._buf)}})()", timeout=60000)
-    assert orders() == [l["order"] for l in saved["loops"]]                                       # restored
-    time.sleep(0.7)
-    page.select_option(f'[data-sklen="{sid}"]', "2")
-    settled(page, sid, 2)
-    o2 = orders()
-    assert all(len(x) == 32 and x[16:] == [c + 16 for c in x[:16]] for x in o2)                  # the length: the order repeated a bar at a time
-    time.sleep(0.7)
-    page.select_option(f'[data-sklen="{sid}"]', "1")
-    settled(page, sid, 1)
-    assert orders() == [x[:16] for x in o2]
-    time.sleep(0.7)
-    page.click(f'[data-mxroll="{sid}"]')                                                         # the die keeps every row's order and the amount
-    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p.loops.length===4&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
-    assert orders() == [x[:16] for x in o2] and page.evaluate(f"CRATE.MX.slots['{sid}'].shuffle") == 0.25
-    page.dblclick(f'[data-skshuf="{sid}"]')                                                       # double-click: the song's own order
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].shuffle===0")
-    assert orders() == [None] * 4 and page.locator(f'[data-sklane="{sid}"] .mxskc.mv').count() == 0
+    assert order() == saved["loops"][0]["order"]                                                 # restored
+    page.click(f'[data-skopen="{sid}:0"]')
+    page.wait_for_function("CRATE.MX.skOpen && CRATE.MX.skOpen.j===0")
+    page.click(f'[data-skorder="{sid}"]')                                                        # the song's order
+    page.wait_for_function(f"!CRATE.MX.slots['{sid}'].loops[0].order")
+    assert page.locator(f'[data-skorder="{sid}"]').is_disabled() and lane.locator(".mxskc.on").count() == 16 + page.evaluate(f"CRATE.MX.slots['{sid}'].seq.filter(j=>j===0).length")
+    page.click(f'[data-skopen="{sid}:0"]')                                                       # the name again folds it
+    page.wait_for_function("!CRATE.MX.skOpen")
     assert "order" not in json.dumps(json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["loops"])
 
 
