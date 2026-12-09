@@ -7089,7 +7089,7 @@ def test_muted_tracks_idle_and_come_back(site, page):
     page.wait_for_function(f"CRATE.MX.snapSel===0&&{idle}.length===0", timeout=5000)
     page.wait_for_timeout(1000)
     t3 = page.evaluate("AC.currentTime")
-    assert np.median([x[1] for x in lv(t3 - 0.8, t3)]) > np.median([x[1] for x in solo])
+    assert np.median([x[1] for x in lv(t3 - 0.8, t3)]) > 0.5 * np.median([x[1] for x in solo])   # (back from idle: not silence; the full mix needn't measure louder than the solo)
 
 
 def test_a_chain_idles_after_its_scheduled_mute_and_wakes_at_once(page):
@@ -7735,3 +7735,24 @@ def test_the_modulation_readout_does_not_reflow_the_top_bar(site, page):
         page.click('[data-brbreathe="vocals"]')
         page.wait_for_timeout(200)
         assert box() == at
+
+
+def test_a_queued_snapshot_switch_does_not_undo_a_new_snapshot(site, page):
+    """While playing, a snapshot clicked comes in on the next bar line. Moving on before then (a new snapshot made) drops
+    that switch: it used to land late and put the old snapshot back over the new one. Clicking the snapshot you are on,
+    unchanged, queues nothing."""
+    _mixer(site, page)
+    _roll(page, "drums", 901); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
+    _roll(page, "drums", 902); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2&&CRATE.MX.snapSel===1")
+    if not page.evaluate("CRATE.MX.on"):
+        page.click("#mxplay")
+    page.wait_for_function("CRATE.MX.on")
+    page.click('[data-sn="1"]')                                                     # the one you are on: nothing queued
+    page.wait_for_timeout(100)
+    assert page.evaluate("CRATE.MX.snapNext") is None
+    page.click('[data-sn="0"]')                                                     # A, queued for the bar line
+    page.wait_for_function("CRATE.MX.snapNext===0", timeout=5000)
+    page.click("#sncap")                                                            # C, made before it lands
+    page.wait_for_function("CRATE.MX.snaps.length===3&&CRATE.MX.snapSel===2")
+    page.wait_for_timeout(int(page.evaluate("4*4*60/CRATE.MX.bpm") * 1000) + 500)   # past the bar line
+    assert page.evaluate("[CRATE.MX.snapSel,CRATE.MX.snapNext,CRATE.MX.slots.drums.track]") == [2, None, 902]

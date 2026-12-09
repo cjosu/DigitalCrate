@@ -2767,12 +2767,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // bring a snapshot back into the mixer, as opening a saved combination does
   BL.recall = async i => {
     const MX = H.MX; if (!MX.snaps[i]) return;
+    if (i === MX.snapSel && !BL.changed() && MX.snapNext == null) return;   // (already there, nothing queued: nothing to bring back)
     if (i !== MX.snapSel && BL.keep()) toast(`your changes are kept in snapshot ${BL.said(MX.snapSel)}`);
     // while playing: what plays carries on until the snapshot is ready, then it comes in on the next bar line
     let live = false;
     if (MX.on && H.liveQueue) {
+      const from = MX.snapSel;
       const go = await H.liveQueue(MX.snaps[i], i);
       if (go === false || !MX.snaps[i]) return;
+      // (moved on meanwhile, to another snapshot or a new one: the late switch would undo that, so it is dropped)
+      if (MX.snapSel !== from) { if (MX.snapNext === i) MX.snapNext = null; H.draw(); return; }
       live = go === true;
     }
     const s = MX.snaps[i];
