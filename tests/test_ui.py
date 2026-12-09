@@ -6787,10 +6787,14 @@ def test_sixteen_snapshots_and_their_names(site, page, tmp_path):
     page.wait_for_function("CRATE.MX.snaps[1].name==='Drop'")
     _roll(page, "drums", 903)
     page.wait_for_function("CRATE.MX.snapSel===1&&BLEND.changed()&&!document.getElementById('snname')", timeout=20000)
+    # (a rare CI failure left B as it was: a log of what wrote the snapshots, for the message)
+    page.evaluate("""()=>{const B=BLEND,w=B.writeSnap,r=B.recall,t=()=>(CRATE.MX.snaps||[]).map(s=>s&&s.slots&&s.slots.drums&&s.slots.drums.track);window.__snlog=[];
+      B.writeSnap=i=>{w(i);__snlog.push(['write',i,t(),(new Error).stack.split('\\n').slice(2,4).join(' | ')])};
+      B.recall=async i=>{__snlog.push(['recall',i,CRATE.MX.snapSel,B.changed(),t()]);const v=await r(i);__snlog.push(['recalled',i,t()]);return v}}""")
     page.click('[data-sn="0"]')
     page.wait_for_function("CRATE.MX.snapSel===0", timeout=120000)
     got = page.evaluate("[CRATE.MX.snaps[1].slots.drums.track,CRATE.MX.snaps[1].name,CRATE.MX.snaps[0].name]")
-    assert got == [903, "Drop", "Intro"], page.evaluate("JSON.stringify({sel:CRATE.MX.snapSel,on:CRATE.MX.on,drums:CRATE.MX.slots.drums&&CRATE.MX.slots.drums.track,snaps:CRATE.MX.snaps.map(s=>s.slots.drums&&s.slots.drums.track)})")
+    assert got == [903, "Drop", "Intro"], page.evaluate("JSON.stringify({sel:CRATE.MX.snapSel,on:CRATE.MX.on,drums:CRATE.MX.slots.drums&&CRATE.MX.slots.drums.track,snaps:CRATE.MX.snaps.map(s=>s.slots.drums&&s.slots.drums.track),log:__snlog})")
     # double-clicking the snapshot you are on renames it, and does not drop what you changed (a single click would)
     _roll(page, "drums", 902)
     page.dblclick('[data-sn="0"]'); page.wait_for_selector("#snname"); page.press("#snname", "Escape")
