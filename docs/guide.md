@@ -449,18 +449,16 @@ Drums and Tops.
 - **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
   layer again. **run** is the range randomize draws from: **1 – 3** means a run stays on one layer for one to three
   steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
-- **shuffle** is how many of each layer's chops play out of their place. A layer is sixteen chops a bar (one a step);
-  shuffled, its bar is re-cut in another order, every chop once, and the step sequence above it stays as it is: a lit
-  step still says which layer plays there, and now plays the chop that layer has at that place. Drag it up and more
-  chops move (the ones already moved stay), down and they go home; double-click it for the song's own order;
-  **randomize** draws a new order with the sequence. The row's waveform shows the bar as it plays, a dot marks a lit
-  step playing a chop from elsewhere, and its tooltip says which beat. Deals, the length and the step size keep the
-  order as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
-- **The die** and **all** deal new layers and keep the sequence (**Keep on "all"** keeps the layers). **↶ ↷** go back
-  through the layers it had, and **⌘Z** undoes a step edit.
-- Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the layers and the sequence. In **▶ play
-  strip** it plays as one loop rendered on the server, and in the Live set it is an audio clip, like a rack as audio.
-- Each layer follows the mixer's **Master Groove**, so the hops stay on one feel.
+- **A layer's chops.** Click a layer's name and the lane opens it: its row stays on top with its steps dimmed,
+  and under it a row a chop (one chop a step; its number and its sound at the left). Click an empty cell and that
+  chop plays at that step too; drag a chop to another place (what it lands on gives way), **⌥-drag** to copy it;
+  double-click it, or press **Backspace** with the lane focused, to take it out (nothing of this layer sounds
+  there); a chop's own place is faintly marked, so the song's order is the diagonal. **shuffle** (the randomize
+  button while a layer is open) deals its chops in a random order, every chop once; **song's order** puts them
+  back; click the name again or press **Esc** to fold the layer. The step sequence is untouched: a lit step still
+  says which layer plays there, and now plays the chop that layer has at that place; in the layers view a dot marks
+  a lit step playing a chop from elsewhere, and its tooltip says which. Deals, the length and the step size keep
+  the chops as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
 
 ### Shaping and splicing
 

@@ -328,21 +328,21 @@ def skip_xin(frm):
 
 
 def _skip_order(o, steps):
-    """A layer's order (the loop's own step that plays at each step of the cycle, the page's l.order) as a list of ints:
-    a permutation of the cycle's steps; None when missing, malformed, or the loop's own order."""
+    """A layer's order (the page's l.order: at each step of the cycle, the loop's own step that plays there, or -1 for
+    none; a chop may sit in several places) as a list of ints; None when missing, malformed, or the loop's own order."""
     if not isinstance(o, (list, tuple)) or len(o) != steps:
         return None
     try:
         v = [int(c) for c in o]
     except (TypeError, ValueError):
         return None
-    return v if sorted(v) == list(range(steps)) and v != list(range(steps)) else None
+    return v if all(-1 <= c < steps for c in v) and v != list(range(steps)) else None
 
 
 def _skip_runs(seq, loops, steps):
     """The cycle as runs of continuous sound: [(first step, steps, loop index, the loop's own step it starts at)], a run
     being consecutive steps on one loop whose chops follow each other in that loop (its own order, or an order's
-    neighbours); a run over the cycle's end joins the one at its start. One run over the whole cycle is the loop itself
+    neighbours); a place whose chop was taken out (-1) is no run; a run over the cycle's end joins the one at its start. One run over the whole cycle is the loop itself
     (a rotation included), so it gets no seam."""
     runs = []
     for s in range(steps):
@@ -352,6 +352,8 @@ def _skip_runs(seq, loops, steps):
         i = int(i)
         o = loops[i].get("order")
         c = o[s] if o else s
+        if c < 0:   # (the layer plays nothing here: its chop was taken out)
+            continue
         last = runs[-1] if runs else None
         if last and last[2] == i and last[0] + last[1] == s and (last[3] + last[1]) % steps == c:
             runs[-1] = (last[0], last[1] + 1, i, last[3])

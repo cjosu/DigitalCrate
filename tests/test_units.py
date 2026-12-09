@@ -2063,8 +2063,12 @@ def test_a_step_slicer_layer_plays_its_chops_in_its_order(tmp_path, monkeypatch,
     lv = wavs[3] * stems.skip_gain(wavs[3])
     a = lambda s: int(round(s * N / 16))
     assert L_._skip_order(list(range(16)), 16) is None and L_._skip_order([1, 0] + list(range(2, 16)), 8) is None
-    assert L_._skip_order([0] * 16, 16) is None and L_._skip_order("abc", 16) is None and L_._skip_order(None, 16) is None
+    assert L_._skip_order([0] * 16, 16) == [0] * 16 and L_._skip_order([-1] * 16, 16) == [-1] * 16   # repeats and holes are orders
+    assert L_._skip_order([16] + [0] * 15, 16) is None and L_._skip_order([-2] + [0] * 15, 16) is None
+    assert L_._skip_order("abc", 16) is None and L_._skip_order(None, 16) is None
     assert L_._skip_order([1.0, 0] + list(range(2, 16)), 16) == [1, 0] + list(range(2, 16))
+    assert L_._skip_runs([0] * 16, [dict(order=[-1, 1] + list(range(2, 16)))], 16) == [(1, 15, 0, 1)]   # a hole is no run
+    assert L_._skip_runs([0] * 16, [dict(order=[2, 2] + list(range(2, 16)))], 16) == [(0, 1, 0, 2), (1, 1, 0, 2), (2, 14, 0, 2)]   # a repeat: a run of its own each time
     rot = list(range(3, 16)) + [0, 1, 2]
     assert L_._skip_runs([0] * 16, [dict(order=[1, 0] + list(range(2, 16)))], 16) == [(0, 1, 0, 1), (1, 1, 0, 0), (2, 14, 0, 2)]
     assert L_._skip_runs([0] * 16, [dict(order=rot)], 16) == [(0, 16, 0, 3)]               # a rotation: one run, the loop turned
@@ -2086,6 +2090,12 @@ def test_a_step_slicer_layer_plays_its_chops_in_its_order(tmp_path, monkeypatch,
     assert np.allclose(y[:, a(1):a(1) + XI], lv[:, a(0):a(0) + XI] * ((np.arange(XI) + 0.5) / XI), atol=1e-6)  # chop 0 fades in from the line
     stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=rot)]), bpm, out)
     assert np.allclose(sf.read(str(out), dtype="float32")[0].T, np.roll(lv, a(13), axis=1), atol=1e-6)   # a rotation: the loop turned, no seam
+    dup = [2, 2, 2, -1] + list(range(4, 16))                                          # chop 2 three times, nothing at step 3
+    stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=dup)]), bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    for s in (0, 1, 2):
+        assert np.allclose(y[:, a(s) + X:a(s) + X + M], lv[:, a(2) + X:a(2) + X + M], atol=1e-6)
+    assert np.abs(y[:, a(3):a(4)]).max() == 0 and np.allclose(y[:, a(4) + X:N - X], lv[:, a(4) + X:N - X], atol=1e-6)
     rev = list(range(15, -1, -1))
     stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=rev)]), bpm, out)
     y = sf.read(str(out), dtype="float32")[0].T
