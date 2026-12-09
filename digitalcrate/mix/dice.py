@@ -281,7 +281,7 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
         playing = {int(p["track"]) for sid, _, p in _parts(state, lib) if sid != slot}
         out = set(lib) - fav_songs(con) if fav else set()  # (favorites only: the rest of the library sits out)
         offer = sum(stem in m["stems"] and t not in out for t, m in lib.items())
-        avoid = [int(t) for t in avoid if t is not None][-max(2, offer // 4):]
+        avoid = [int(t) for t in avoid if isinstance(t, int) or (isinstance(t, str) and t.isdigit())][-max(2, offer // 4):]  # (a slot once a one-shot track remembers sample paths: not songs)
         cands = _candidates(stem, state, lib, taste, target, w, n, set(avoid) | playing | {cur.get("track")} | out,
                             slot=slot, plus=plus, con=con, tgt=tgt)
         relaxed = not cands

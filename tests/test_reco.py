@@ -467,3 +467,10 @@ def test_more_from_this_song_lists_the_rest_of_a_one_shots_song(mashup):
     assert all(b <= a + 0.011 for a, b in zip(fits, fits[1:]))   # best first (equal to a hundredth: by taste)
     assert all(stems.oneshot(STATE, 1, path=p["sample"])["sample"] == p["sample"] for p in out)
     assert {p["sample"] for p in stems.top_fits("oneshot", STATE, None, 1, 12)} != same  # the ordinary list is untouched
+
+
+def test_sample_paths_in_the_avoid_list_are_passed_over(mashup):
+    """A slot that was once a one-shot track remembers sample paths among the songs it dealt: the dice skips them
+    instead of failing."""
+    stems, _ = mashup
+    assert stems.pick("bass", STATE, slot="bass", avoid=["Pads & Atmospheres/Free/x.wav", None, "5", 5]) is not None
