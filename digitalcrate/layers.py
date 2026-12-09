@@ -47,7 +47,8 @@ def layer_key(role, part):
     elif kind == "sample":
         ident = [p.get("sample")]
     elif kind == "skip":
-        ident = [p.get("from") or "drums"] + [[x.get("track"), x.get("bar0"), x.get("n"), x.get("k") or 1] for x in p.get("loops") or []] + [p.get("seq") or [], p.get("res")]
+        ident = [p.get("from") or "drums"] + [[x.get("track"), x.get("bar0"), x.get("n"), x.get("k") or 1] + ([x["order"]] if x.get("order") else [])
+                                            for x in p.get("loops") or []] + [p.get("seq") or [], p.get("res")]
     else:
         ident = [[x.get("sample"), sorted(x.get("steps") or [])] for x in p.get("pads") or []]
     return f"{kind}:{role}:" + json.dumps(_norm(ident), separators=(",", ":"), ensure_ascii=False)

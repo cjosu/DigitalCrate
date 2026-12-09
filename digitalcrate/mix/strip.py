@@ -84,7 +84,8 @@ def _skip_plays(p):
 
 
 def _skip_sig(p):
-    loops = [[x.get("track"), x.get("bar0"), x.get("n"), _or(x.get("k"), 1), _or(x.get("semis"), 0)] for x in (y or {} for y in p["loops"])]
+    loops = [[x.get("track"), x.get("bar0"), x.get("n"), _or(x.get("k"), 1), _or(x.get("semis"), 0)] + ([x["order"]] if x.get("order") else [])
+             for x in (y or {} for y in p["loops"])]
     return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)], sort_keys=True)
 
 

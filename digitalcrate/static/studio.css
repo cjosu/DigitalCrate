@@ -417,6 +417,7 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxskc.q{box-shadow:inset 1px 0 0 #ffffff26}.mxskc.b{box-shadow:inset 1px 0 0 #ffffff59}
 .mxskc:hover{box-shadow:inset 0 0 0 1px var(--mute)}
 .mxskc.on{background:#ffffff3a;box-shadow:inset 0 0 0 1px #ffffff8c}
+.mxskc.on.mv::after{content:"";position:absolute;right:2px;top:2px;width:4px;height:4px;border-radius:50%;background:#ffffffc0;pointer-events:none}
 .mxskc.ghost{background:#ffffff1f;box-shadow:inset 0 0 0 1px #ffffff4d}
 .mxskc.sel{background:#7fb0c936;box-shadow:inset 0 0 0 1.5px var(--acc2)}
 .mxskc.on.moving{opacity:.35}

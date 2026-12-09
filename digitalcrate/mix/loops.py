@@ -317,24 +317,74 @@ def skip_gain(y):
     m = a > SKIP_GATE
     rms = float(np.sqrt(np.mean(y[m].astype(np.float64) ** 2))) if m.any() else 0.05
     return float(min(SKIP_MAX_GAIN, SKIP_TARGET / max(rms, 1e-4), SKIP_PEAK / max(float(a.max()), 1e-9)))
-SKIP_XF = 0.004   # (seconds: the crossfade at each step's edges; two steps on one loop sum to the loop itself)
+SKIP_XF = 0.004    # (seconds: a leaving loop's or chop's fade out, over the 4 ms before the step line, so nothing it plays after
+#                     the line, the next hit in its song, leaks past it)
+SKIP_XIN = {"drums": 0.001, "low": 0.001, "tops": 0.001}   # (seconds: an entering loop's or chop's fade in from the line: 1 ms where the
+#                     stem is hits, so an attack stays an attack; 4 ms on pitched stems, where a cut mid-wave would click)
+
+
+def skip_xin(frm):
+    return SKIP_XIN.get(str(frm), SKIP_XF)
+
+
+def _skip_order(o, steps):
+    """A layer's order (the loop's own step that plays at each step of the cycle, the page's l.order) as a list of ints:
+    a permutation of the cycle's steps; None when missing, malformed, or the loop's own order."""
+    if not isinstance(o, (list, tuple)) or len(o) != steps:
+        return None
+    try:
+        v = [int(c) for c in o]
+    except (TypeError, ValueError):
+        return None
+    return v if sorted(v) == list(range(steps)) and v != list(range(steps)) else None
+
+
+def _skip_runs(seq, loops, steps):
+    """The cycle as runs of continuous sound: [(first step, steps, loop index, the loop's own step it starts at)], a run
+    being consecutive steps on one loop whose chops follow each other in that loop (its own order, or an order's
+    neighbours); a run over the cycle's end joins the one at its start. One run over the whole cycle is the loop itself
+    (a rotation included), so it gets no seam."""
+    runs = []
+    for s in range(steps):
+        i = seq[s] if s < len(seq) else None
+        if isinstance(i, bool) or not isinstance(i, (int, np.integer)) or not 0 <= i < len(loops):
+            continue
+        i = int(i)
+        o = loops[i].get("order")
+        c = o[s] if o else s
+        last = runs[-1] if runs else None
+        if last and last[2] == i and last[0] + last[1] == s and (last[3] + last[1]) % steps == c:
+            runs[-1] = (last[0], last[1] + 1, i, last[3])
+        else:
+            runs.append((s, 1, i, c))
+    if len(runs) > 1:
+        f, l = runs[0], runs[-1]
+        if f[0] == 0 and l[0] + l[1] == steps and l[2] == f[2] and (l[3] + l[1]) % steps == f[3]:
+            runs = [(l[0], l[1] + f[1], l[2], l[3])] + runs[1:-1]
+    return runs
 
 
 def _skip_shape(p):
-    """A skipper part's cycle: (bars, steps a bar, loops [{track, bar0, n, k, semis}], seq, the loops' stem)."""
+    """A skipper part's cycle: (bars, steps a bar, loops [{track, bar0, n, k, semis, order when set}], seq, the loops' stem)."""
     n = max(1, int(p.get("n") or 1))
     res = max(1, int(p.get("res") or 16))
-    loops = [{k: (x or {}).get(k) for k in ("track", "bar0", "n", "k", "semis")} for x in p.get("loops") or ()]
+    loops = [{k: (x or {}).get(k) for k in ("track", "bar0", "n", "k", "semis", "order")} for x in p.get("loops") or ()]
+    for l in loops:   # (the order only when it is one and not the loop's own, so an older part hashes and compares the same)
+        o = _skip_order(l.pop("order"), n * res)
+        if o:
+            l["order"] = o
     return n, res, loops, list(p.get("seq") or ()), str(p.get("from") or "drums")
 
 
 def skip_loop(p, bpm, out, groove=None):
     """A step slicer's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
-    place (a drums part rendered whole at the tempo, n bars long) as a slice with 4 ms linear fades at both ends,
-    reaching 2 ms past the step each side, summed (wrapping round the loop). Two steps on one loop sum to the loop
-    itself; a hop is a crossfade; a rest (-1, an index with no loop, anything else) adds nothing. A loop that cannot be
-    rendered is silence. Stereo float32 WAV at the library's rate. groove: the mixer's groove, which each loop is
-    rendered to (render). -> beats"""
+    place (a drums part rendered whole at the tempo, n bars long), or the chop its loop's order puts there. The cycle is
+    cut into runs of continuous sound (_skip_runs: consecutive steps on one loop whose chops follow each other); each
+    run is placed at its steps, faded out over the 4 ms before its last line (SKIP_XF) and in from its first line
+    (skip_xin: 1 ms on drums, tops and low, 4 ms on pitched stems), so nothing a chop's song plays after it, the next hit,
+    leaks past the line; a run over the whole cycle is the loop itself. A rest (-1, an index with no loop, anything else)
+    adds nothing. A loop that cannot be rendered is silence. Stereo float32 WAV at the library's rate. groove: the
+    mixer's groove, which each loop is rendered to (render). -> beats"""
     import soundfile as sf
     n, res, loops, seq, frm = _skip_shape(p)
     beats = n * 4
@@ -342,8 +392,9 @@ def skip_loop(p, bpm, out, groove=None):
     steps = n * res
     mix = np.zeros((2, N), np.float32)
     X = max(2, int(round(SKIP_XF * C.SR)))
-    up = ((np.arange(X) + 0.5) / X).astype(np.float32)
-    down = (1 - up).astype(np.float32)
+    XI = max(2, int(round(skip_xin(frm) * C.SR)))
+    up = ((np.arange(XI) + 0.5) / XI).astype(np.float32)
+    down = (1 - (np.arange(X) + 0.5) / X).astype(np.float32)
     audio = {}
 
     def loop_of(i):
@@ -368,23 +419,22 @@ def skip_loop(p, bpm, out, groove=None):
             audio[i] = y
         return audio[i]
 
-    for s in range(steps):
-        i = seq[s] if s < len(seq) else None
-        if isinstance(i, bool) or not isinstance(i, (int, np.integer)) or not 0 <= i < len(loops):
-            continue
-        y = loop_of(int(i))
+    for s0, L, i, c0 in _skip_runs(seq, loops, steps):
+        y = loop_of(i)
         if y is None:
             continue
-        a, b = int(round(s * N / steps)), int(round((s + 1) * N / steps))
-        lo, hi = a - X // 2, b - X // 2 + X
-        idx = np.arange(lo, hi)
-        if hi - lo > N:
+        a, b = int(round(s0 * N / steps)), int(round((s0 + L) * N / steps))
+        idx = np.arange(a, b)
+        n_ = len(idx)
+        if not n_ or n_ > N:
             continue
-        seg = np.take(y, idx, axis=1, mode="wrap").copy()
-        w = np.ones(hi - lo, np.float32)
-        w[:X] = up
-        w[-X:] *= down
-        mix[:, idx % N] += seg * w
+        seg = np.take(y, idx - a + int(round(c0 * N / steps)), axis=1, mode="wrap").copy()
+        if L < steps:   # (a run over the whole cycle is the loop itself: no seam)
+            w = np.ones(n_, np.float32)
+            w[:min(XI, n_)] *= up[:min(XI, n_)]
+            w[max(0, n_ - X):] *= down[max(0, X - n_):]
+            seg *= w
+        mix[:, idx % N] += seg
     sf.write(str(out), np.clip(mix, -1, 1).T, C.SR, subtype="FLOAT")
     return beats
 

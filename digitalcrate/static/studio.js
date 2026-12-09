@@ -2561,7 +2561,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // a Step Slicer (drum layers and a step sequence hopping between them, no song part): it plays when a step holds a loop
   BL.isSkip = p => !!p && p.track == null && Array.isArray(p.loops);
   BL.skipPlays = p => BL.isSkip(p) && (p.seq || []).some(j => j >= 0 && j < p.loops.length && !!p.loops[j]);
-  BL.skipSig = p => JSON.stringify([p.from || 'drums', p.n || 1, p.res || 16, (p.loops || []).map(l => [l.track, l.bar0, l.k || 1, l.semis || 0]), p.seq || []]);
+  BL.skipSig = p => JSON.stringify([p.from || 'drums', p.n || 1, p.res || 16, (p.loops || []).map(l => [l.track, l.bar0, l.k || 1, l.semis || 0, ...(l.order ? [l.order] : [])]), p.seq || []]);
   BL.rackPlays = p => BL.isRack(p) && p.pads.some(x => x && x.sample && (x.steps || []).length && !x.mute);
   // what a rack plays (the pattern, its pads and their settings, swing and humanize): the same means the same loop
   BL.rackSig = p => JSON.stringify([p.n || 1, p.every || 1, p.swing || 0, p.human || 0, p.seed || 1,
@@ -2994,7 +2994,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const pr = (async () => {
         // a drum rack: its pattern rendered as one loop (stems.rack_loop, as the Live set's audio form has it); a
         // one-shot, vocal one-shot or pad track: its pattern as one loop in the key (stems.oneshot_loop, pitch areas in)
-        const r = BL.isSkip(p) ? await window.CRATE.api('api/stems/skiploop', { bpm: H.MX.bpm, skip: { groove: gProf(p), from: p.from || 'drums', n: p.n || 1, res: p.res || 16, seq: p.seq || [], loops: (p.loops || []).map(l => ({ track: l.track, bar0: l.bar0, n: p.n || 1, k: l.k || 1, semis: l.semis || 0 })) } })
+        const r = BL.isSkip(p) ? await window.CRATE.api('api/stems/skiploop', { bpm: H.MX.bpm, skip: { groove: gProf(p), from: p.from || 'drums', n: p.n || 1, res: p.res || 16, seq: p.seq || [], loops: (p.loops || []).map(l => ({ track: l.track, bar0: l.bar0, n: p.n || 1, k: l.k || 1, semis: l.semis || 0, ...(l.order ? { order: l.order } : {}) })) } })
           : BL.isRack(p) ? await window.CRATE.api('api/stems/rackloop', { bpm: H.MX.bpm, rack: { groove: gProf(p), n: p.n || 1, every: p.every || 1, swing: p.swing || 0, human: p.human || 0, seed: p.seed || 1, pads: p.pads } })
           : BL.isShot(p) ? await window.CRATE.api('api/stems/shotloop', { bpm: H.MX.bpm, key: tk || null, slot: { sample: p.sample, steps: p.steps || [], every: p.every || 1, n: p.n || 1,
             trim: p.trim || null, warp: p.warp || 0, fin: p.fin || 0, fout: p.fout || 0, off: p.off || 0, ct: p.ct || 0, back: !!p.back, hold: !!p.hold, gate: p.gate || {}, pr: p.pr || [] } })
@@ -5393,7 +5393,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   MX.numNext=nx}
  // the mixer as save() writes it (fields left unset are undefined, so JSON drops them)
  const mixNow=()=>(renum(),{v:5,num:MX.num,numNext:MX.numNext,sel:MX.snapSel??undefined,loose:MX.loose||undefined,bpm:MX.bpm,key:MX.key,groove:MX.groove||'',names:MX.names&&Object.keys(MX.names).length?MX.names:undefined,name:MX.name||'',savedSig:MX.savedSig||null,snapsOf:MX.snapsOf||null,fx:MX.fx!==false,reverb:MX.reverb,master:{on:MX.mast.on},glue:{on:MX.glue.on},duck:MX.duck||{},snaps:MX.snaps||[],trans:MX.trans||[],autoHold:MX.autoHold||8,breath:BREATH.saved(MX),order:MX.order,roles:MX.roles,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>{const p=MX.slots[s];
-   return [s,{stem:role(s),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,bars:p.bars,why:p.why,artist:p.artist,title:p.title,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,semis:p.semis,steps:p.steps,every:p.every,trim:p.trim||null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fit:p.fit,db:p.db||0,mute:!!p.mute,lock:!!p.lock,...BLEND.fxFields(p),eq:p.eq||[0,0,0],dly:p.dly||0,dt:p.dt||'1/8',fb:p.fb??0.35,eqOn:p.eqOn!==false,dlyOn:p.dlyOn!==false,rev:p.rev||0,revOn:p.revOn!==false,harm:p.harm==null?null:BLEND.harmAmt(p),hup:p.hup||undefined,legacyLoop:p.legacyLoop||undefined,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,half:p.half||undefined,speed:p.speed||undefined,imp:p.imp||undefined,alignOff:p.alignOff||undefined,align:BLEND.alignOn(p)?{ms:+p.align.ms||0,pol:p.align.pol<0?-1:1}:undefined}]}))});
+   return [s,{stem:role(s),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,bars:p.bars,why:p.why,artist:p.artist,title:p.title,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,shuffle:p.loops?skShuf(p.shuffle):undefined,swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,semis:p.semis,steps:p.steps,every:p.every,trim:p.trim||null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fit:p.fit,db:p.db||0,mute:!!p.mute,lock:!!p.lock,...BLEND.fxFields(p),eq:p.eq||[0,0,0],dly:p.dly||0,dt:p.dt||'1/8',fb:p.fb??0.35,eqOn:p.eqOn!==false,dlyOn:p.dlyOn!==false,rev:p.rev||0,revOn:p.revOn!==false,harm:p.harm==null?null:BLEND.harmAmt(p),hup:p.hup||undefined,legacyLoop:p.legacyLoop||undefined,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,half:p.half||undefined,speed:p.speed||undefined,imp:p.imp||undefined,alignOff:p.alignOff||undefined,align:BLEND.alignOn(p)?{ms:+p.align.ms||0,pol:p.align.pol<0?-1:1}:undefined}]}))});
  // persist + record an undo step; returns the JSON (callers that send the mix use it, not a re-read of localStorage)
  let saveWarned=false;
  const save=()=>{let J;try{J=JSON.stringify(mixNow())}catch(e){console.warn('mixer save',e);return null}
@@ -5403,7 +5403,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   snaps:MX.snaps||[],trans:MX.trans||[],...((MX.autoHold||8)!==8?{autoHold:MX.autoHold}:{}),...BREATH.sigPart(MX),slots:MX.order.map(id=>{
    const p=MX.slots[id];
    if(!has(p))return [role(id),null];
-   const part=[p.track,p.sample||(p.pads?JSON.stringify(rackPads(p)):p.loops?JSON.stringify([skFrom(p.from),skipLoops(p),p.seq||[],p.res||16,skRun(p.run),skDens(p.density)]):undefined),p.steps,p.every,p.trim||null,p.bar0,p.n,p.k||1,p.off||0,p.db||0,!!p.mute,
+   const part=[p.track,p.sample||(p.pads?JSON.stringify(rackPads(p)):p.loops?JSON.stringify([skFrom(p.from),skipLoops(p),p.seq||[],p.res||16,skRun(p.run),skDens(p.density),...(skShuf(p.shuffle)?[skShuf(p.shuffle)]:[])]):undefined),p.steps,p.every,p.trim||null,p.bar0,p.n,p.k||1,p.off||0,p.db||0,!!p.mute,
     p.eq||[0,0,0],p.dly||0,p.dt||'1/8',p.eqOn!==false,p.dlyOn!==false,p.rev||0,p.revOn!==false];
    const shape=[p.warp||0,p.fin||0,p.fout||0];
    if(legacyShape)part.splice(5,0,...shape);
@@ -5928,7 +5928,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')oFlush(true)});  // (what is queued goes out even if the page is closing)
  const ratedTxt=()=>MX.rated>=12?`recommendations learned from ${MX.rated} ratings`:`learning: ${MX.rated}/12 ratings before it adapts (👍 👎, what you keep and what you throw out)`;
  // each slot remembers the parts it has held: ↶ goes back to one you liked after trying something else, ↷ forward again
- const snap=(id,p)=>({...BLEND.fxFields(p),stem:role(id),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,legacyLoop:!!p.legacyLoop,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,artist:p.artist,title:p.title,bars:p.bars,why:p.why,alt:p.alt||null,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,steps:(p.steps||[]).slice(),every:p.every,trim:p.trim?p.trim.slice():null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,fit:p.fit,imp:p.imp,speed:p.speed||undefined});  // (a stem part's Shape too: its fades and direction)
+ const snap=(id,p)=>({...BLEND.fxFields(p),stem:role(id),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,legacyLoop:!!p.legacyLoop,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,artist:p.artist,title:p.title,bars:p.bars,why:p.why,alt:p.alt||null,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,shuffle:p.loops?skShuf(p.shuffle):undefined,swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,steps:(p.steps||[]).slice(),every:p.every,trim:p.trim?p.trim.slice():null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,fit:p.fit,imp:p.imp,speed:p.speed||undefined});  // (a stem part's Shape too: its fades and direction)
  MX.hist={};MX.hpos={};
  const sameHistoryPart=(a,b)=>a&&a.stem===b.stem&&a.track===b.track&&a.sample===b.sample&&
   a.bar0===b.bar0&&a.n===b.n&&a.k===b.k&&a.legacyLoop===b.legacyLoop&&(!a.pads||JSON.stringify(a.pads)===JSON.stringify(b.pads))&&(!a.loops||JSON.stringify([a.from,a.loops,a.seq,a.res,a.n])===JSON.stringify([b.from,b.loops,b.seq,b.res,b.n]));
@@ -7213,8 +7213,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  //   whole kit), seq:[a loop's index, or -1 for a rest, a step of the cycle], res: 8|16|32 steps a bar, n: bars a cycle
  //   (1 for now; the server takes any), run:[min, max] steps randomize holds one loop, artist, title (the first loop's),
  //   and the usual mix fields}. Every loop plays all the time, in the mixer's phase, through the track's one chain; step s
- //   opens loop seq[s]'s gain and closes the others', 4 ms ramps either side of the step line, so a run of steps on one
- //   loop is the loop itself and a hop is a crossfade. stems.skip_loop sums the same for the strip and the Live set.
+ //   opens loop seq[s]'s gain and closes the others': the leaving loop's over the 4 ms before the step line, the entering
+ //   loop's from the line (1 ms on drums, tops and low, 4 ms on pitched stems: skXin), so nothing a leaving loop plays after
+ //   the line (the next hit in its song) leaks through; a run of steps on one loop is the loop itself and a hop is a cut.
+ //   stems.skip_loop sums the same for the strip and the Live set.
+ //   A layer's chops can play in another order (l.order, p.shuffle: "the chops" below): its loop is re-cut, the gating above it unchanged.
  // what a Step Slicer's layers are: a stem, or 'low', the drums without their tops (the kit's low half) from songs that have Tops
  const SK_FROMS=['drums','low','tops','bass','vocals','other'],skFrom=f=>SK_FROMS.includes(f)?f:'drums',skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f,skDens=d=>Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85;
  // level-matched loops: the loudness of what sounds (above -50 dBFS, as the sketchpad levels its lanes: skNorm) to 0.07 RMS,
@@ -7222,8 +7225,54 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function skLoopGain(b){let s=0,n=0,pk=0;const g=Math.pow(10,-50/20);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let k=0;k<d.length;k+=8){const v=Math.abs(d[k]);if(v>pk)pk=v;if(v>g){s+=d[k]*d[k];n++}}}
   const rms=n?Math.sqrt(s/n):0.05;return Math.min(6,0.07/Math.max(rms,1e-4),0.95/Math.max(pk,1e-9))}
  function skRun(r){const a=Array.isArray(r)?r:[1,3],lo=Math.max(1,Math.min(64,Math.round(+a[0])||1)),hi=Math.max(lo,Math.min(64,Math.round(+a[1])||lo));return [lo,hi]}
- function skipLoops(p){return p&&Array.isArray(p.loops)?p.loops.map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,artist:l.artist||'',title:l.title||''})):undefined}
- function skipReq(p){return {groove:gProf(),from:skFrom(p.from),n:p.n||1,res:p.res||16,seq:(p.seq||[]).slice(),loops:(p.loops||[]).map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0}))}}
+ function skipLoops(p){return p&&Array.isArray(p.loops)?p.loops.map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,order:skIsPerm(l.order,(p.n||1)*(p.res||16))&&!skNatural(l.order)?l.order.slice():undefined,artist:l.artist||'',title:l.title||''})):undefined}
+ function skipReq(p){return {groove:gProf(),from:skFrom(p.from),n:p.n||1,res:p.res||16,seq:(p.seq||[]).slice(),loops:(p.loops||[]).map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,...(skOrder(p,l)?{order:l.order.slice()}:{})}))}}
+ // the chops: each layer's loop re-cut in another order. l.order[s] is the chop (the loop's own step) that plays at step s
+ // of the cycle, a permutation of the cycle's steps, left out when it is the song's own order (so an older save reads and
+ // compares the same); p.shuffle is how many of them are out of their place (0: the song's order). The step sequence above
+ // is untouched: a lit cell still says which layer plays there, and what it plays there is the chop that layer now has at that place
+ const skShuf=a=>Number.isFinite(+a)&&a!==null&&a!==''?Math.max(0,Math.min(1,+a)):0;
+ // the fade in of an entering loop or chop, from the line (stems.skip_xin): 1 ms where the stem is hits, 4 ms on pitched stems; the fade out is always the 4 ms before the line
+ const skXin=f=>f==='drums'||f==='low'||f==='tops'?0.001:0.004;
+ const skNatural=o=>!o||o.every((c,s)=>c===s);
+ const skIsPerm=(o,cyc)=>Array.isArray(o)&&o.length===cyc&&new Set(o).size===cyc&&o.every(c=>Number.isInteger(c)&&c>=0&&c<cyc);
+ // any array made a permutation of 0..cyc-1: entries out of range or repeated take the chops that are missing, in order
+ function skFixOrder(o,cyc){const out=new Array(cyc).fill(-1),seen=new Set();(o||[]).slice(0,cyc).forEach((c,s)=>{c=Math.round(+c);if(c>=0&&c<cyc&&!seen.has(c)){out[s]=c;seen.add(c)}});
+  let m=0;for(let s=0;s<cyc;s++)if(out[s]<0){while(seen.has(m))m++;out[s]=m;seen.add(m)}return out}
+ // a layer's order as a permutation of the cycle (repaired in place when a save or a change left it short); null when it is the song's own
+ function skOrder(p,l){if(!l||!Array.isArray(l.order))return null;const cyc=(p.n||1)*(p.res||16);if(!skIsPerm(l.order,cyc))l.order=skFixOrder(l.order,cyc);if(skNatural(l.order)){delete l.order;return null}return l.order}
+ const skSetOrder=(l,o)=>{if(skNatural(o))delete l.order;else l.order=o};
+ // an order moved to the amount: round(amt × cyc) chops out of their place (two at least when any), the ones already out
+ // kept out: up, two chops at home swap, or (one short) a chop at home joins the cycle of one that is out (it takes that
+ // one's chop, that one takes its place); down, a swapped pair goes home, or (one over) one chop goes home and the one
+ // that played its chop plays what it played
+ function skShuffleTo(o,cyc,amt){const out=skIsPerm(o,cyc)?o.slice():skFixOrder(o,cyc);if(cyc<2)return out;let want=Math.round(skShuf(amt)*cyc);if(want===1)want=2;if(want>cyc)want=cyc;
+  const pick=a=>a[Math.floor(Math.random()*a.length)];
+  for(let guard=0;guard<4*cyc+8;guard++){const away=out.map((c,s)=>c!==s?s:-1).filter(s=>s>=0),home=out.map((c,s)=>c===s?s:-1).filter(s=>s>=0);
+   if(away.length===want)break;
+   if(away.length<want){const p=pick(home);if(want-away.length>=2||!away.length){const q=pick(home.filter(s=>s!==p));[out[p],out[q]]=[out[q],out[p]]}else{const q=pick(away);out[p]=out[q];out[q]=p}}
+   else{const two=away.filter(p=>out[out[p]]===p),longer=away.filter(p=>out[out[p]]!==p);if(away.length-want>=2&&two.length){const p=pick(two),q=out[p];out[p]=p;out[q]=q}else{const p=pick(longer.length?longer:away),q=out.indexOf(p),c=out[p];out[q]=c;out[p]=p}}}
+  return out}
+ const skNewOrder=(cyc,amt)=>skShuffleTo(null,cyc,amt);
+ // every layer's order moved to the track's amount (a layer without one starts from the song's order)
+ function skOrders(p){const cyc=(p.n||1)*(p.res||16),amt=skShuf(p.shuffle);(p.loops||[]).forEach(l=>skSetOrder(l,skShuffleTo(skOrder(p,l),cyc,amt)))}
+ // an order as runs of chops that follow each other in the loop: [[first step, steps, the chop it starts at]]; a run over the
+ // cycle's end joins the one at its start, so one run over the whole cycle (the song's order, or a rotation of it) has no seam
+ function skChopRuns(order){const cyc=order.length,runs=[];for(let s=0;s<cyc;s++){const c=order[s],l=runs[runs.length-1];if(l&&l[0]+l[1]===s&&(l[2]+l[1])%cyc===c)l[1]++;else runs.push([s,1,c])}
+  if(runs.length>1){const f=runs[0],l=runs[runs.length-1];if(f[0]===0&&l[0]+l[1]===cyc&&(l[2]+l[1])%cyc===f[2]){runs.shift();l[1]+=f[1]}}return runs}
+ // a layer's loop re-cut in its order, the server's arithmetic (stems.skip_loop's runs): each run's samples placed at its steps,
+ // faded out over the 4 ms before its last line and in from its first line (skXin), so nothing a chop's song plays after it
+ // (the next hit) leaks past the line
+ function skReorder(buf,order,xin){const cyc=order.length,N=buf.length,X=Math.max(2,Math.round(0.004*buf.sampleRate)),XI=Math.max(2,Math.round(xin*buf.sampleRate)),out=AC.createBuffer(buf.numberOfChannels,N,buf.sampleRate);
+  for(const [s0,L,c0] of skChopRuns(order)){const a=Math.round(s0*N/cyc),b=Math.round((s0+L)*N/cyc),n=b-a,src=Math.round(c0*N/cyc);
+   for(let ch=0;ch<buf.numberOfChannels;ch++){const y=buf.getChannelData(ch),o=out.getChannelData(ch);
+    for(let i=0;i<n;i++){let w=1;if(L<cyc){if(i<XI)w*=(i+0.5)/XI;if(i>=n-X)w*=(n-i-0.5)/X}o[(((a+i)%N)+N)%N]+=y[(((src+i)%N)+N)%N]*w}}}
+  return out}
+ // what a layer plays (and what its picture draws): its loop as rendered, or that loop re-cut in its order, made once per loop and order
+ function skBuf(p,l){const o=skOrder(p,l);if(!o||!l._buf)return l._buf;const key=l._bk+'|'+o.join(',');if(l._pk!==key){l._pb=skReorder(l._buf,o,skXin(skFrom(p.from)));l._pk=key}return l._pb}
+ // the shuffle slider as it moves: the marks and the pictures repainted in place (the step is kept on release)
+ function skPaintOrder(id){const ln=document.querySelector(`[data-sklane="${CSS.escape(id)}"]`),p=MX.slots[id];if(!ln||!p?.loops)return;const res=p.res||16;
+  ln.querySelectorAll('[data-skcell]').forEach(c=>{const [,j,k]=c.dataset.skcell.split(':'),l=p.loops[+j],o=l&&skOrder(p,l),mv=!!(o&&o[+k]!==+k);c.classList.toggle('mv',mv);c.title=skTip(res,+k)+(mv?' · plays its '+skTip(res,o[+k]):'')+(p.seq[+k]===+j?' · this loop':'')});skipWaves()}
  // a new sequence: runs of run[0]..run[1] steps, each on a layer drawn at random (the one just left included: with two
  // layers and a run of 1 every 16th is a coin toss, not an alternation), then
  // thinned to the density
@@ -7253,22 +7302,23 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  async function skipDealOne(id,j){const p=MX.slots[id];if(!p?.loops||!p.loops[j]||p.lock)return;const rec=MX.recent[id]||(MX.recent[id]=[]),from=skFrom(p.from);
   let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:state(),avoid:rec.slice(-60),n:p.n||1,deal:'dice'})}catch(e){toast('mashup: '+e.message);return}
   if(MX.slots[id]!==p||!p.loops[j])return;if(!r||!r.part){toast(`no other ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}`);return}
-  p.loops[j]=skLoopOf(r.part,p.n||1,TR.speedOf(p));rec.push(r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
+  const o=p.loops[j].order;p.loops[j]=skLoopOf(r.part,p.n||1,TR.speedOf(p));if(o)p.loops[j].order=o;rec.push(r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
   if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}hpush(id);await sync()}
  // a row taken out (×): the loops after it move up, its steps fill back to the density with the loops that stay
  function skipRemoveLoop(id,j){const p=MX.slots[id];if(!p?.loops||p.loops.length<2||!p.loops[j])return;p.loops.splice(j,1);
   p.seq=skDensify((p.seq||[]).map(x=>x===j?-1:x>j?x-1:x),p.loops.length,skDens(p.density));if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skSel=null;hpush(id);skChanged(id)}
  // the die: new loops (as many as before), the sequence kept, as a rack keeps its pattern through a new kit
  async function skipRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role'&&via!=='from')return;
-  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),count=old&&old.loops?old.loops.length:4;
+  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),shuf=skShuf(old&&old.shuffle),count=old&&old.loops?old.loops.length:4;
   const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,speed:old.speed,_c:old._c}:{db:-2};
   if(has(old)&&!(MX.hist[id]||[]).length)hpush(id);
   const loops=await skipDeal(id,count,n,rec,via||'dice',[],from,speed);
   if(MX.slots[id]!==old)return;  // (the track went or changed while the loops were picked)
   if(!loops.length&&!quiet)toast(`no ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}: try another tempo, or prepare more songs${from==='low'||from==='tops'?' (digitalcrate stems --tops-only makes Tops for songs that lack them)':''}`);
   const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
+  loops.forEach((l,j)=>{const o=old?.loops?.[j]?.order;if(skIsPerm(o,cyc))l.order=o.slice();else if(shuf)skSetOrder(l,skNewOrder(cyc,shuf))});  // (each row's order kept through the deal, as the sequence is)
   stopSrc(id);  // (the old loops played on while the new ones were picked; their voices go with their slot)
-  MX.slots[id]=Object.assign(keep,{stem:'skip',from,loops,seq,res,n,run,density:dens,artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});
+  MX.slots[id]=Object.assign(keep,{stem:'skip',from,loops,seq,res,n,run,density:dens,shuffle:shuf,artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});
   MX.skSel=null;hpush(id);await sync()}
  // each loop rendered at the tempo, the whole kit, n bars (stems.render), decoded once per tempo and length
  async function syncSkip(id,p,current,info){const owns=()=>current()&&MX.slots[id]===p;p.err=null;const bpm=MX.bpm,n=p.n||1,from=skFrom(p.from),pitched=PITCHED.has(from);
@@ -7279,49 +7329,51 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    try{const r=await api('api/stems/render',{track:l.track,stem:skStem(from),bar0:l.bar0,n,k:l.k||1,bpm,semis:pitched?l.semis||0:0,whole:from==='drums'||undefined,groove:gp});const b=await decode(url(r.url));if(owns()&&want(l)===key){l._buf=b;l._bk=key;l._gain=skLoopGain(b);delete l._err}}catch(e){if(owns())l._err=e.message}}));
   if(owns()){p._loading=false;if(p._c)apply(id)}}
  // the voices (osTick calls this): a looping source a loop, started on the mixer's phase through the track's chain,
- // its gain gated on the step clock a little ahead: open where its loop owns the step, shut elsewhere, 4 ms ramps
- // centred on the step line. A loop that went, or whose audio or the clock changed, is dropped; a new one joins
+ // its gain gated on the step clock a little ahead: open where its loop owns the step, shut elsewhere; it shuts over the
+ // 4 ms before a line it loses and opens from a line it takes (skXin), as the server's render does. A loop that went, or
+ // whose audio or the clock changed, is dropped; a new one joins
  function skipTick(now){MX.order.forEach(id=>{const p=MX.slots[id];if(role(id)!=='skip'||!p||!p.loops||!(p.seq||[]).length)return;
-   if(!p._c){chain(id);apply(id)}const res=p.res||16,sl=barLenM()/res,cyc=p.seq.length,X=0.004,S=p._sk||(p._sk=[]);
-   for(let i=S.length-1;i>=0;i--){const e=S[i];if(!p.loops.includes(e.l)||e.buf!==e.l._buf||e.sl!==sl||e.t0!==MX.t0){skVoiceStop(e);S.splice(i,1)}}
-   p.loops.forEach((l,i)=>{if(!l._buf||S.some(e=>e.l===l))return;const when=Math.max(now+0.03,MX.t0),d=l._buf.duration,src=AC.createBufferSource(),g=AC.createGain();
-    src.buffer=l._buf;src.loop=true;const norm=AC.createGain();norm.gain.value=l._gain||1;src.connect(g);g.connect(norm);norm.connect(p._c.in);const k=Math.floor((when-MX.t0)/sl+1e-6),v=k>=0&&p.seq[((k%cyc)+cyc)%cyc]===i?1:0;
-    g.gain.setValueAtTime(v,when);try{src.start(when,(((when-MX.t0)%d)+d)%d)}catch(e){return}S.push({l,src,g,buf:l._buf,v,k,t:when,sl,t0:MX.t0})});
+   if(!p._c){chain(id);apply(id)}const res=p.res||16,sl=barLenM()/res,cyc=p.seq.length,X=0.004,XI=skXin(skFrom(p.from)),S=p._sk||(p._sk=[]);
+   for(let i=S.length-1;i>=0;i--){const e=S[i];if(!p.loops.includes(e.l)||e.buf!==skBuf(p,e.l)||e.sl!==sl||e.t0!==MX.t0){skVoiceStop(e);S.splice(i,1)}}
+   p.loops.forEach((l,i)=>{if(!l._buf||S.some(e=>e.l===l))return;const B=skBuf(p,l),when=Math.max(now+0.03,MX.t0),d=B.duration,src=AC.createBufferSource(),g=AC.createGain();
+    src.buffer=B;src.loop=true;const norm=AC.createGain();norm.gain.value=l._gain||1;src.connect(g);g.connect(norm);norm.connect(p._c.in);const k=Math.floor((when-MX.t0)/sl+1e-6),v=k>=0&&p.seq[((k%cyc)+cyc)%cyc]===i?1:0;
+    g.gain.setValueAtTime(v,when);try{src.start(when,(((when-MX.t0)%d)+d)%d)}catch(e){return}S.push({l,src,g,buf:B,v,k,t:when,sl,t0:MX.t0})});
    const K=Math.ceil((now+0.25-MX.t0)/sl);
    S.forEach(e=>{const i=p.loops.indexOf(e.l);for(let k=e.k+1;k<=K;k++){if(k<0)continue;const want=p.seq[((k%cyc)+cyc)%cyc]===i?1:0;if(want===e.v)continue;const t=MX.t0+k*sl;
-     e.g.gain.setValueAtTime(e.v,Math.max(e.t,t-X/2));e.g.gain.linearRampToValueAtTime(want,Math.max(e.t,t+X/2));e.v=want}e.k=Math.max(e.k,K)})})}
+     if(want){const t0=Math.max(e.t,t);e.g.gain.setValueAtTime(0,t0);e.g.gain.linearRampToValueAtTime(1,t0+XI)}else{const t0=Math.max(e.t,t-X);e.g.gain.setValueAtTime(1,t0);e.g.gain.linearRampToValueAtTime(0,Math.max(t0+0.0005,t))}e.v=want}e.k=Math.max(e.k,K)})})}
  const skVoiceStop=(e,t=AC.currentTime)=>{try{e.g.gain.cancelScheduledValues(t);e.g.gain.setTargetAtTime(0,t,0.006);e.src.stop(t+0.05)}catch(x){}};
  function skipStop(p,when){if(!p||!p._sk)return;const t=when||AC.currentTime;p._sk.forEach(e=>skVoiceStop(e,t));p._sk=null}
  const skTip=(res,k)=>`bar ${Math.floor(k/res)+1}, beat ${Math.floor(k%res/(res/4))+1}${k%(res/4)?' + '+(k%(res/4))+'/'+res:''}`;
  function skSel(id){const s=MX.skSel;return s&&s.id===id?s.steps:new Set()}
  function skSetSel(id,steps){MX.skSel=steps&&steps.size?{id,steps}:null}
- function skipRow(id,p,{open,name,die,more,shut}){const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],run=skRun(p.run),dens=skDens(p.density),from=skFrom(p.from),sel=skSel(id);
+ function skipRow(id,p,{open,name,die,more,shut}){const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],run=skRun(p.run),dens=skDens(p.density),from=skFrom(p.from),shuf=skShuf(p.shuffle),sel=skSel(id);
   const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
   const history=`<button class="tbtn" data-mxhist="${id}:-1" title="back to the previous layers" ${(MX.hpos[id]??-1)>0?'':'disabled'}>↶</button>
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
   const hops=seq.reduce((a,j,i)=>a+(j>=0&&j!==(i?seq[i-1]:seq[cyc-1])?1:0),0),rests=seq.filter(j=>j<0).length;
-  const sub=p._loading?'rendering…':L_.length?`${L_.length} layer${L_.length===1?'':'s'} · ${hops} hop${hops===1?'':'s'}${rests?` · ${rests} rest${rests===1?'':'s'}`:''}${TR.speedOf(p)!==1?` · ${TR.speedText(TR.speedOf(p))}`:''}`:'no layers: the die deals them';
+  const sub=p._loading?'rendering…':L_.length?`${L_.length} layer${L_.length===1?'':'s'} · ${hops} hop${hops===1?'':'s'}${rests?` · ${rests} rest${rests===1?'':'s'}`:''}${shuf?` · ${Math.round(shuf*100)}% shuffled`:''}${TR.speedOf(p)!==1?` · ${TR.speedText(TR.speedOf(p))}`:''}`:'no layers: the die deals them';
   const src=`<div class="mxsrc trsrc" title="hops between drum layers, a step at a time: each step plays its layer from that step's own place · ${sub}"><span class="sub">${sub}</span></div>`;
   const settings=`<select data-sklen="${id}" aria-label="Length" title="length: how many bars each layer is cut to from its song, and how long the sequence runs (a longer one repeats the steps, a shorter one cuts them; the density and run stay)">${[1,2,4,8,16].map(l=>`<option value="${l}" ${n===l?'selected':''}>${l} bar${l===1?'':'s'}</option>`).join('')}</select>
     <select data-skfrom="${id}" title="the stem its layers are: changing it deals new ones, the sequence stays">${SK_FROMS.map(x=>`<option value="${x}" ${from===x?'selected':''}>${ICON[skStem(x)]} ${skFromName(x)}</option>`).join('')}</select>
     <select data-skcount="${id}" title="how many layers it hops between (more: dealt now; fewer: the last ones go, their steps to the rest)">${[1,2,3,4,5,6,7,8].map(c=>`<option value="${c}" ${(L_.length||4)===c?'selected':''}>${c} layer${c===1?'':'s'}</option>`).join('')}</select>
     <select data-skres="${id}" title="step size: how often it can hop">${[[8,'1/8'],[16,'1/16'],[32,'1/32']].map(([v,l])=>`<option value="${v}" ${res===v?'selected':''}>${l}</option>`).join('')}</select>`;
   const dsl=`<label class="skdens" title="how much of the cycle plays: down, whole runs become rests; up, rests fill with a layer"><span class="mxlab">density</span><input type="range" min="0" max="1" step="0.05" value="${dens}" data-skdens="${id}" aria-label="Density"><output>${Math.round(dens*100)}%</output></label>`;
-  const rnd=`<span class="trgroup skrun" title="a run: how many steps randomize stays on one layer, at least and at most"><span class="mxlab">run</span><input type="number" min="1" max="64" value="${run[0]}" data-skrun="${id}:0" aria-label="Shortest run, in steps">–<input type="number" min="1" max="64" value="${run[1]}" data-skrun="${id}:1" aria-label="Longest run, in steps"></span><button type="button" class="tbtn trfine" data-skrand="${id}" title="a new sequence: runs of ${run[0]===run[1]?run[0]:run[0]+' to '+run[1]} step${run[1]===1?'':'s'} on one layer, ${Math.round(dens*100)}% of the cycle playing">randomize</button>`;
+  const ssl=`<label class="skdens" title="shuffle: how many of each layer's chops play out of their place, the step sequence as it is: up, more of them move; down, they go home · double-click for the song's own order"><span class="mxlab">shuffle</span><input type="range" min="0" max="1" step="0.05" value="${shuf}" data-skshuf="${id}" aria-label="Shuffle"><output>${Math.round(shuf*100)}%</output></label>`;
+  const rnd=`<span class="trgroup skrun" title="a run: how many steps randomize stays on one layer, at least and at most"><span class="mxlab">run</span><input type="number" min="1" max="64" value="${run[0]}" data-skrun="${id}:0" aria-label="Shortest run, in steps">–<input type="number" min="1" max="64" value="${run[1]}" data-skrun="${id}:1" aria-label="Longest run, in steps"></span><button type="button" class="tbtn trfine" data-skrand="${id}" title="a new sequence: runs of ${run[0]===run[1]?run[0]:run[0]+' to '+run[1]} step${run[1]===1?'':'s'} on one layer, ${Math.round(dens*100)}% of the cycle playing${shuf?`, ${Math.round(shuf*100)}% of each layer's chops out of place`:''}">randomize</button>`;
   const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
-  const lane=`<div class="mxsklane" data-sklane="${id}" tabindex="0" aria-label="Step Slicer steps" title="click a step: that layer plays there · drag a step to another layer · double-click, Backspace: take it out · ⇧-click, a drag across empty steps: more of them">${L_.length?L_.map((l,j)=>`<div class="mxskr"><b class="mxskl" title="${esc(l.artist||'')} — ${esc(l.title||'')}${l._err?' · failed: '+esc(l._err):''}"><button type="button" class="skdie" data-skdie="${id}:${j}" aria-label="New layer for this row" title="another ${skFromName(from)} layer for this row (the others stay)" ${p.lock?'disabled':''}>${TR.DIE}</button><span class="skname">${esc(l.artist||'')}${l.artist&&l.title?' — ':''}${esc(l.title||'')}</span><button type="button" class="skx" data-skx="${id}:${j}" aria-label="Take this layer out" title="take this layer out: its steps go to the others" ${L_.length<2?'disabled':''}>×</button></b><div class="mxsks" style="--n:${cyc}"><canvas class="mxskw" data-skwave="${id}:${j}"></canvas>${Array.from({length:cyc},(_,k)=>`<i class="mxskc${seq[k]===j?' on':''}${sel.has(k)&&seq[k]===j?' sel':''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skcell="${id}:${j}:${k}" title="${skTip(res,k)}${seq[k]===j?' · this loop':''}"></i>`).join('')}</div></div>`).join(''):'<span class="sub">no layers yet: the die deals them</span>'}${L_.length?`<i class="mxrkph" data-rkph="${id}" style="--o:113px"></i>`:''}</div>`;
-  return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${settings}</div><span class="trgroup">${dsl}${rnd}</span><span class="trgroup">${mix}</span>${more}${shut}</div>${lane}${TR.actions(id)}${TR.dock(id)}</div>${BLEND.cpHTML(id)}`}
+  const lane=`<div class="mxsklane" data-sklane="${id}" tabindex="0" aria-label="Step Slicer steps" title="click a step: that layer plays there · drag a step to another layer · double-click, Backspace: take it out · ⇧-click, a drag across empty steps: more of them">${L_.length?L_.map((l,j)=>{const o=skOrder(p,l);return `<div class="mxskr"><b class="mxskl" title="${esc(l.artist||'')} — ${esc(l.title||'')}${l._err?' · failed: '+esc(l._err):''}"><button type="button" class="skdie" data-skdie="${id}:${j}" aria-label="New layer for this row" title="another ${skFromName(from)} layer for this row (the others stay)" ${p.lock?'disabled':''}>${TR.DIE}</button><span class="skname">${esc(l.artist||'')}${l.artist&&l.title?' — ':''}${esc(l.title||'')}</span><button type="button" class="skx" data-skx="${id}:${j}" aria-label="Take this layer out" title="take this layer out: its steps go to the others" ${L_.length<2?'disabled':''}>×</button></b><div class="mxsks" style="--n:${cyc}"><canvas class="mxskw" data-skwave="${id}:${j}"></canvas>${Array.from({length:cyc},(_,k)=>`<i class="mxskc${seq[k]===j?' on':''}${sel.has(k)&&seq[k]===j?' sel':''}${o&&o[k]!==k?' mv':''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skcell="${id}:${j}:${k}" title="${skTip(res,k)}${o&&o[k]!==k?' · plays its '+skTip(res,o[k]):''}${seq[k]===j?' · this loop':''}"></i>`).join('')}</div></div>`}).join(''):'<span class="sub">no layers yet: the die deals them</span>'}${L_.length?`<i class="mxrkph" data-rkph="${id}" style="--o:113px"></i>`:''}</div>`;
+  return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${settings}</div><span class="trgroup">${dsl}${ssl}${rnd}</span><span class="trgroup">${mix}</span>${more}${shut}</div>${lane}${TR.actions(id)}${TR.dock(id)}</div>${BLEND.cpHTML(id)}`}
  // each loop's picture under its steps (drawn after the mixer is, as the rack's pad pictures are)
- function skipWaves(){document.querySelectorAll('canvas[data-skwave]').forEach(c=>{const [id,j]=c.dataset.skwave.split(':'),l=MX.slots[id]?.loops?.[+j];if(!l||!l._buf)return;const row=c.closest('[data-mxrow]'),col=(row&&getComputedStyle(row).getPropertyValue('--trcol').trim())||'#d96c6c';skWave(c,l._buf,col)})}
+ function skipWaves(){document.querySelectorAll('canvas[data-skwave]').forEach(c=>{const [id,j]=c.dataset.skwave.split(':'),p=MX.slots[id],l=p?.loops?.[+j];if(!l||!l._buf)return;const row=c.closest('[data-mxrow]'),col=(row&&getComputedStyle(row).getPropertyValue('--trcol').trim())||'#d96c6c';skWave(c,skBuf(p,l),col)})}
  function skWave(canvas,buf,col){const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);const g=canvas.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
   const a=buf.getChannelData(0),step=a.length/w,peaks=new Float32Array(w);let max=0;
   for(let x=0;x<w;x++){const end=Math.floor((x+1)*step);for(let i=Math.floor(x*step);i<end;i+=3)peaks[x]=Math.max(peaks[x],Math.abs(a[i]));max=Math.max(max,peaks[x])}
   g.fillStyle=col;for(let x=0;x<w;x++){const amp=Math.max(1,peaks[x]/(max||1)*h);g.fillRect(x,(h-amp)/2,1,amp)}}
  // a change to the sequence or the settings: kept, in the ↶ ↷ entry too (as a rack's pattern is), drawn; resync: the loops rendered again
- // the length: every layer cut n bars long from its song (the next sync renders them), the sequence repeated or cut to n × res steps as a rack's pattern is (rkSetLen), the density and run as they were
+ // the length: every layer cut n bars long from its song (the next sync renders them), the sequence repeated or cut to n × res steps as a rack's pattern is (rkSetLen), the density and run as they were; each layer's order repeated a bar at a time (a bar's chops its own) or cut, then made a permutation again
  function skSetLen(p,n){const was=p.n||1,res=p.res||16,seq=(p.seq||[]).slice(0,was*res);while(seq.length<was*res)seq.push(-1);
-  p.seq=[];for(let r=0;r<Math.ceil(n/was);r++)p.seq.push(...seq);p.seq=p.seq.slice(0,n*res);p.n=n;p._next=null;MX.skSel=null;(p.loops||[]).forEach(l=>{l.n=n})}
- function skChanged(id,resync){const p=MX.slots[id];if(!p)return;const e=MX.hist[id]?.[MX.hpos[id]];if(e&&e.loops){e.loops=skipLoops(p);e.from=skFrom(p.from);e.seq=(p.seq||[]).slice();e.res=p.res;e.n=p.n;e.run=skRun(p.run);e.density=skDens(p.density)}
+  p.seq=[];for(let r=0;r<Math.ceil(n/was);r++)p.seq.push(...seq);p.seq=p.seq.slice(0,n*res);p.n=n;p._next=null;MX.skSel=null;(p.loops||[]).forEach(l=>{l.n=n;const o=skIsPerm(l.order,was*res)?l.order:null;if(!o)return;const out=[];for(let r=0;r<Math.ceil(n/was);r++)out.push(...o.map(c=>c+r*was*res));skSetOrder(l,skFixOrder(out.slice(0,n*res),n*res))})}
+ function skChanged(id,resync){const p=MX.slots[id];if(!p)return;const e=MX.hist[id]?.[MX.hpos[id]];if(e&&e.loops){e.loops=skipLoops(p);e.from=skFrom(p.from);e.seq=(p.seq||[]).slice();e.res=p.res;e.n=p.n;e.run=skRun(p.run);e.density=skDens(p.density);e.shuffle=skShuf(p.shuffle)}
   save();markSave();draw();if(resync)sync()}
  function skRemove(id,steps){const p=MX.slots[id];if(!p?.loops)return;let k=0;steps.forEach(s=>{if(p.seq[s]>=0){p.seq[s]=-1;k++}});MX.skSel=null;if(k)skChanged(id);else draw()}
  // how far the steps src can move: every one stays in the lane
@@ -7371,20 +7423,23 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if((dr||ds)&&!e.metaKey&&!e.ctrlKey&&!e.altKey){if(sel.size)skMove(id,sel,dr,ds);e.preventDefault();e.stopPropagation()}});
   // the lane's own clicks: randomize, and the settings (change)
   L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-skrand]');if(!b)return;const id=b.dataset.skrand,p=MX.slots[id];if(!p?.loops)return;
-   p.seq=skipRandom(p.loops.length,(p.n||1)*(p.res||16),skRun(p.run),skDens(p.density));MX.skSel=null;skChanged(id)});
+   const cyc=(p.n||1)*(p.res||16),shuf=skShuf(p.shuffle);p.seq=skipRandom(p.loops.length,cyc,skRun(p.run),skDens(p.density));p.loops.forEach(l=>skSetOrder(l,skNewOrder(cyc,shuf)));MX.skSel=null;skChanged(id)});
+  // the shuffle slider: double-click is the song's own order
+  L.addEventListener('dblclick',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};if(!ds.skshuf)return;const p=MX.slots[ds.skshuf];if(!p?.loops)return;p.shuffle=0;p.loops.forEach(l=>{delete l.order});skChanged(ds.skshuf)});
   L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const x=e.target.closest('[data-skx]');if(x){const [id,j]=x.dataset.skx.split(':');skipRemoveLoop(id,+j);return}const b=e.target.closest('[data-skdie]');if(!b)return;const [id,j]=b.dataset.skdie.split(':');skipDealOne(id,+j)});
   // the density slider as it moves: the sequence thinned or filled at once, the cells repainted; the step is kept on release
   const skPaintCells=id=>{const ln=laneOf(id),p=MX.slots[id];if(!ln||!p?.loops)return;ln.querySelectorAll('[data-skcell]').forEach(c=>{const [,j,k]=c.dataset.skcell.split(':');c.classList.toggle('on',p.seq[+k]===+j)});MX.skSel=null;skPaintSel(id)};
-  L.addEventListener('input',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};if(!ds.skdens)return;const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=skDensify(p.seq,p.loops.length,p.density);const o=t.parentElement&&t.parentElement.querySelector('output');if(o)o.textContent=Math.round(p.density*100)+'%';skPaintCells(id)});
+  L.addEventListener('input',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};if(ds.skshuf){const id=ds.skshuf,p=MX.slots[id];if(!p?.loops)return;p.shuffle=skShuf(t.value);skOrders(p);const o=t.parentElement&&t.parentElement.querySelector('output');if(o)o.textContent=Math.round(p.shuffle*100)+'%';skPaintOrder(id);return}if(!ds.skdens)return;const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=skDensify(p.seq,p.loops.length,p.density);const o=t.parentElement&&t.parentElement.querySelector('output');if(o)o.textContent=Math.round(p.density*100)+'%';skPaintCells(id)});
   L.addEventListener('change',async e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};
    if(ds.skdens){const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=skDensify(p.seq,p.loops.length,p.density);MX.skSel=null;skChanged(id);return}
+   if(ds.skshuf){const id=ds.skshuf,p=MX.slots[id];if(!p?.loops)return;p.shuffle=skShuf(t.value);skOrders(p);skChanged(id);return}
    if(ds.skfrom){const id=ds.skfrom,p=MX.slots[id];if(!p?.loops)return;const v=skFrom(t.value);if(v===skFrom(p.from))return;p.from=v;save();draw();await skipRoll(id,false,'from');return}
    if(ds.skcount){const id=ds.skcount,p=MX.slots[id];if(!p?.loops)return;const want=+t.value;
     if(want<p.loops.length){p.loops=p.loops.slice(0,want);p.seq=skDensify(p.seq.map(j=>j<want?j:-1),want,skDens(p.density));MX.skSel=null;skChanged(id)}
-    else if(want>p.loops.length){p._loading=true;draw();const rec=MX.recent[id]||(MX.recent[id]=[]),loops=await skipDeal(id,want,p.n||1,rec,'add',p.loops,p.from,TR.speedOf(p));if(MX.slots[id]!==p)return;p.loops=loops;p._loading=false;skChanged(id,true)}return}
+    else if(want>p.loops.length){p._loading=true;draw();const rec=MX.recent[id]||(MX.recent[id]=[]),loops=await skipDeal(id,want,p.n||1,rec,'add',p.loops,p.from,TR.speedOf(p));if(MX.slots[id]!==p)return;p.loops=loops;skOrders(p);p._loading=false;skChanged(id,true)}return}
    if(ds.sklen){const id=ds.sklen,p=MX.slots[id];if(!p?.loops)return;const to=+t.value;if(!(to>0)||to===(p.n||1)){draw();return}skSetLen(p,to);p._loading=true;skChanged(id,true);return}
    if(ds.skres){const id=ds.skres,p=MX.slots[id];if(!p?.loops)return;const to=+t.value,from=p.res||16;if(to===from)return;const f=to/from,cyc=(p.n||1)*to,seq=[];  // finer: each step repeated; coarser: the first of each pair
-    for(let s=0;s<cyc;s++)seq.push(p.seq[Math.floor(s/f)]??-1);p.seq=seq;p.res=to;p._next=null;MX.skSel=null;skChanged(id);return}
+    for(let s=0;s<cyc;s++)seq.push(p.seq[Math.floor(s/f)]??-1);p.loops.forEach(l=>{const o=skIsPerm(l.order,(p.n||1)*from)?l.order:null;if(!o)return;const out=[];for(let s=0;s<cyc;s++){const c=o[Math.floor(s/f)];out.push(f>1?c*f+s%f:Math.floor(c*f))}skSetOrder(l,skFixOrder(out,cyc))});p.seq=seq;p.res=to;p._next=null;MX.skSel=null;skChanged(id);return}
    if(ds.skrun){const [id,i]=ds.skrun.split(':'),p=MX.slots[id];if(!p?.loops)return;const r=skRun(p.run),v=Math.max(1,Math.min(64,Math.round(+t.value)||1));r[+i]=v;if(+i===1&&v<r[0])r[0]=v;if(+i===0&&v>r[1])r[1]=v;p.run=skRun(r);save();markSave();draw()}});
  }
 
@@ -7430,7 +7485,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function lyKind(R){return R==='rack'?'rack':R==='skip'?'skip':R==='oneshot'||R==='vox'||R==='pad'?'sample':'stem'}
  // what a layer plays, whatever its settings (layers.layer_key makes the same)
  function lyKey(R,p){const k=lyKind(R),cut=p.cut&&p.cut.length;
-  const id=k==='stem'?[p.track,p.bar0,p.n,p.k||1,cut?p.cut:0,cut&&p.xf||0,p.pr&&p.pr.length?p.pr:0,...(p.back?['back']:[])]:k==='sample'?[p.sample]:k==='skip'?[skFrom(p.from),...(p.loops||[]).map(l=>[l.track,l.bar0,p.n||1,l.k||1]),p.seq||[],p.res||16]:(p.pads||[]).map(x=>[x.sample,(x.steps||[]).slice().sort((a,b)=>a-b)]);
+  const id=k==='stem'?[p.track,p.bar0,p.n,p.k||1,cut?p.cut:0,cut&&p.xf||0,p.pr&&p.pr.length?p.pr:0,...(p.back?['back']:[])]:k==='sample'?[p.sample]:k==='skip'?[skFrom(p.from),...(p.loops||[]).map(l=>[l.track,l.bar0,p.n||1,l.k||1,...(l.order?[l.order]:[])]),p.seq||[],p.res||16]:(p.pads||[]).map(x=>[x.sample,(x.steps||[]).slice().sort((a,b)=>a-b)]);
   return `${k}:${R}:${JSON.stringify(id)}`}
  function lyHas(R,p){return has(p)&&lyS().keys.has(lyKey(R,p))}
  function lyLib(p){return !!p.sample&&!String(p.sample).startsWith('stem:')}
@@ -7512,7 +7567,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(!id){if(MX.order.length>=MAXT){toast(`the mixer is full (${MAXT} tracks)`);return}id='s'+Date.now().toString(36);MX.order.push(id);MX.roles[id]=R}
   const old=MX.slots[id];if(has(old)){leaving(id);out('replaced',id,{by:'layer'});if(!(MX.hist[id]||[]).length)hpush(id)}stopSrc(id);
   const keep=old?{mute:old.mute,solo:old.solo,_c:old._c,_v:old._v,_viewMode:old._viewMode,tall:old.tall,wide:old.wide}:{};
-  const part=JSON.parse(JSON.stringify(x.part));if(part.pads)part.pads.forEach(q=>{q.steps=q.steps||[]});if(part.loops){part.seq=part.seq||[];part.run=skRun(part.run);part.from=skFrom(part.from);part.density=skDens(part.density)}
+  const part=JSON.parse(JSON.stringify(x.part));if(part.pads)part.pads.forEach(q=>{q.steps=q.steps||[]});if(part.loops){part.seq=part.seq||[];part.run=skRun(part.run);part.from=skFrom(part.from);part.density=skDens(part.density);part.shuffle=skShuf(part.shuffle)}
   MX.slots[id]=Object.assign({db:-2},keep,part,{since:performance.now(),buf:null,_key:null,_next:null,harm:part.harm??null});if(MX.pr&&MX.pr.id===id)MX.pr=null;
   hpush(id);toast(`${x.name||x.source||'the layer'} → ${TR.name(R)}`);await sync();if(!MX.on)play(true)}
  async function lyAud(x){const was=MX._lyAud;if(MX._lyAudSrc){try{MX._lyAudSrc.stop()}catch(e){}MX._lyAudSrc=null}MX._lyAud=null;if(was===x.id){lyDraw();return}

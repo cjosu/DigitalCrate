@@ -2003,7 +2003,9 @@ def _skip_env(tmp_path, monkeypatch, stems_scratch):
 
 def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scratch):
     """The skipper's cycle: each step plays its loop's own samples at that place; neighbouring steps on one loop are that
-    loop exactly; a hop is a 4 ms crossfade; a rest or an index with no loop is silence; and its render is cached."""
+    loop exactly; at a hop the leaving loop fades out over the 4 ms before the line and the entering one fades in from it
+    (1 ms on drums), so nothing of the leaving loop sounds after the line; a rest or an index with no loop is silence;
+    and its render is cached."""
     import soundfile as sf
     stems, part, wavs, made, bpm = _skip_env(tmp_path, monkeypatch, stems_scratch)
     lv = {k: v * stems.skip_gain(v) for k, v in wavs.items()}   # (each loop level-matched with the others, as the mixer plays it)
@@ -2025,10 +2027,13 @@ def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scr
     assert np.allclose(y[:, at(2)], lv[2][:, at(2)], atol=1e-6)                      # a step on B
     for s in (4, 5, 7, 8, 9):                                                          # rests (7: no loop 5; 8: negative; 9: None)
         assert np.abs(y[:, at(s)]).max() == 0
-    hop = y[:, b2 - X // 2:b2 - X // 2 + X]                                            # A -> B: a crossfade over 4 ms
+    XI = int(round(0.001 * SR))                                                        # (drums: a 1 ms fade in)
     w = (np.arange(X) + 0.5) / X
-    want = lv[1][:, b2 - X // 2:b2 - X // 2 + X] * (1 - w) + lv[2][:, b2 - X // 2:b2 - X // 2 + X] * w
-    assert hop.shape[1] == X and np.allclose(hop, want, atol=1e-5)
+    assert np.allclose(y[:, b2 - X:b2], lv[1][:, b2 - X:b2] * (1 - w), atol=1e-5)      # A -> B: A fades out over the 4 ms before the line
+    assert np.allclose(y[:, b2:b2 + XI], lv[2][:, b2:b2 + XI] * ((np.arange(XI) + 0.5) / XI), atol=1e-5)   # B fades in from the line: nothing of A after it
+    assert np.allclose(y[:, b2 + XI:b2 + 4 * X], lv[2][:, b2 + XI:b2 + 4 * X], atol=1e-5)
+    b4 = int(round(4 * N / 16))
+    assert np.abs(y[:, b4:b4 + 4 * X]).max() == 0 and np.allclose(y[:, b4 - X:b4], lv[2][:, b4 - X:b4] * (1 - w), atol=1e-5)   # before a rest: out by the line
     stems.skip_loop(dict(part, loops=[dict(track=9, bar0=0, n=1, k=1)] + part["loops"][1:], seq=[0, 1] + [-1] * 14), bpm, out)
     y = sf.read(str(out), dtype="float32")[0].T                                        # a loop that fails is silence
     assert np.abs(y[:, :L - X]).max() == 0 and np.abs(y[:, L + X:2 * L - X]).max() > 0.1
@@ -2040,6 +2045,59 @@ def test_a_drum_skipper_plays_its_loops_by_step(tmp_path, monkeypatch, stems_scr
     assert n1 == 1 and f1.name.startswith("sk-") and f1.exists()
     assert stems.skip_render(dict(part, artist="other", db=-3), bpm) == f1 and len(made) == n1   # cached; mix fields don't count
     assert stems.skip_render(dict(part, seq=[1] * 16), bpm) != f1
+
+def test_a_step_slicer_layer_plays_its_chops_in_its_order(tmp_path, monkeypatch, stems_scratch):
+    """A layer's order (loops[i].order, the loop's own step that plays at each step): the loop is re-cut with the same
+    4 ms seams, so a step plays its chop's samples and steps on chops that neighbour in the song's order are the loop
+    itself; the loop's own order, or a malformed one, is no order; the render's cache key and the strip's signature carry it."""
+    import soundfile as sf
+    from digitalcrate.mix import loops as L_, strip as ST
+    stems, part, wavs, made, bpm = _skip_env(tmp_path, monkeypatch, stems_scratch)
+    N = wavs[1].shape[1]
+    X = int(round(0.004 * SR))
+    t = np.arange(N) / SR
+    amp = np.repeat(np.arange(1, 17) / 20, int(np.ceil(N / 16)))[:N]        # chop s at amplitude (s + 1) / 20: the chops tell apart
+    y3 = (amp * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    sf.write(str(tmp_path / "loop3.wav"), np.stack([y3, y3 * 0.5]).T, SR, subtype="FLOAT")
+    wavs[3] = np.stack([y3, y3 * 0.5])
+    lv = wavs[3] * stems.skip_gain(wavs[3])
+    a = lambda s: int(round(s * N / 16))
+    assert L_._skip_order(list(range(16)), 16) is None and L_._skip_order([1, 0] + list(range(2, 16)), 8) is None
+    assert L_._skip_order([0] * 16, 16) is None and L_._skip_order("abc", 16) is None and L_._skip_order(None, 16) is None
+    assert L_._skip_order([1.0, 0] + list(range(2, 16)), 16) == [1, 0] + list(range(2, 16))
+    rot = list(range(3, 16)) + [0, 1, 2]
+    assert L_._skip_runs([0] * 16, [dict(order=[1, 0] + list(range(2, 16)))], 16) == [(0, 1, 0, 1), (1, 1, 0, 0), (2, 14, 0, 2)]
+    assert L_._skip_runs([0] * 16, [dict(order=rot)], 16) == [(0, 16, 0, 3)]               # a rotation: one run, the loop turned
+    assert L_._skip_runs([0, 0, 1, -1, 0, 0], [dict(), dict()], 6) == [(4, 4, 0, 4), (2, 1, 1, 2)]   # a run over the end joins the start
+    swap = [1, 0] + list(range(2, 16))
+    one = dict(part, loops=[dict(track=3, bar0=0, n=1, k=1, order=swap)], seq=[0] * 16)
+    assert L_._skip_shape(one)[2] == [dict(track=3, bar0=0, n=1, k=1, semis=None, order=swap)]
+    assert "order" not in L_._skip_shape(dict(one, loops=[dict(one["loops"][0], order=list(range(16)))]))[2][0]
+    out = tmp_path / "sk.wav"
+    stems.skip_loop(one, bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    M = 4000
+    assert np.allclose(y[:, a(0) + X:a(0) + X + M], lv[:, a(1) + X:a(1) + X + M], atol=1e-6)     # step 0 plays chop 1
+    assert np.allclose(y[:, a(1) + X:a(1) + X + M], lv[:, a(0) + X:a(0) + X + M], atol=1e-6)     # step 1 plays chop 0
+    assert np.allclose(y[:, a(2) + X:N - X], lv[:, a(2) + X:N - X], atol=1e-6)                   # steps 2..15: the loop itself, seams and all
+    XI = int(round(0.001 * SR))
+    n0 = a(1) - a(0)                                                                   # (step 0's length: its chop's samples run that long from the chop's start)
+    assert np.allclose(y[:, a(1) - X:a(1)], lv[:, a(1) + n0 - X:a(1) + n0] * (1 - (np.arange(X) + 0.5) / X), atol=1e-6)   # chop 1 fades out over the 4 ms before the line: none of chop 2 after it
+    assert np.allclose(y[:, a(1):a(1) + XI], lv[:, a(0):a(0) + XI] * ((np.arange(XI) + 0.5) / XI), atol=1e-6)  # chop 0 fades in from the line
+    stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=rot)]), bpm, out)
+    assert np.allclose(sf.read(str(out), dtype="float32")[0].T, np.roll(lv, a(13), axis=1), atol=1e-6)   # a rotation: the loop turned, no seam
+    rev = list(range(15, -1, -1))
+    stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=rev)]), bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    for s in (0, 5, 15):
+        assert np.allclose(y[:, a(s) + X:a(s) + X + M], lv[:, a(15 - s) + X:a(15 - s) + X + M], atol=1e-6)
+    stems.skip_loop(dict(one, loops=[dict(one["loops"][0], order=list(range(16)))]), bpm, out)   # the loop's own order: the loop
+    assert np.allclose(sf.read(str(out), dtype="float32")[0].T, lv, atol=1e-6)
+    plain = dict(one, loops=[dict(track=3, bar0=0, n=1, k=1)])
+    assert stems.skip_render(plain, bpm) != stems.skip_render(one, bpm)                           # cached apart
+    assert stems.skip_render(plain, bpm) == stems.skip_render(dict(one, loops=[dict(one["loops"][0], order=list(range(16)))]), bpm)
+    assert ST._skip_sig(plain) != ST._skip_sig(one) and ST._skip_sig(one) == ST._skip_sig(dict(one, loops=[dict(one["loops"][0])]))
+
 
 
 def test_a_drum_skipper_in_the_strip_and_layers(tmp_path):

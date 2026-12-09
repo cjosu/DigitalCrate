@@ -449,6 +449,13 @@ Drums and Tops.
 - **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
   layer again. **run** is the range randomize draws from: **1 – 3** means a run stays on one layer for one to three
   steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
+- **shuffle** is how many of each layer's chops play out of their place. A layer is sixteen chops a bar (one a step);
+  shuffled, its bar is re-cut in another order, every chop once, and the step sequence above it stays as it is: a lit
+  step still says which layer plays there, and now plays the chop that layer has at that place. Drag it up and more
+  chops move (the ones already moved stay), down and they go home; double-click it for the song's own order;
+  **randomize** draws a new order with the sequence. The row's waveform shows the bar as it plays, a dot marks a lit
+  step playing a chop from elsewhere, and its tooltip says which beat. Deals, the length and the step size keep the
+  order as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
 - **The die** and **all** deal new layers and keep the sequence (**Keep on "all"** keeps the layers). **↶ ↷** go back
   through the layers it had, and **⌘Z** undoes a step edit.
 - Snapshots, Duplicate, Copy to snapshots, the heart (Layers) and saving keep the layers and the sequence. In **▶ play
