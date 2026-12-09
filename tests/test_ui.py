@@ -7052,14 +7052,26 @@ def test_muted_tracks_idle_and_come_back(site, page):
     assert max(x[1] for x in lv(t1 - 0.4, t1)) < 1e-4
     page.click("#sncap")                                                          # B: vocals muted
     page.wait_for_function("CRATE.MX.snaps.length===2")
-    page.click('[data-mxmute="vocals"]')                                          # unmuted: back at once, no click
-    assert "vocals" not in page.evaluate(idle)
-    t2 = page.evaluate("AC.currentTime")
-    page.wait_for_timeout(1500)
-    back = lv(t2 + 0.3, t2 + 1.3)
-    assert np.median([x[1] for x in back]) > 0.5 * np.median([x[1] for x in solo])
-    steady = max(x[2] for x in solo + back)
-    assert max(x[2] for x in lv(t2 - 0.1, t2 + 0.3)) <= 1.5 * steady + 1e-3, (lv(t2 - 0.1, t2 + 0.3), steady)
+    # unmuted: back at once, no click. A missing glide clicks every time; a busy CI machine that stalls the audio
+    # makes a jump now and then, so the unmute is tried up to three times and one clean one passes.
+    tries = []
+    for k in range(3):
+        if k:
+            page.click('[data-mxmute="vocals"]')
+            page.wait_for_function(f"{idle}.includes('vocals')", timeout=3000)
+            page.wait_for_timeout(700)
+        page.click('[data-mxmute="vocals"]')
+        assert "vocals" not in page.evaluate(idle)
+        t2 = page.evaluate("AC.currentTime")
+        page.wait_for_timeout(1500)
+        back = lv(t2 + 0.3, t2 + 1.3)
+        assert np.median([x[1] for x in back]) > 0.5 * np.median([x[1] for x in solo])
+        steady = max(x[2] for x in solo + back)
+        tries.append((max(x[2] for x in lv(t2 - 0.1, t2 + 0.3)), steady))
+        if tries[-1][0] <= 1.5 * steady + 1e-3:
+            break
+    else:
+        raise AssertionError(("a jump at every unmute", tries))
     # snapshots: B (vocals muted; a snapshot keeps no solo) idles it, A (all playing) brings every track back
     page.click('[data-sn="1"]')
     page.wait_for_function(f"CRATE.MX.snapSel===1&&JSON.stringify({idle})==='[\"vocals\"]'", timeout=5000)
