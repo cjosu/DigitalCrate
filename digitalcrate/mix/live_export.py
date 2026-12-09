@@ -7,7 +7,7 @@ import numpy as np
 
 from .. import config as C
 from . import core
-from .core import DRUM_ROLES
+from .core import DRUM_ROLES, REVERBS, RVB, rvb_clean, rvb_res
 from .prep import library
 from .groove import target
 from .align import apply as align_apply
@@ -90,29 +90,30 @@ def _rack_pads_midi(p, reg, parts, root=None):
     return out
 
 
-REVERBS = {"room": dict(decay=0.7, pre=0.008, bright=0.75, er=5), "plate": dict(decay=1.8, pre=0.012, bright=0.9, er=0),
-           "hall": dict(decay=3.2, pre=0.028, bright=0.6, er=8)}  # (the page's BLEND.REVERBS)
 REVERB_WET = 0.9
 
 
-def _live_reverb(kind, decay):
-    """The response file the Live export's Hybrid Reverb plays (the mixer's, its filters in it: mixfx.reverb_filtered)
-    and its level as Hybrid weighs it (als.ir_level). -> (float32 (2, n), level)"""
+def _live_reverb(kind, decay, pre=0, hc=None):
+    """The response file the Live export's Hybrid Reverb plays (the mixer's, its filters in it: mixfx.reverb_filtered;
+    a track's own pre-delay as silence at its start and its high cut filtered in) and its level as Hybrid weighs it
+    (als.ir_level). -> (float32 (2, n), level)"""
     from .. import als, mixfx
-    key = (kind if kind in REVERBS else "plate", float(decay or 0))
+    hc = float(hc or mixfx.REVERB_HC)
+    key = (kind if kind in REVERBS else "plate", float(decay or 0), float(pre or 0), hc)
     if key not in _LIVE_IR:
-        ir = mixfx.reverb_filtered(reverb_ir(kind, decay), C.SR)
-        _LIVE_IR.clear(); _LIVE_IR[key] = (ir, als.ir_level(ir))
+        ir = mixfx.reverb_filtered(reverb_ir(kind, decay, extra=pre), C.SR, hc=hc)
+        if len(_LIVE_IR) >= 8:
+            _LIVE_IR.pop(next(iter(_LIVE_IR)))
+        _LIVE_IR[key] = (ir, als.ir_level(ir))
     return _LIVE_IR[key]
 
 
 _LIVE_IR = {}
 
-
-def reverb_ir(kind="plate", decay=None, sr=None):
+def reverb_ir(kind="plate", decay=None, sr=None, extra=0):
     """The mixer's reverb as its impulse response: the page's BLEND.makeIR, number for number (the same seeded noise,
     three bands each with its own decay, a few early echoes, scaled to the same loudness whatever its length).
-    -> float32 (2, n)"""
+    extra: a track's own pre-delay in ms, silence before it (as the page's makeIR). -> float32 (2, n)"""
     from scipy.signal import lfilter
     sr = int(sr or C.SR)
     kind = kind if kind in REVERBS else "plate"
@@ -148,7 +149,8 @@ def reverb_ir(kind="plate", decay=None, sr=None):
             if at < n:
                 out[ch, at] += sign * (0.9 - j * 0.08)
     out *= 1 / np.sqrt((out ** 2).sum() / 2 + 1e-12)
-    return out.astype(np.float32)
+    off = int(np.floor(max(0.0, float(extra or 0)) * sr / 1000))
+    return np.pad(out, ((0, 0), (off, 0))).astype(np.float32) if off else out.astype(np.float32)
 
 
 def _export_fx(p):
@@ -170,6 +172,8 @@ def _export_fx(p):
     rev = float(p.get("rev") or 0)
     if rev > 0 and p.get("revOn") is not False:
         out["send"] = rev
+        if rvb_clean(p.get("rvb")):   # (its own reverb: rvb_res against the mixer's, where the export has it)
+            out["rvb"] = rvb_clean(p.get("rvb"))
     return out
 
 
@@ -374,7 +378,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     rev_kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
     rev_decay = (reverb or {}).get("decay")
     used = dict(eq=set(), delay=set(), reverb=set())
-    ir_ = []
+    irs = {}
     rendered_harmonics = set()
 
     n_align = align_skipped = 0
@@ -411,9 +415,13 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
         g = f.with_name(f"{f.stem} fx{hashlib.sha1(sig.encode()).hexdigest()[:8]}.wav")
         if not g.exists():
             y, sr = sf.read(str(f), dtype="float32", always_2d=True)
-            if on["reverb"] and not ir_:
-                ir_.append(reverb_ir(rev_kind, rev_decay, sr))
-            sf.write(str(g), mixfx.channel(y.T, sr, bpm, fx, ir_[0] if on["reverb"] else None).T, sr, subtype="FLOAT")
+            ir = None
+            if on["reverb"]:   # (the mixer's response, or the track's own room, decay and pre-delay: rvb_res)
+                t_, d_, pre_, _hc = rvb_res(fx.get("rvb"), rev_kind, rev_decay)
+                if (t_, d_, pre_, sr) not in irs:
+                    irs[t_, d_, pre_, sr] = reverb_ir(t_, d_, sr, extra=pre_)
+                ir = irs[t_, d_, pre_, sr]
+            sf.write(str(g), mixfx.channel(y.T, sr, bpm, fx, ir).T, sr, subtype="FLOAT")
         return g
     def fx_sig(p_):
         """How a part's devices are set (None with no devices): parts that differ can't share a track's devices."""
@@ -667,7 +675,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
             # (a device's Dry/Wet turns the dry down: the delay's to 1 / (1 + amount), the reverb's as als.reverb_wet says
             # (both curves measured in Live); one after the other, the two make-ups multiply)
             from ..als import series_makeup
-            makeup = 1.0 if tr.get("fxOrder") is not None else series_makeup(tr.get("delay"), dict(wet=REVERB_WET * tr["send"], level=_live_reverb(rev_kind, rev_decay)[1]) if tr.get("send") else None)
+            makeup = 1.0 if tr.get("fxOrder") is not None else series_makeup(tr.get("delay"), dict(wet=REVERB_WET * tr["send"], level=_live_reverb(*rvb_res(tr.get("rvb"), rev_kind, rev_decay))[1]) if tr.get("send") else None)
             if tr.get("harm"):  # a shaper must get the part at its own level: the make-up goes after it, on the rack's chains
                 if "made_up" not in tr["harm"]:
                     tr["harm"]["gain"] *= makeup
@@ -784,13 +792,26 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
     scenes = [section_name(sec, si) for si, sec in enumerate(sections)] if layout != "arrangement" else None
     if effects and any(t.get("send") for t in out_tracks):
         import soundfile as sf
-        kind = (reverb or {}).get("type") if (reverb or {}).get("type") in REVERBS else "plate"
-        ir, level = _live_reverb(kind, (reverb or {}).get("decay"))
-        f = parts / f"Reverb {kind} {(ir.shape[1] - 2048) / C.SR:.2f}s filtered.wav"   # (the mixer's filters in it: Hybrid's EQ is off)
-        sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
-        for t in out_tracks:  # (one response for every track: each reverb's level is its device's Dry/Wet, als.reverb_wet)
-            if t.get("send"):
-                t["reverb"] = dict(ir=f, wet=REVERB_WET * t["send"], level=level)
+        mixer = rvb_res(None, rev_kind, rev_decay)
+        files = {}
+        for t in out_tracks:  # (a response per setting, shared by the tracks with it: each reverb's level is its device's Dry/Wet, als.reverb_wet)
+            if not t.get("send"):
+                continue
+            key = rvb_res(t.get("rvb"), rev_kind, rev_decay)
+            if key not in files:
+                ir, level = _live_reverb(*key)
+                kind_, decay_, pre_, hc_ = key
+                own = "" if key == mixer else (f" pre {pre_:g}ms" if pre_ else "") + (f" cut {hc_ / 1000:g}k" if hc_ < RVB["hc"][1] else "")
+                f = parts / f"Reverb {kind_} {(ir.shape[1] - 2048) / C.SR - pre_ / 1000:.2f}s{own} filtered.wav"   # (the mixer's filters in it: Hybrid's EQ is off)
+                sf.write(str(f), ir.T, C.SR, subtype="FLOAT")
+                files[key] = (f, level)
+            t["reverb"] = dict(ir=files[key][0], wet=REVERB_WET * t["send"], level=files[key][1])
+        if any(k_ != mixer for k_ in files):
+            fx_note = (fx_note + "; " if fx_note else "") + (
+                "Tracks with their own reverb play their own response file in Hybrid Reverb: its room, decay and "
+                "pre-delay made as the mixer makes them, its high cut filtered in. Hybrid's own Pre-Delay and EQ stay "
+                "off, as calibrated; a pre-delay longer than the rooms' own few milliseconds and a high cut have not "
+                "been checked against Live by a bounce")
     groups, main, written = [], None, {}
     for t_ in out_tracks:
         (t_.get("harm") or {}).pop("made_up", None)

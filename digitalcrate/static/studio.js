@@ -1873,7 +1873,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.Q = -3.0103;      // Web Audio's lowpass / highpass Q is in dB: this is Butterworth (no resonance)
   BL.FX_ORDER = ['spatial','harm','eq','duck','dly','rev'];
   BL.fxOrder = order => [...new Set([...(Array.isArray(order)?order:[]).filter(x=>BL.FX_ORDER.includes(x)),...BL.FX_ORDER])];
-  BL.fxFields = p => ({...(Array.isArray(p?.eq8)?{eq8:p.eq8.map(b=>({...b}))}:{}),...(Array.isArray(p?.fxOrder)?{fxOrder:BL.fxOrder(p.fxOrder)}:{}),...(p?.wob&&typeof p.wob==='object'?{wob:{...p.wob}}:{}),...(BL.tenvOn(p)?{tenv:BL.tenvOf(p)}:{})});
+  BL.fxFields = p => ({...(Array.isArray(p?.eq8)?{eq8:p.eq8.map(b=>({...b}))}:{}),...(Array.isArray(p?.fxOrder)?{fxOrder:BL.fxOrder(p.fxOrder)}:{}),...(BL.rvbClean(p?.rvb)?{rvb:BL.rvbClean(p.rvb)}:{}),...(p?.wob&&typeof p.wob==='object'?{wob:{...p.wob}}:{}),...(BL.tenvOn(p)?{tenv:BL.tenvOf(p)}:{})});   // (rvb: BL.rvbClean, below)
   // Warble (Other tracks, p.wob {on, len, amt}): the loop's speed swung up and down on a sine, one cycle every len bars,
   // amt cents each way at its fastest and slowest; the swing averages out every cycle, so the loop stays on the bar
   BL.WOB = { lens: [0.25, 0.5, 1, 2, 4, 8], len: 1, amt: 25, max: 100 };
@@ -2103,9 +2103,21 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // a little. type: room (small, 0.7 s) · plate (dense and bright, 1.8 s) · hall (large, 3.2 s); decay overrides.
   BL.REVERBS = { room: { decay: 0.7, pre: 0.008, bright: 0.75, er: 5 }, plate: { decay: 1.8, pre: 0.012, bright: 0.9, er: 0 },
     hall: { decay: 3.2, pre: 0.028, bright: 0.6, er: 8 } };
-  BL.makeIR = (ctx, type, decay) => {
+  // (one buffer per room, decay, extra pre-delay and sample rate, shared by every convolver that plays it: building a
+  // long hall is a few hundred thousand draws, and a track's own reverb should not build what another already has)
+  BL.IRS = new Map();
+  BL.makeIR = (ctx, type, decay, extra = 0) => {
+    const key = [ctx.sampleRate, type, +decay || 0, +extra || 0].join('|'), had = BL.IRS.get(key);
+    if (had) { BL.IRS.delete(key); BL.IRS.set(key, had); return had; }
+    const buf = BL.buildIR(ctx, type, decay, extra);
+    BL.IRS.set(key, buf); if (BL.IRS.size > 12) BL.IRS.delete(BL.IRS.keys().next().value);
+    return buf;
+  };
+  // extra: a track's own pre-delay, ms, on top of the room's (the response starts that much later: silence first)
+  BL.buildIR = (ctx, type, decay, extra = 0) => {
     const R = BL.REVERBS[type] || BL.REVERBS.plate, T = Math.max(0.2, Math.min(8, +decay || R.decay)), sr = ctx.sampleRate,
-      n = Math.ceil((T * 1.25 + R.pre) * sr), buf = ctx.createBuffer(2, n, sr), pre = Math.floor(R.pre * sr);
+      off = Math.floor(Math.max(0, +extra || 0) * sr / 1000), n0 = Math.ceil((T * 1.25 + R.pre) * sr), n = n0 + off,
+      buf = ctx.createBuffer(2, n, sr), pre = Math.floor(R.pre * sr);
     let seed = 1234567;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };   // the same room every time
     const gauss = () => { let u = 0; for (let k = 0; k < 4; k++) u += rnd(); return (u - 2) * 1.2; };
@@ -2114,16 +2126,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       // three bands of noise, each with its own decay: lows ring 15% longer, highs half as long (less for a bright plate)
       const kL = Math.exp(-2 * Math.PI * 350 / sr), kH = Math.exp(-2 * Math.PI * 3500 / sr);
       const tL = T * 1.15, tM = T, tH = T * (0.35 + 0.45 * R.bright), att = Math.floor(0.012 * sr);
-      for (let i = pre; i < n; i++) {
+      for (let i = pre; i < n0; i++) {
         const t = (i - pre) / sr, x = gauss();
         lp = kL * lp + (1 - kL) * x; lp2 = kH * lp2 + (1 - kH) * x;
         const low = lp, high = x - lp2, mid = lp2 - lp;
         const e = b => Math.pow(10, -3 * t / b);                                   // -60 dB at each band's decay time
-        d[i] = (low * e(tL) * 1.6 + mid * e(tM) + high * e(tH) * R.bright) * Math.min(1, (i - pre) / att);
+        d[off + i] = (low * e(tL) * 1.6 + mid * e(tM) + high * e(tH) * R.bright) * Math.min(1, (i - pre) / att);
       }
       for (let k = 0; k < R.er; k++) {                                              // early reflections: a few discrete echoes
         const at = pre + Math.floor((0.004 + rnd() * 0.05) * sr * (type === 'hall' ? 1.6 : 1));
-        if (at < n) d[at] += (rnd() < 0.5 ? -1 : 1) * (0.9 - k * 0.08);
+        if (at < n0) d[off + at] += (rnd() < 0.5 ? -1 : 1) * (0.9 - k * 0.08);
       }
     }
     let e = 0; for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < n; i++) e += d[i] * d[i]; }
@@ -2133,13 +2145,57 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   BL.reverb = (ctx, out, set) => {
     const inp = ctx.createGain(), hp = ctx.createBiquadFilter(), cv = ctx.createConvolver(), lp = ctx.createBiquadFilter(), wet = ctx.createGain();
-    hp.type = 'highpass'; hp.frequency.value = 180; lp.type = 'lowpass'; lp.frequency.value = 9000; wet.gain.value = 0.9; cv.normalize = false;
+    hp.type = 'highpass'; hp.frequency.value = 180; lp.type = 'lowpass'; lp.frequency.value = BL.REV_HC; wet.gain.value = 0.9; cv.normalize = false;
     inp.connect(hp); hp.connect(cv); cv.connect(lp); lp.connect(wet); wet.connect(out);
-    const r = { in: inp, cv, set: (type, decay) => { cv.buffer = BL.makeIR(ctx, type, decay); r.type = type; r.decay = decay; } };
-    r.set((set && set.type) || 'plate', set && set.decay);
+    const r = { in: inp, cv, out, wet, set: (type, decay, pre = 0) => {
+      if (r.buf && r.type === type && r.decay === decay && r.pre === pre) return;
+      cv.buffer = r.buf = BL.makeIR(ctx, type, decay, pre); r.type = type; r.decay = decay; r.pre = pre; } };
+    r.set((set && set.type) || 'plate', set && set.decay, (set && set.pre) || 0);
     return r;
   };
-  BL.setReverb = (MX, type, decay) => { MX.reverb = { type, decay: decay || BL.REVERBS[type].decay }; if (MX.bus && MX.bus.rev) MX.bus.rev.set(type, MX.reverb.decay);Object.values(MX.slots||{}).forEach(p=>p._c?.orderedRev?.set(type,MX.reverb.decay)); };
+  // (every chain made on the bus re-reads the mixer's reverb: a track that follows it, all or in part, moves with it)
+  BL.setReverb = (MX, type, decay) => { MX.reverb = { type, decay: decay || BL.REVERBS[type].decay }; if (MX.bus && MX.bus.rev) MX.bus.rev.set(type, MX.reverb.decay); MX.bus?.chains?.forEach(c => c.revRoute()); };
+
+  // A track's own reverb (p.rvb, in the Reverb card): any of its room (type), decay (s), pre-delay (ms, added to the
+  // room's own) and high cut (Hz, a 12 dB an octave low-pass on what it sends, darker than the reverb's own 9 kHz);
+  // what is left unset is the mixer's (type and decay) or nothing (pre-delay 0, no high cut). A room picked without a
+  // decay takes that room's own, as the mixer's menu does. Cost: the tracks that send to one setting share one
+  // convolver, the mixer's own when they set nothing that changes the response (a high cut alone is a filter on the
+  // track's send), so the render pays one more convolver per distinct room, decay and pre-delay, and none for a track
+  // that sends nothing. studio.js and digitalcrate/mix/core.py (rvb_clean, rvb_res) keep the same rules.
+  BL.REV_HC = 9000;   // Hz: the reverb's own low-pass, and a track's high cut when it has none
+  BL.RVB = { decay: [0.3, 6], pre: [0, 200], hc: [1000, BL.REV_HC] };
+  BL.rvbClean = v => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+    const num = (x, [lo, hi]) => x == null || x === '' || typeof x === 'boolean' || !Number.isFinite(+x) ? null : Math.max(lo, Math.min(hi, +x)), o = {};
+    const d = num(v.decay, BL.RVB.decay), hc = num(v.hc, BL.RVB.hc), pre = num(v.pre, BL.RVB.pre);
+    if (d != null) o.decay = Math.round(d * 10) / 10;
+    if (hc != null && Math.round(hc) < BL.REV_HC) o.hc = Math.round(hc);
+    if (pre != null && Math.round(pre) > 0) o.pre = Math.round(pre);
+    if (typeof v.type === 'string' && Object.hasOwn(BL.REVERBS, v.type)) o.type = v.type;
+    return Object.keys(o).length ? o : undefined;
+  };
+  // what a track's reverb is, given the mixer's {type, decay}: {type, decay, pre, hc} (pre 0 and hc REV_HC when unset)
+  BL.rvbRes = (v, base) => {
+    const r = BL.rvbClean(v) || {}, bt = Object.hasOwn(BL.REVERBS, base?.type) ? base.type : 'plate', type = r.type || bt;
+    const decay = r.decay ?? (r.type ? BL.REVERBS[r.type].decay : (+base?.decay || BL.REVERBS[bt].decay));
+    return { type, decay: +decay, pre: r.pre || 0, hc: r.hc || BL.REV_HC };
+  };
+  // the shared reverbs beside the mixer's (bus.revs: one per room, decay and pre-delay some track sends to). Held by
+  // the chains that send to it; let go by the last, it is taken out once its tail has rung out.
+  BL.revPool = (bus, set) => {
+    const key = [set.type, set.decay, set.pre].join('|'), revs = bus.revs || (bus.revs = new Map());
+    let r = revs.get(key);
+    if (!r) { r = BL.reverb(bus.rev.in.context, bus.rev.out, set); r.pool = key; r.users = 0; revs.set(key, r); }
+    return r;
+  };
+  BL.revHold = (bus, r) => { if (!r?.pool) return; r.users++; clearTimeout(r.dropT); r.dropT = null; };
+  BL.revLet = (bus, r) => {
+    if (!r?.pool || --r.users > 0) return;
+    const ctx = r.in.context, gone = () => { if (r.users > 0) return; r.in.disconnect(); r.wet.disconnect(); bus.revs?.delete(r.pool); };
+    if (!(ctx instanceof AudioContext)) return;   // (offline: no timers run alongside; it is all thrown away after)
+    clearTimeout(r.dropT); r.dropT = setTimeout(gone, 1000 * (r.decay * 1.25 + r.pre / 1000 + 1));
+  };
 
   BL.HARM = { drive: { gain: 0.35 }, oct: { gain: 1.35, lp: 100, hp: 50, top: 240 } };
   const harmonicsPath = (ctx, kind = 'drive') => {
@@ -2271,7 +2327,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     // (the delay's loop is wired only while the delay is on, BL.dlyLoop: a loop with a delay in it is rendered every block)
     vol.connect(key); key.connect(bus.in); bus.env.connect(dk);
     const rsend = ctx.createGain(); rsend.gain.value = 0;
-    if (bus.rev) { vol.connect(rsend); rsend.connect(bus.rev.in); }
+    if (bus.rev) vol.connect(rsend);   // (and on to a reverb: c.revRoute, below)
     const c = { in: inp, core, out, dest, group,busRev:bus.rev, grouped: false, lo, mid, hi, hlp, hlp2, duck, dk, key, vol, send, dl, fb, lp, hg, hgo, rsend, ducked: false,
       hin: { drive: harmonics.in, oct: octave.in }, hout: { drive: hg, oct: hgo }, hon: { drive: false, oct: false }, hoff: {}, idle: false, idleT: null, sink: null, live: true,
       dlyOn: false, dlyTimer: null,
@@ -2338,6 +2394,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     };
     let links=[],eqInput=lo,eqOutput=hlp2;
     const disconnect=(a,b)=>{try{a.disconnect(b)}catch(e){}};
+    // where the reverb send goes: with an FX order, the chain's own reverb (set to the track's reverb or the mixer's);
+    // else the mixer's, or the shared one for the track's own room, decay and pre-delay (BL.revPool) while it sends
+    // anything; its high cut, when it has one, a low-pass on the way (c.rvb: the track's settings, c.rvSend: it sends)
+    c.rvb=null;c.rvSend=false;c.revTo=null;c.hcOn=false;c.hcf=null;
+    c.revRoute=()=>{
+      const base=c.busRev?{type:c.busRev.type,decay:c.busRev.decay}:null,def=BL.rvbRes(null,base),own=c.rvSend&&c.rvb?BL.rvbRes(c.rvb,base):null;
+      let to=null;
+      if(c.ordered){to=c.orderedRev;const w=own||def;to.set(w.type,w.decay,w.pre)}
+      else if(bus.rev)to=own&&(own.type!==def.type||own.decay!==def.decay||own.pre!==def.pre)?BL.revPool(bus,own):bus.rev;
+      const want=!!own&&own.hc<BL.REV_HC;
+      if(want){if(!c.hcf){c.hcf=ctx.createBiquadFilter();c.hcf.type='lowpass';c.hcf.Q.value=BL.Q}
+        if(c.hcOn)c.hcf.frequency.setTargetAtTime(own.hc,ctx.currentTime,.02);else c.hcf.frequency.value=own.hc}
+      if(to===c.revTo&&want===c.hcOn)return;
+      if(c.revTo){if(c.hcOn){disconnect(rsend,c.hcf);disconnect(c.hcf,c.revTo.in)}else disconnect(rsend,c.revTo.in);BL.revLet(bus,c.revTo)}
+      if(to){if(want){rsend.connect(c.hcf);c.hcf.connect(to.in)}else rsend.connect(to.in);BL.revHold(bus,to)}
+      c.revTo=to;c.hcOn=want;
+    };
+    (bus.chains||(bus.chains=new Set())).add(c);c.revRoute();
     // (an idle chain's input stays on its sink: BL.idleWire wires it to c.head, the first stage, when it wakes)
     const link=(a,b)=>{if(a===inp)c.head=b;if(!(a===inp&&c.idle))a.connect(b);links.push([a,b])};
     // the dry core and the harmonics paths wired in now (BL.harmWire), and where they go: the EQ, or the harmonics port
@@ -2372,31 +2446,31 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         harmOuts().forEach(n=>disconnect(n,eqInput));disconnect(eqOutput,duck);if(vin===vol)disconnect(duck,vin);
         if(vin!==vol){wirePath(path,'disconnect');c._duckOutput=P.duckOut;wirePath(path,'connect')}else duck.connect(P.duckOut);
         harmOuts().forEach(n=>n.connect(P.harmOut));
-        disconnect(vol,rsend);if(bus.rev)disconnect(rsend,bus.rev.in);P.revIn.connect(rsend);rsend.connect(c.orderedRev.in);
+        disconnect(vol,rsend);P.revIn.connect(rsend);
         if(c._br){disconnect(inp,c._br.in);disconnect(c._br.out,core);disconnect(P.spIn,P.spOut);P.spIn.connect(c._br.in);c._br.out.connect(P.spOut)}else disconnect(inp,core);
       }
       if(was&&!next){
         harmOuts().forEach(n=>{disconnect(n,P.harmOut);n.connect(eqInput)});eqOutput.connect(duck);if(vin===vol)duck.connect(vin);
         if(vin!==vol){wirePath(path,'disconnect');c._duckOutput=null;wirePath(path,'connect')}else disconnect(duck,P.duckOut);
-        disconnect(P.revIn,rsend);disconnect(rsend,c.orderedRev.in);if(!c.idle)vol.connect(rsend);if(bus.rev)rsend.connect(bus.rev.in);
+        disconnect(P.revIn,rsend);if(!c.idle)vol.connect(rsend);
         if(c._br){disconnect(P.spIn,c._br.in);disconnect(c._br.out,P.spOut);P.spIn.connect(P.spOut);if(!c.idle)inp.connect(c._br.in);c._br.out.connect(core)}else if(!c.idle)inp.connect(core);
         c.head=null;
       }
-      c.ordered=next;
+      c.ordered=next;c.revRoute();
       if(next){
         const stages={spatial:[P.spIn,P.spOut],harm:[core,P.harmOut],eq:[eqInput,eqOutput],duck:[duck,P.duckOut],dly:[P.delayIn,P.delayOut],rev:[P.revIn,P.revOut]};
         let from=inp;for(const key of next){const [a,b]=stages[key];link(from,a);from=b}link(from,vol);
       }
     };
-    const drop=c.drop;c.drop=()=>{drop();clearLinks();c.eq8?.forEach(n=>n.disconnect());if(c.ports)Object.values(c.ports).forEach(n=>n.disconnect());c.orderedRev?.in.disconnect()};
+    const drop=c.drop;c.drop=()=>{drop();clearLinks();if(c.revTo)BL.revLet(bus,c.revTo);c.revTo=null;c.hcf?.disconnect();bus.chains?.delete(c);c.eq8?.forEach(n=>n.disconnect());if(c.ports)Object.values(c.ports).forEach(n=>n.disconnect());c.orderedRev?.in.disconnect()};
     return c;
   };
 
   // s: {gain (linear), eq: [lo, mid, hi] dB, send, delay (s), key (feeds the bus), duck (dB taken off the lows, 0 = off)}
   BL.applyChain = (c, s, t) => {
     const T = 0.02, oct = s.hk === 'oct', harm = s.harm || 0;
-    c.setEq8(s.eq8,t);c.setOrder(s.fxOrder);
-    if(c.orderedRev&&c.ordered&&c.busRev&&(c.orderedRev.type!==c.busRev.type||c.orderedRev.decay!==c.busRev.decay))c.orderedRev.set(c.busRev.type,c.busRev.decay);
+    c.rvb=BL.rvbClean(s.rvb)||null;c.rvSend=(s.rev||0)>0;
+    c.setEq8(s.eq8,t);c.setOrder(s.fxOrder);c.revRoute();
     BL.idleWire(c, s.gain > 0, t);
     if (c.group && !!s.grouped !== c.grouped) {
       const dest = s.grouped ? c.group.in : c.group.rest;
@@ -2489,7 +2563,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.duckDb = d => d && d.db != null ? Math.max(0, Math.min(BL.DUCK.max, +d.db)) : BL.DUCK.db;
   BL.gduckDb = d => d?.ddb != null ? Math.max(0, Math.min(BL.GDUCK.max, +d.ddb)) : BL.GDUCK.db;
   BL.mixOf = (p, stem, o) => ({
-    ...(p.fxOrder?{fxOrder:BL.fxOrder(p.fxOrder)}:{}),...(p.eq8?{eq8:BL.eq8(p).map(b=>({...b,on:b.on&&o.fx&&p.eqOn!==false}))}:{}),
+    ...(p.fxOrder?{fxOrder:BL.fxOrder(p.fxOrder)}:{}),...(p.eq8?{eq8:BL.eq8(p).map(b=>({...b,on:b.on&&o.fx&&p.eqOn!==false}))}:{}),...(BL.rvbClean(p.rvb)?{rvb:BL.rvbClean(p.rvb)}:{}),
     gain: o.on ? Math.pow(10, (p.db || 0) / 20) * (o.fx ? BL.harmComp(p, o.hc) : 1) : 0,
     eq: o.fx && p.eqOn !== false ? (p.eq || [0, 0, 0]) : [0, 0, 0],
     send: o.fx && p.dlyOn !== false ? (p.dly || 0) : 0,
@@ -2644,7 +2718,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const x = p && (p.track != null || p.sample || p.pads || p.loops) ?
       [p.track, p.sample || (p.pads ? ['rack', p.pads.map(x => [x.sample, x.steps, x.vel || {}, x.db || 0, !!x.mute, ...BL.rackMore(x)]), ...(p.swing || p.human ? ['groove', p.swing || 0, p.human || 0, p.seed || 1] : [])] : p.loops ? ['skip', BL.skipSig(p)] : undefined), p.steps, p.every, p.trim || null, p.warp || 0, p.fin || 0, p.fout || 0, p.bar0, p.n, p.k || 1, p.off || 0, p.ct || 0, p.db || 0, !!p.mute,
         p.eq || [0, 0, 0], p.dly || 0, p.dt || '1/8', p.fb ?? 0.35, p.eqOn !== false, p.dlyOn !== false,
-        p.rev || 0, p.revOn !== false, BL.harmAmt(p), !!p.legacyLoop, ...(p.eq8?['eq8',p.eq8]:[]),...(p.fxOrder?['fxOrder',p.fxOrder]:[]), ...(p.cond ? [p.cond] : []), ...(TRACKS.tuneOn(p) ? ['tune', TRACKS.tuneSig(p)] : []), ...(p.hk === 'oct' ? ['oct'] : []),
+        p.rev || 0, p.revOn !== false, BL.harmAmt(p), !!p.legacyLoop, ...(p.eq8?['eq8',p.eq8]:[]),...(p.fxOrder?['fxOrder',p.fxOrder]:[]), ...(BL.rvbClean(p.rvb) ? ['rvb', BL.rvbClean(p.rvb)] : []), ...(p.cond ? [p.cond] : []), ...(TRACKS.tuneOn(p) ? ['tune', TRACKS.tuneSig(p)] : []), ...(p.hk === 'oct' ? ['oct'] : []),
         ...(p.back || p.hold || (p.gate && Object.keys(p.gate).length) ? ['shot', !!p.back, p.gate || {}, !!p.hold] : []),
         ...(p.cut && p.cut.length ? ['cut', p.cut, p.xf || 0] : []), ...(p.pr && p.pr.length ? ['pr', p.pr] : []),
         ...(p.fadein || p.fadeout ? ['fade', p.fadein || 0, p.fadeout || 0] : []), ...(p.alignOff ? ['alignOff'] : []),
@@ -2708,12 +2782,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // bring a snapshot back into the mixer, as opening a saved combination does
   BL.recall = async i => {
     const MX = H.MX; if (!MX.snaps[i]) return;
+    if (i === MX.snapSel && !BL.changed() && MX.snapNext == null) return;   // (already there, nothing queued: nothing to bring back)
     if (i !== MX.snapSel && BL.keep()) toast(`your changes are kept in snapshot ${BL.said(MX.snapSel)}`);
     // while playing: what plays carries on until the snapshot is ready, then it comes in on the next bar line
     let live = false;
     if (MX.on && H.liveQueue) {
+      const from = MX.snapSel;
       const go = await H.liveQueue(MX.snaps[i], i);
       if (go === false || !MX.snaps[i]) return;
+      // (moved on meanwhile, to another snapshot or a new one: the late switch would undo that, so it is dropped)
+      if (MX.snapSel !== from) { if (MX.snapNext === i) MX.snapNext = null; H.draw(); return; }
       live = go === true;
     }
     const s = MX.snaps[i];
@@ -4086,7 +4164,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BR.paint = S => {
     const out = document.getElementById('brnow'), tracks = (BR.now || {}).tracks || {}, deep = P => Math.max(0, ...Object.values(P.q)) * (P.amount ?? 1);   // (how deep the conductor has it, times its amount)
     const now = Object.entries(tracks).map(([id, P]) => [id, deep(P)]).filter(([, v]) => v > 0.05).sort((a, b) => b[1] - a[1]);
-    if (out) out.textContent = !S.on ? '' : !S.owners.length ? 'stopped' : !Object.keys(tracks).length ? 'no knobs set' : now.length ? now.slice(0, 2).map(([id, v]) => `${(H().MX.num || {})[id] ? H().MX.num[id] + ' ' : ''}${BL.tname(id, H().role(id) === id ? id : (BL.KINDNAME[H().role(id)] || id))} ${pct(v)}%`).join(' · ') : 'dry';
+    if (out) out.title = out.textContent = !S.on ? '' : !S.owners.length ? 'stopped' : !Object.keys(tracks).length ? 'no knobs set' : now.length ? now.slice(0, 2).map(([id, v]) => `${(H().MX.num || {})[id] ? H().MX.num[id] + ' ' : ''}${BL.tname(id, H().role(id) === id ? id : (BL.KINDNAME[H().role(id)] || id))} ${pct(v)}%`).join(' · ') : 'dry';
     document.querySelectorAll('[data-brm]').forEach(el => { const P = tracks[el.dataset.brm]; el.style.setProperty('--v', P && Object.keys(P.q).length ? P.lvl.toFixed(3) : 0); });   // (how much of its knobs is on: its amount and the depth counted)
   };
   const changed = (redraw = true) => { BR.softUntil = AC.currentTime + 3; H().save(); if (redraw) H().draw(); BR.kick(); };
@@ -4247,6 +4325,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.fmt = (key, v) => {
     switch (TR.P[key].unit) {
       case 'hz': return Math.round(v)+' Hz';
+      case 's': return v.toFixed(1) + ' s';
+      case 'ms': return Math.round(v) + ' ms';
+      case 'hc': return v >= BLEND.REV_HC ? 'off' : (v / 1000).toFixed(1) + ' kHz';   // (a track's reverb high cut)
       case 'st': return signed(v) + ' st';
       case 'ct': return signed(v) + ' ct';
       case 'db': return (v > 0 ? '+' : '') + v.toFixed(1) + ' dB';
@@ -4409,8 +4490,17 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const el = number(e);
       if (!el) return;
       clearTimeout(typeT);
-      const [id, key] = el.dataset.v.split(':');
-      TR.set(id, key, TR.P[key].def);
+      const [id, key] = el.dataset.v.split(':'), spec = TR.P[key], p = H.part(id);
+      if (spec.reset) { if (p) { spec.reset(p, id); H.apply(id); H.checkpoint(); H.save(); H.mark(); TR.refresh(); } return; }
+      TR.set(id, key, spec.def);
+    });
+    // the track's reverb room: the mixer's, or one of its own (which takes that room's decay, as the mixer's menu does)
+    list.addEventListener('change', e => {
+      const sel = e.target.closest?.('[data-rvtype]'); if (!sel) return;
+      const id = sel.dataset.rvtype, p = H.part(id); if (!p) return;
+      const r = { ...p.rvb }; delete r.decay; if (sel.value) r.type = sel.value; else delete r.type;
+      const c = BLEND.rvbClean(r); if (c) p.rvb = c; else delete p.rvb;
+      H.apply(id); H.checkpoint(); H.save(); H.mark(); H.draw();
     });
   };
 
@@ -4423,6 +4513,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     ...field('eq', -12, 12, 0.5, 0, 'db'),
     get: p => p.eq?.[i] ?? 0,
     put: (p, id, v) => { (p.eq ||= [0, 0, 0])[i] = v; },
+  });
+  const rvbPut = (p, key, v) => { const r = BLEND.rvbClean({ ...p.rvb, [key]: v }); if (r) p.rvb = r; else delete p.rvb; };
+  const rvbField = (key, [min, max], step, unit, after = 'apply') => ({
+    min, max, step, unit, after, def: key === 'decay' ? 0 : key === 'hc' ? BLEND.REV_HC : 0,
+    get: p => BLEND.rvbRes(p.rvb, H.MX.reverb)[key],
+    put: (p, id, v) => rvbPut(p, key, v),
   });
   Object.assign(TR.P, {
     g0: eqBand(0),
@@ -4437,6 +4533,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     dly: percent('dly', 0.008),
     rev: percent('rev', 0.01),
     harm: { ...percent('harm', 0.01), get: p => Math.round(BLEND.harmAmt(p) * 100) },
+    // the track's own reverb (p.rvb: BLEND.rvbClean); unset, the mixer's. Decay and pre-delay make a new response, so a
+    // drag is heard when it lets go; the high cut is a filter, heard as it moves
+    rvdecay: { ...rvbField('decay', BLEND.RVB.decay, 0.1, 's', 'release'), reset: p => rvbPut(p, 'decay', null),
+      tip: 'how long the reverb rings; unset, the mixer\'s (or the room\'s own when one is picked here). Double-click: the mixer\'s again' },
+    rvpre: { ...rvbField('pre', BLEND.RVB.pre, 5, 'ms', 'release'), tip: 'a gap before the reverb starts, on top of the room\'s own: the dry sound stays in front' },
+    rvhc: { ...rvbField('hc', BLEND.RVB.hc, 100, 'hc'), tip: 'darkens what this track sends to the reverb (a 12 dB an octave low-pass); off at 9 kHz, the reverb\'s own' },
     duck: {
       ...field('duck', 0, BLEND.DUCK.max, 0.5, BLEND.DUCK.db, 'cut'),
       get: (p, id) => BLEND.duckDb(H.MX.duck[id]),
@@ -4597,8 +4699,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const eq = device('eq', toggle('eqon', 'EQ Eight', p.eqOn !== false) + TR.eqHTML(id), fx && p.eqOn !== false);
     const dly = device('dly', toggle('dlyon', 'Delay', p.dlyOn !== false) +
       num('dt', 'Time') + num('fb', 'Feedback') + num('dly', 'Amount'), fx && p.dlyOn !== false);
+    const mine = BLEND.rvbClean(p.rvb) || {}, mx = H.MX.reverb || {};
+    const room = `<label class="rvtype">Room<select data-rvtype="${id}" aria-label="Reverb room" title="the room this track's reverb plays: the mixer's (set at the top), or one of its own">${[['', `mixer's (${mx.type || 'plate'})`], ...Object.keys(BLEND.REVERBS).map(k => [k, k])].map(([v, t]) => `<option value="${v}"${(mine.type || '') === v ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`;
     const rev = device('rev', toggle('revon', 'Reverb', p.revOn !== false) +
-      num('rev', 'Amount'), fx && p.revOn !== false);
+      num('rev', 'Amount') + room + num('rvdecay', 'Decay') + num('rvpre', 'Pre-delay') + num('rvhc', 'High cut'), fx && p.revOn !== false);
     const octave = toggle('hk', 'Octave', p.hk === 'oct',
       'Add the octave above the lows. Switch off for the driven sound and higher overtones that carry on small speakers.');
     let tail;
@@ -5485,7 +5589,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // (a pad track is a one-shot track that holds its sample: the same machinery, its own dice and search)
  const MAXT=48;  // tracks in a mashup
  const CLEANED=new Set(['other','vocals']);  // tracks with a Clean switch (its setting is the track's: a new part keeps it)
- HELP.fx=['Effects in the Live set','<b>effects as Live devices</b> (the default): the audio is exported without the effects, and Live\'s own devices are set to match, fitted to the mixer by measuring them in Live. On each track that uses them: EQ Eight, Delay, Hybrid Reverb (playing the mixer\'s own impulse response), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). With GLUE on, Drums, Tops and drum racks go into a group track with a Compressor; with MASTER on, the Main track gets an EQ Eight and two Compressors and its fader sits at -0.9 dB. You can change all of it in Live. It is close, not identical: the delay\'s echoes are a little duller around 4 to 5 kHz, and the compressors let go at their own pace.<br><br>Each track\'s devices are set from the first snapshot it plays in. A later snapshot\'s levels and mutes carry; its own EQ, delay, reverb and harmonics don\'t, and the message after the export says how many snapshots that leaves out. <b>as the strip plays</b> puts such a part on a second track set its way, except a layer that stays into the next snapshot (it keeps its first settings). Spatial FX are devices too: held at the knobs in scenes, automated over the run in the arrangement and as the strip plays.<br><br><b>effects rendered</b>: fixed audio with the loop tails wrapped. Untouched legacy routing renders EQ, delay and reverb. Reordered chains also render harmonics in their chosen position. Active ordered Spatial FX or Duck is rejected explicitly rather than omitted; bypass those stages or use Live devices. Glue and master are not rendered. Each snapshot keeps its own settings.<br><br><b>dry</b>: no effects.<br><br>Not exported in any mode: the ducks (Live\'s devices can\'t follow the drums the way the mixer does) and Warble. The blends between snapshots are in the set only when it is laid out <b>as the strip plays</b>.'];  // (the ? beside the export's effects select)
+ HELP.fx=['Effects in the Live set','<b>effects as Live devices</b> (the default): the audio is exported without the effects, and Live\'s own devices are set to match, fitted to the mixer by measuring them in Live. On each track that uses them: EQ Eight, Delay, Hybrid Reverb (playing the mixer\'s own impulse response), and for harmonics a rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave). A track with its own reverb (room, decay, pre-delay, high cut) gets a response file of its own in its Hybrid Reverb; its pre-delay and high cut are in that file, not yet checked against Live by a bounce. With GLUE on, Drums, Tops and drum racks go into a group track with a Compressor; with MASTER on, the Main track gets an EQ Eight and two Compressors and its fader sits at -0.9 dB. You can change all of it in Live. It is close, not identical: the delay\'s echoes are a little duller around 4 to 5 kHz, and the compressors let go at their own pace.<br><br>Each track\'s devices are set from the first snapshot it plays in. A later snapshot\'s levels and mutes carry; its own EQ, delay, reverb and harmonics don\'t, and the message after the export says how many snapshots that leaves out. <b>as the strip plays</b> puts such a part on a second track set its way, except a layer that stays into the next snapshot (it keeps its first settings). Spatial FX are devices too: held at the knobs in scenes, automated over the run in the arrangement and as the strip plays.<br><br><b>effects rendered</b>: fixed audio with the loop tails wrapped. Untouched legacy routing renders EQ, delay and reverb. Reordered chains also render harmonics in their chosen position. Active ordered Spatial FX or Duck is rejected explicitly rather than omitted; bypass those stages or use Live devices. Glue and master are not rendered. Each snapshot keeps its own settings.<br><br><b>dry</b>: no effects.<br><br>Not exported in any mode: the ducks (Live\'s devices can\'t follow the drums the way the mixer does) and Warble. The blends between snapshots are in the set only when it is laid out <b>as the strip plays</b>.'];  // (the ? beside the export's effects select)
  HELP.layout=['Where the clips go in the Live set','<b>scenes</b> (the default): each snapshot is a row of Session View; launch a row to recall it.<br><br><b>arrangement</b>: the snapshots end to end in the Arrangement, each as long as you choose, with a hard cut between them.<br><br><b>both</b>: the two together.<br><br><b>as the strip plays</b>: the play strip on auto, once through, as one continuous Arrangement: each snapshot held for the strip\'s hold, each transition over its own bars, every layer with its own style and bars, ending on the last snapshot after its hold. A part\'s clip runs where it sounds, so clips overlap where a blend does (a slot gets a second track for that). The blends are automation you can edit: each track\'s <b>Blend</b> Utility (its Gain: the crossfade, a cut, a level that glides) and, for a filter handoff, its <b>Blend filter</b> EQ Eight (the cutoffs). Both come before the track\'s effects, so reverb and delay ring on after a part has gone. A locator at each snapshot and each transition, the loop brace over the whole run.<br><br>Each snapshot is also a scene in Session View, to launch while you tinker: its parts on the tracks they play on in the run, at the snapshot\'s own levels. The blends and Spatial FX are automation in the Arrangement only, and a scene\'s clips may still play through it as it stands at the playhead, so a track can come in silent or filtered: move its Blend Gain and Live leaves that automation off until you press Back to Arrangement. Shown when there are two snapshots or more.'];  // (the ? beside the export's layout select)
  HELP.racks=['Drum racks in the Live set','<b>racks as Drum Racks</b> (the default): each drum rack track becomes a MIDI track with Live\'s Drum Rack, a pad for each of your pads and takes playing its sample as set here (as far as Live\'s Drum Sampler can), and each snapshot\'s pattern a MIDI clip with swing, humanize and flams in the notes\' timing, where the mixer plays them. You can edit the notes and pads in Live; the swing is fixed in the notes.<br><br><b>racks as Drum Racks, groove editable</b>: the same, but the notes sit on the grid and the swing is a groove in the set\'s Groove Pool, named after it ("DigitalCrate swing 25%"), so in Live the groove\'s Timing sets the swing (100% as here, 0% straight) and its Random the humanize. Live\'s randomness is its own, not the same nudges as here, set to the same spread as your humanize. A rack swung more than 50% can\'t be a groove in Live: its swing stays in its notes.<br><br><b>racks as audio</b>: the pattern rendered here as a looping audio clip, exactly as the mixer plays it, with nothing to edit in Live. The safe choice if Live refuses the set.<br><br>With <b>effects rendered</b>, racks are always audio. Shown only when the mashup has a drum rack.'];  // (the ? beside the export's racks select)
  const exHasRack=()=>MX.order.some(id=>role(id)==='rack'&&MX.slots[id])||(MX.snaps||[]).some(sn=>sn&&Object.entries(sn.slots||{}).some(([id,q])=>q&&(q.stem==='rack'||(sn.roles||{})[id]==='rack'))),
@@ -5545,7 +5649,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if(p.cut&&p.cut.length)part.push('cut',p.cut,p.xf||0);
     if(p.pr&&p.pr.length)part.push('pr',p.pr);
     if(p.alignOff)part.push('alignOff');
-    if(p.eq8||p.fxOrder)part.push('fx',BLEND.fxFields(p));
+    if(p.eq8||p.fxOrder||BLEND.rvbClean(p.rvb))part.push('fx',BLEND.fxFields(p));
     if(p.pads&&(p.swing||p.human))part.push('groove',p.swing||0,p.human||0,p.seed||1);
    }
    return [role(id),part];
@@ -5612,11 +5716,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    companions.set(id,tops);
   }
   const fields=['track','bar0','n','k','off','ct','legacyLoop','artist','title','bars','db','mute','lock',
-   'eq','eq8','fxOrder','eqOn','dly','dt','fb','dlyOn','rev','revOn','hk','fadein','fadeout','tenv','back','half'];
+   'eq','eq8','fxOrder','eqOn','dly','dt','fb','dlyOn','rev','revOn','rvb','hk','fadein','fadeout','tenv','back','half'];
   for(const {mix,id,p} of splits){
    const tops=companions.get(id);
    mix.slots[tops]={stem:'tops'};
-   for(const field of fields)if(p[field]!==undefined)mix.slots[tops][field]=['eq','fxOrder'].includes(field)?p[field].slice():field==='eq8'?p.eq8.map(b=>({...b})):p[field];
+   for(const field of fields)if(p[field]!==undefined)mix.slots[tops][field]=['eq','fxOrder'].includes(field)?p[field].slice():field==='eq8'?p.eq8.map(b=>({...b})):field==='rvb'?{...p.rvb}:p[field];
    delete p.kit;
    delete p._key;
   }
@@ -6088,7 +6192,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function hpush(id){const p=MX.slots[id];if(!has(p))return;const H=MX.hist[id]||(MX.hist[id]=[]),at=MX.hpos[id]??-1,sn=snap(id,p);
   if(sameHistoryPart(H[at],sn)&&(H[at].cond||0)===(sn.cond||0)&&TR.tuneSig(H[at])===TR.tuneSig(sn)&&H[at].hk===sn.hk&&!!H[at].back===!!sn.back&&(H[at].fadein||0)===(sn.fadein||0)&&(H[at].fadeout||0)===(sn.fadeout||0))return;H.length=at+1;H.push(sn);if(H.length>40)H.shift();MX.hpos[id]=H.length-1}
  async function hgo(id,d){const H=MX.hist[id]||[],at=(MX.hpos[id]??-1)+d;if(at<0||at>=H.length)return;out('replaced',id,{by:'history'});const p=MX.slots[id]||(MX.slots[id]={db:-2});
-  MX.hpos[id]=at;delete p._hkRequest;delete p.hk;delete p.eq8;delete p.fxOrder;delete p.tenv;delete p.wob;delete p._viewKey;Object.assign(p,H[at],{since:performance.now(),harm:null,hup:undefined,buf:null,_hc:null,_key:null,_next:null,wbuf:null,_wkey:null,_warpRequest:null});if(MX.roles[id]!==H[at].stem&&H[at].stem)MX.roles[id]=H[at].stem;out('restored',id,{by:'history'});await sync()}
+  MX.hpos[id]=at;delete p._hkRequest;delete p.hk;delete p.eq8;delete p.fxOrder;delete p.rvb;delete p.tenv;delete p.wob;delete p._viewKey;Object.assign(p,H[at],{since:performance.now(),harm:null,hup:undefined,buf:null,_hc:null,_key:null,_next:null,wbuf:null,_wkey:null,_warpRequest:null});if(MX.roles[id]!==H[at].stem&&H[at].stem)MX.roles[id]=H[at].stem;out('restored',id,{by:'history'});await sync()}
  // 🎲 without the wait: once the mixer settles, each unlocked stem slot's next part is picked, rendered and decoded in
  // the background. A click then swaps it in at once, if nothing it was chosen against has changed since (the other
  // slots' parts, the tempo, the key); otherwise the click asks the server as before.
@@ -6155,7 +6259,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function prBands(id,p,live){if(!prOK(id,p)||!(p.pr||[]).length)return'';const L=16*(p.n||1),named=(live&&live.pr)||[];
   return p.pr.map(([a,b,s],k)=>{const x=named.find(y=>y.a===a&&y.b===b&&y.semis===s)||{semis:s};
    return `<span class="mxprb" data-mxprband="${id}:${k}" style="left:${(a/L*100).toFixed(3)}%;width:${((b-a)/L*100).toFixed(3)}%" title="${barTxt(a,b)}: ${tuneTxt(s)}${x.chord?' · plays '+x.chord:''} · click to change it">${esc(prName(x))}${x.chord?` ${TR.prS(s)}`:''}</span>`}).join('')}
- function prHTML(id){const M=MX.pr;if(!M||M.id!==id)return'';if(M.melody)return mdHTML(id);if(M.unsupported)return `<div class="mxfind mxprm"><b>Pitch</b><span class="trpitchpurpose">Range pitch editing and chord suggestions aren't available for this ${TR.name(role(id)).toLowerCase()} track.</span><span>Use the semitone and cents controls in the track header to tune the whole track. Range editing is available on Bass, Other, Vocals and supported sample tracks.</span></div>`;const D=M.data,st_=v=>`${v>0?'+':''}${v} st`,os=isOS(id);
+ function prHTML(id){const M=MX.pr;if(!M||M.id!==id)return'';if(M.melody)return mdHTML(id);if(M.unsupported)return `<div class="mxfind mxprm"><b>Pitch</b><span class="trpitchpurpose">Range pitch editing and chord suggestions aren't available for this ${TR.name(role(id)).toLowerCase()} track.</span><span>Use the semitone and cents controls in the track header to tune the whole track. Range editing is available on Bass, Other, Vocals and supported sample tracks.</span></div>`;const D=M.data,st_=v=>`${v>0?'+':''}${v} st`,pc=v=>v==null?'':` · ${Math.round(v*100)}%`,os=isOS(id);
   const b0=Math.floor(M.a/16)+1,b1=Math.max(b0,Math.ceil(M.b/16)),head=`${M.a===0&&M.b===prLen(id,MX.slots[id])?'Whole loop':'Selected range'} · ${b1>b0?`bars ${b0}–${b1}`:`bar ${b0}`}  <span class="sub">(${barTxt(M.a,M.b)})</span>`;
   const over=(MX.slots[id]?.pr||[]).some(([a,b])=>a<M.b&&b>M.a);
   return `<div class="mxfind mxprm" aria-label="Pitch"><b>${head}${D&&D.chord?` · plays ${D.chords?D.chords.map(c=>esc(signs(c))).join(' then '):esc(signs(D.chord))}`:''}</b>
@@ -6163,7 +6267,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    <span class="sub">${M.loading?'looking…':M.err?esc(M.err):''}</span>
    <span class="mxlab">Semitones</span><input type="number" class="mxwarpn" data-mxprn="${id}" min="-12" max="12" step="1" value="${M.free!=null?esc(M.free):D?Math.round(D.now):0}" title="any shift, in semitones (-12 to 12): Enter or apply sets it"><span class="mxlab">Cents</span><input type="number" class="mxwarpn" data-mxprc="${id}" min="-50" max="50" step="1" value="${M.freeCt!=null?esc(M.freeCt):D?tuneCt(D.now):0}" title="fine: cents between semitones (-50 to 50), on top of the semitones: Enter or apply sets it"><button class="tbtn" data-mxprfree="1">apply</button>${D&&D.now%1?` <span class="sub">now ${esc(tuneTxt(D.now))}</span>`:''}
    <button type="button" class="tbtn" data-mxprsuggest="1" aria-expanded="${!!M.suggest}">Suggested shifts</button>
-   <div class="trsuggestions" ${M.suggest?'':'hidden'}><span class="sub" style="flex-basis:100%">Suggestions for fitting this range to the mix.</span>   ${M.suggest&&D?prShown(M,D).map(o=>`<button class="tbtn${o.semis===D.now?' on':''}" data-mxprpick="${o.semis}" title="${st_(o.semis)} from where it plays without the area${o.fit!=null?` · fits the other tracks ${Math.round(o.fit*100)}% over bar${D.bars.length===1?'':'s'} ${D.bars.join(', ')}`:''}">${o.chord?esc(signs(o.chord))+(o.deg?' · '+esc(signs(o.deg)):''):st_(o.semis)}${o.semis?'':' (as it is)'} <span class="sub">${o.chord?st_(o.semis):''}</span></button>`).join('')+(D.options.length>PR_TOP?`<button class="tbtn" data-mxprmore="1" aria-expanded="${!!M.more}" title="${M.more?'only the best fits':'every shift, -12 to +12 semitones, best fit first'}">${M.more?'fewer':`all ${D.options.length}`}</button>`:''):''}
+   <div class="trsuggestions" ${M.suggest?'':'hidden'}><span class="sub" style="flex-basis:100%">Suggestions for fitting this range to the mix.</span>   ${M.suggest&&D?prShown(M,D).map(o=>`<button class="tbtn${o.semis===D.now?' on':''}" data-mxprpick="${o.semis}" title="${st_(o.semis)} from where it plays without the area${o.fit!=null?` · fits the other tracks ${Math.round(o.fit*100)}% over bar${D.bars.length===1?'':'s'} ${D.bars.join(', ')}`:''}">${o.chord?esc(signs(o.chord))+(o.deg?' · '+esc(signs(o.deg)):''):st_(o.semis)}${o.semis?'':' (as it is)'} <span class="sub">${o.chord?st_(o.semis):''}${pc(o.fit)}</span></button>`).join('')+(D.options.length>PR_TOP?`<button class="tbtn" data-mxprmore="1" aria-expanded="${!!M.more}" title="${M.more?'only the best fits':'every shift, -12 to +12 semitones, best fit first'}">${M.more?'fewer':`all ${D.options.length}`}</button>`:''):''}
 </div>
    ${over?'<button class="tbtn" data-mxprclr="1" title="this area back to the track\'s own pitch">clear</button>':''}
    ${os?`<span class="mxprfine" title="move the area's start or end by a quarter of a step (a 64th note); an area already set moves with it"><span class="mxlab">start</span><button class="tbtn" data-mxprnudge="a:-1" aria-label="start earlier">◂</button><output>${prPt(M.a)}</output><button class="tbtn" data-mxprnudge="a:1" aria-label="start later">▸</button><span class="mxlab">end</span><button class="tbtn" data-mxprnudge="b:-1" aria-label="end earlier">◂</button><output>${prPt(M.b)}</output><button class="tbtn" data-mxprnudge="b:1" aria-label="end later">▸</button></span>`:''}
@@ -6551,7 +6655,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const dock=open?`<section class="trdock trdock-fx" id="mxbusdock" aria-label="Mix bus effects"><div class="trfxrail"><div class="trfxgroup"><div class="trcards">
    ${card('glue',MX.glue.on,sw('mxglue','Glue',MX.glue.on,'Glue on / off: light compression on Drums, Tops and drum racks together (FX on / off leaves it as it is)')+`<span class="mxbusnote">Drums, Tops and racks together</span><span class="mxbusgr">reduction <output id="mxglgr"></output></span>`)}
    ${card('master',MX.mast.on,sw('mxmaster','Master',MX.mast.on,'Master on / off: a light mastering chain on the output (trims the low and high ends, compression and limiting)')+`<span class="mxbusnote">EQ and two compressors on the output</span><span class="mxbusgr">reduction <output id="mxgr"></output></span>`)}
-   ${card('reverb',fx,`<b>Reverb</b><span class="mxbusnote">every track's send</span><label class="mxbusf">type <select id="mxrvtype" title="the room every track's REVERB send goes to; a type brings its own decay">${Object.keys(BLEND.REVERBS).map(k=>`<option ${k===rv.type?'selected':''}>${k}</option>`).join('')}</select></label><label class="mxbusf">decay <input type="range" id="mxrvdecay" min="0.3" max="6" step="0.1" value="${rv.decay}" title="decay time"><output>${(+rv.decay||0).toFixed(1)} s</output></label>`)}
+   ${card('reverb',fx,`<b>Reverb</b><span class="mxbusnote">every track's send</span><label class="mxbusf">type <select id="mxrvtype" title="the mixer's reverb: every track's REVERB send goes to it, unless the track's Reverb card picks its own room, decay or pre-delay; a type brings its own decay">${Object.keys(BLEND.REVERBS).map(k=>`<option ${k===rv.type?'selected':''}>${k}</option>`).join('')}</select></label><label class="mxbusf">decay <input type="range" id="mxrvdecay" min="0.3" max="6" step="0.1" value="${rv.decay}" title="decay time"><output>${(+rv.decay||0).toFixed(1)} s</output></label>`)}
    ${window.BREATH?card('modulate',br,`<b>Spatial FX</b>${BREATH.topHTML()}`):''}
   </div></div></div></section>`:'';
   return `<div class="trk mxbus${open?' mxbusopen':''}" aria-label="Mix bus"><div class="trh"><div class="trname">Mix bus</div>
@@ -7341,7 +7445,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  if(typeof scheduleRefit==='function'){const _sr=scheduleRefit;scheduleRefit=function(){if(st.tab==='M'){MX._refit=true;return}_sr()}}
  const partId=p=>p?[cutKey(p),p.stem,p.track,p.sample,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,!!p.legacyLoop,!!p.kit,p.cond||0,TR.tuneSig(p),p.hk||'',p.hup||''].join('|'):'';
  // the fields save() leaves out when unset: a kept slot loses any the older state didn't have (Object.assign can't)
- const UNDO_OPT=['fadein','fadeout','back','half','gate','hold','swing','human','seed','tall','wide','cut','xf','hup','kit','hk','cond','tune','legacyLoop','alignOff','align','tenv','wob'];  // (not imp: a deal's record id that arrived later still belongs to the part)
+ const UNDO_OPT=['rvb','fadein','fadeout','back','half','gate','hold','swing','human','seed','tall','wide','cut','xf','hup','kit','hk','cond','tune','legacyLoop','alignOff','align','tenv','wob'];  // (not imp: a deal's record id that arrived later still belongs to the part)
  // one step at a time: a ⌘Z or ⌘⇧Z while the one before is still rendering waits for it (run together, the first
  // one's end landed after the second's, its note said undone over a redo, and its sync could be cut short)
  let UNQ=Promise.resolve();

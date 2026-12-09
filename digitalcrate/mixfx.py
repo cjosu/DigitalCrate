@@ -24,6 +24,7 @@ import numpy as np
 
 NOTES = {"1/4": 1 / 4, "1/8": 1 / 8, "3/16": 3 / 16, "1/16": 1 / 16}  # a delay's note value as a share of a bar
 REVERB_WET = 0.9
+REVERB_HC = 9000.0   # Hz: the reverb's own low-pass; a track's high cut (fx["rvb"]["hc"]) is a second one below it
 DEFAULT_Q_DB = 1.0   # Web Audio's default Q, which the page's delay and reverb filters keep
 MAX_DELAY = 1.9      # seconds: the page's cap on the delay line
 
@@ -153,18 +154,23 @@ def responses(n, sr, bpm, fx, ir=None):
         for ch in range(2):                                   # a response longer than the loop comes round on itself
             np.add.at(w[ch], np.arange(ir.shape[1]) % n, ir[ch])
         R = np.fft.rfft(w, axis=1)
-        wet += send * REVERB_WET * _resp(biquad("highpass", sr, 180), z1) * R * _resp(biquad("lowpass", sr, 9000), z1)
+        R = R * _resp(biquad("highpass", sr, 180), z1) * _resp(biquad("lowpass", sr, REVERB_HC), z1)
+        hc = float((fx.get("rvb") or {}).get("hc") or REVERB_HC)
+        if hc < REVERB_HC:   # (the track's high cut: a Butterworth low-pass on what it sends, the page's c.hcf)
+            R = R * _resp(biquad("lowpass", sr, hc, q=EQ_LP_Q_DB), z1)
+        wet += send * REVERB_WET * R
     return np.stack([E, E]), wet * E
 
 
-def reverb_filtered(ir, sr, pad=2048):
+def reverb_filtered(ir, sr, pad=2048, hc=REVERB_HC):
     """An impulse response (2, m) with the reverb bus's own filters in it, the page's 180 Hz high-pass and 9 kHz
-    low-pass (Web Audio's biquads at Q 1 dB: +1.9 dB at 250 Hz, +1.8 dB at 8 kHz before they fall), pad samples longer
-    for their ring. For a convolver that plays it flat: the Live export's Hybrid Reverb, its EQ off (als.convolver).
+    low-pass (Web Audio's biquads at Q 1 dB: +1.9 dB at 250 Hz, +1.8 dB at 8 kHz before they fall), and a track's high
+    cut below that (hc: a Butterworth low-pass, the page's c.hcf), pad samples longer for their ring. For a convolver that plays it flat: the Live export's Hybrid Reverb, its EQ off (als.convolver).
     -> float32 (2, m + pad)"""
     from scipy.signal import lfilter
     x = np.pad(np.asarray(ir, np.float64), ((0, 0), (0, pad)))
-    for b, a in (biquad("highpass", sr, 180), biquad("lowpass", sr, 9000)):
+    hc = float(hc or REVERB_HC)
+    for b, a in (biquad("highpass", sr, 180), biquad("lowpass", sr, REVERB_HC)) + ((biquad("lowpass", sr, hc, q=EQ_LP_Q_DB),) if hc < REVERB_HC else ()):
         x = lfilter(b / a[0], a / a[0], x, axis=1)
     return x.astype(np.float32)
 
@@ -188,7 +194,7 @@ def channel(y, sr, bpm, fx, ir=None):
             elif effect == "dly" and fx.get("delay"):
                 y = channel(y, sr, bpm, {"delay": fx["delay"]})
             elif effect == "rev" and fx.get("send"):
-                y = channel(y, sr, bpm, {"send": fx["send"]}, ir)
+                y = channel(y, sr, bpm, {"send": fx["send"], **({"rvb": fx["rvb"]} if fx.get("rvb") else {})}, ir)
         # The live fader's compensation is measured on the original source, independent of insert order.
         h = fx.get("harm")
         if h and not h.get("up"):

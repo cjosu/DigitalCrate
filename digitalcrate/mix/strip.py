@@ -14,6 +14,8 @@ Every loop runs on the strip's clock from bar 0 (startVoice), so a part's phase 
 import json
 import math
 
+from .core import rvb_clean
+
 MAX_SNAPS = 16                                                         # BL.MAX_SNAPS
 LETTERS = "".join(chr(65 + k) for k in range(MAX_SNAPS))               # BL.LETTERS: a snapshot's letter, A to P
 
@@ -145,6 +147,8 @@ def part_sig(p):
         x += ["eq8", p["eq8"]]
     if p.get("fxOrder") is not None:
         x += ["fxOrder", p["fxOrder"]]
+    if rvb_clean(p.get("rvb")):
+        x += ["rvb", rvb_clean(p.get("rvb"))]
     if _js(p.get("cond")):
         x.append(p["cond"])
     if p.get("hk") == "oct":

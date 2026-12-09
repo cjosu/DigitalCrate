@@ -234,7 +234,13 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 - **EQ Eight** has eight draggable numbered points over the actual response curve. Select a point or its numbered button, then edit Frequency, Gain, Q/Resonance, Type and On below. Bell and shelves use vertical gain; Low cut and High cut move horizontally and use resonance in dB. Shelf Q and cut Gain are unavailable. Shift-drag is finer; Escape cancels a drag. The whole EQ power keeps stored settings. Disabled bands stay selectable; selecting one does not turn it on. Opening the graph preserves legacy audio; the first actual edit carries its original filters into the eight-band state.
 - **Effect order:** drag a card's header grip, or focus it and press Alt+Left/Right. Spatial FX, Harmonics, EQ, Duck, Delay and Reverb can move; Source Even/Clean/Tune/Transients/Warble stays outside the chain. Untouched mixes keep their original Processing/parallel Sends routing. The first committed reorder puts Delay and Reverb into the track's chain as dry-plus-wet inserts; the cards then show **Effect order**. Bypassed devices keep their position. Order and EQ follow saves, snapshots, Layers and undo.
 - **Align to the drums** (a bass track's **⋯** menu, on by default) shifts the bass loop by up to ±8 ms and flips it when that makes its lows add to the first drums track's kick instead of cancelling; it is measured by itself whenever either part changes, the bass line's facts read `· aligned +2.1 ms, inverted`, and the Live set carries it in the rendered-effects form.
-- **Delay** has time in notes, feedback and amount. **Reverb** uses the mixer's room, plate or hall, its type and decay on the **Mix bus**'s Reverb card. Device dots turn power on/off while retaining settings. **FX on / off** (on the Mix bus row, where a track has S and M) switches every track's processing and harmonics together; Duck retains its existing independent behavior. A muted track costs nothing to play, so a big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
+- **Delay** has time in notes, feedback and amount. **Reverb** has the amount the track sends, and the track's own
+  **Room**, **Decay**, **Pre-delay** and **High cut**. Left alone, they are the mixer's (room, plate or hall, and its
+  decay, on the **Mix bus**'s Reverb card), so older mixes sound as they did. Picking a room gives that room's own decay; double-click
+  Decay to go back. Pre-delay adds a gap before the reverb starts, on top of the room's own few milliseconds. High
+  cut darkens what the track sends (off at 9 kHz, the reverb's own top). Tracks with the same room, decay and
+  pre-delay share one reverb, and a high cut alone costs nothing extra; each other setting in use costs about as
+  much to play as one more track. All of it follows saves, snapshots, Layers, undo and the export. Device dots turn power on/off while retaining settings. **FX on / off** (on the Mix bus row, where a track has S and M) switches every track's processing and harmonics together; Duck retains its existing independent behavior. A muted track costs nothing to play, so a big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
 - **The Mix bus** is the last row of the tracks, as Live's Main track: **FX on / off** where a track has S and M, a line
   saying how it is set (*Glue −1.8 dB · Master −0.9 dB · Reverb plate 1.8 s · Modulate off*), and **▸ FX**, a dock of
   cards made as a track's: **Glue**, **Master**, **Reverb** (the return every track's send feeds: type and decay) and
@@ -706,7 +712,10 @@ your last choices are kept. **⇩ save the Live set…** then asks where to save
 - **Effects** come along one of two ways (the **?** beside the choice explains them).
   - **effects as Live devices** (the default) sets Live's own devices to match, fitted to the mixer by measuring
     them in Live. On each track that uses them: an EQ Eight (hi's low-pass as two 12 dB high cuts), a Delay, and a Hybrid Reverb playing the mixer's own
-    impulse response with the mixer's filters in it, its own EQ off. A track with both delay and reverb sits them
+    impulse response with the mixer's filters in it, its own EQ off. A track with its own reverb plays a file of its
+    own: its room, decay and pre-delay made as the mixer makes them, its high cut filtered in (Hybrid's own Pre-Delay
+    and EQ stay off; a long pre-delay and the high cut in such a file have not yet been checked against Live by a
+    bounce, and the message after the export says so). A track with both delay and reverb sits them
     side by side in a Delay & Reverb rack (Dry, Delay and Reverb chains, as the mixer runs them). Harmonics become a
     rack that plays the part beside a Saturator (the driven sound) or a Roar (the octave), before the EQ. With **GLUE** on, Drums
     and Tops go into a group track with a Compressor; with **MASTER** on, the Main track gets an EQ Eight and two
