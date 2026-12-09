@@ -1318,15 +1318,15 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     page.wait_for_function(f"CRATE.MX.slots['{stem}']&&CRATE.MX.slots['{stem}'].track===902&&CRATE.MX.slots['{stem}'].buf", timeout=120000)
     # save, clear all, open it again
     assert "dirty" in page.locator("#mxsave").get_attribute("class")      # unsaved changes: the button says so
-    page.fill("#mxname", "ui mix")
-    page.click("#mxsave")
-    page.wait_for_selector("#mxload")
+    _name(page,"ui mix")
+    _menu(page, "mxsave")
+    page.wait_for_function("(CRATE.MX.saved||[]).length")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.evaluate(f"(()=>{{const e=document.querySelector('[data-mxdb=\"{stem}\"]');e.value=-9;e.dispatchEvent(new Event('input',{{bubbles:true}}))}})()")
     assert "dirty" in page.locator("#mxsave").get_attribute("class")      # a volume change is a change
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.click("#mxclear")
+    _menu(page, "mxclear")
     assert page.evaluate("Object.keys(CRATE.MX.slots).length") == 0
     # the menu has the names only; opening one asks for its state then
     assert page.evaluate("CRATE.MX.saved.some(m=>m.name==='ui mix')&&CRATE.MX.saved.every(m=>!('state' in m))")
@@ -1342,28 +1342,30 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     _more(page, stem)
     page.click(f'[data-mxdel="{stem}"]')
     page.wait_for_function(f"!CRATE.MX.slots['{stem}']", timeout=10000)
-    page.click("#mxrevert")
+    _menu(page, "mxrevert")
     page.wait_for_function(f"CRATE.MX.slots['{stem}']&&CRATE.MX.slots['{stem}'].track==={saved_track}&&CRATE.MX.slots['{stem}'].buf", timeout=120000)
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.evaluate(f"CRATE.TR.setLoop('{stem}',CRATE.MX.slots['{stem}'].bar0,2)")   # (the saved one had 4 bars: 2 again, for the reload check below)
     page.wait_for_function(f"CRATE.MX.slots['{stem}'].buf&&Math.abs(CRATE.MX.slots['{stem}'].buf.duration-4.8)<0.01", timeout=120000)
     # space starts and stops the mashup, also with a button focused (but not while typing a name)
     was = page.evaluate("CRATE.MX.on")
-    page.locator("#mxsave").focus()
+    page.locator("#mxfile").focus()
     page.keyboard.press("Space")
     page.wait_for_function(f"CRATE.MX.on==={'false' if was else 'true'}", timeout=10000)
+    _menu(page, "mxrename")                                                # (renaming: the name field in the bar)
     page.locator("#mxname").focus()
     page.keyboard.press("Space")
     assert page.evaluate("CRATE.MX.on") == (not was)
-    page.locator("#mxsave").focus()
+    page.keyboard.press("Escape")                                          # (Esc leaves the name as it was)
+    assert page.evaluate("CRATE.MX.name") == "ui mix" and page.locator("#mxname").count() == 0
+    page.locator("#mxfile").focus()
     page.keyboard.press("Space")
     page.wait_for_function(f"CRATE.MX.on==={'true' if was else 'false'}", timeout=10000)
-    page.evaluate("(()=>{const e=document.querySelector('#mxname');e.value=e.value.trim();e.dispatchEvent(new Event('input',{bubbles:true}))})()")
     # ⌘Z undoes the last change in the mashup and ⌘⇧Z brings it back; the part keeps playing
     v0 = page.evaluate(f"CRATE.MX.slots['{stem}'].db||0")
     page.wait_for_timeout(700)
     page.evaluate(f"(()=>{{const e=document.querySelector('[data-mxdb=\"{stem}\"]');e.value=-11;e.dispatchEvent(new Event('input',{{bubbles:true}}));e.dispatchEvent(new Event('change',{{bubbles:true}}))}})()")
-    page.locator("#mxsave").focus()
+    page.locator("#mxfile").focus()
     page.keyboard.press("Meta+z")
     page.wait_for_function(f"(CRATE.MX.slots['{stem}'].db||0)==={v0}&&!!CRATE.MX.slots['{stem}'].buf", timeout=20000)
     page.keyboard.press("Meta+Shift+z")
@@ -1382,7 +1384,7 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
         route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8,
                                                        effects=dict(mode="live", eq=1, delay=0, reverb=0, not_carried=2))))
     page.route("**/api/stems/export", _grab)
-    page.click("#mxexport")
+    _export(page)
     page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
     page.unroute("**/api/stems/export")
     assert "2 snapshots' own effect settings not carried: Live devices are set from each track's first snapshot" in page.inner_text("#toast")
@@ -1422,6 +1424,54 @@ def test_sliders_look_off_at_their_minimum(page):
 
 
 # ---------------------------------------------------------------------------------------------------- stem blends
+def _menu(page, item):
+    """An item of the mix's name menu in the bar (mxsave, mxrename, mxload, mxnew, mxrevert, mxclear, mxdelsaved): opens
+    the menu if it is shut, then clicks the item."""
+    if not page.is_visible(f"#{item}"):
+        page.click("#mxfile")
+    page.click(f"#{item}")
+
+
+def _name(page, name):
+    """Names the mix as a hand does: the name menu's Rename…, the name typed, Enter."""
+    _menu(page, "mxrename")
+    page.fill("#mxname", name)
+    page.press("#mxname", "Enter")
+
+
+def _bus(page):
+    """The Mix bus row's ▸ FX dock, open (Glue, Master, Reverb and Spatial FX)."""
+    if not page.locator("#mxbusdock").count():
+        page.click("#mxbusfx")
+    page.wait_for_selector("#mxbusdock")
+
+
+def _pressed(page, sel):
+    """A Mix bus card's on / off switch (Glue, Master), as it shows: the dock opened first."""
+    _bus(page)
+    return page.get_attribute(sel, "aria-pressed") == "true"
+
+
+def _press(page, sel, on):
+    """A Mix bus card's switch to on or off (a click when it isn't already)."""
+    if _pressed(page, sel) != on:
+        page.click(sel)
+    assert _pressed(page, sel) == on
+
+
+def _exopen(page):
+    """⇩ Ableton… in the bar: the export's options in the modal."""
+    if not page.is_visible("#mxexgo"):
+        page.click("#mxexport")
+    page.wait_for_selector("#mxexgo")
+
+
+def _export(page):
+    """⇩ Ableton…, then the modal's ⇩ save the Live set…"""
+    _exopen(page)
+    page.click("#mxexgo")
+
+
 def _mixer(site, page, bpm=100):
     """🎛 Mashup on the three prepared test songs, with a part dealt into each of the four slots and playing."""
     r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
@@ -1554,8 +1604,8 @@ def _roll(page, slot, track):
 
 
 def _open_saved(page, name):
-    """Open a saved mix from the opener: its button, the name typed into its search, then its row."""
-    page.click("#mxload")
+    """Open a saved mix from the opener: the name menu's Open…, the name typed into its search, then its row."""
+    _menu(page, "mxload")
     page.fill("#mxoq", name)
     page.click(f'#mxopen [data-mxo="{name}"]')
     page.wait_for_selector("#mxopen", state="detached")
@@ -1941,8 +1991,8 @@ def test_a_track_added_on_one_snapshot_copies_to_others(site, page):
     nid = page.evaluate("CRATE.MX.order[1]")
     assert nid not in ("os", "pd")
     _set(page, f'[data-mxdb="{nid}"]', -9, ("input", "change"))
-    page.fill("#mxname", "copy to snapshots")
-    page.click("#mxsave")                                                        # (a save keeps it in B)
+    _name(page,"copy to snapshots")
+    _menu(page, "mxsave")                                                        # (a save keeps it in B)
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     has = lambda: page.evaluate(f"CRATE.MX.snaps.map(s=>s.slots['{nid}']?s.slots['{nid}'].db:null)")
     assert has() == [None, -9, None, None]
@@ -2016,8 +2066,8 @@ def test_tracks_keep_their_numbers(site, page):
         page.wait_for_function("[...document.querySelectorAll('[data-mxrow]')].filter(r=>r.querySelector('.trh>.tkno')).map(r=>r.dataset.mxrow).join()===CRATE.MX.order.join()")
         return page.evaluate("[...document.querySelectorAll('[data-mxrow] .trh>.tkno')].map(b=>+b.dataset.tkno)")
     assert page.evaluate("[CRATE.MX.num,CRATE.MX.numNext]") == [{"os": 1, "pd": 2}, 3] and badges() == [1, 2]
-    page.fill("#mxname", "numbered")
-    page.click("#mxsave")
+    _name(page,"numbered")
+    _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     post = lambda path, body: json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + path, data=json.dumps(body).encode(), method="POST")))
     state = {m["name"]: m["state"] for m in post("api/stems/saved", {"full": True})["mixes"]}["numbered"]
@@ -2027,7 +2077,7 @@ def test_tracks_keep_their_numbers(site, page):
     old["slots"] = {"pd": old["slots"]["pd"]}
     post("api/stems/save", {"name": "unnumbered", "mix": old, "state": {"bpm": 120, "key": None, "slots": {}}})
     page.wait_for_timeout(300)
-    page.click("#mxsave")                                                                  # (saved again: the menu then lists it)
+    _menu(page, "mxsave")                                                                  # (saved again: the menu then lists it)
     page.wait_for_function("!CRATE.MX._saving&&(CRATE.MX.saved||[]).some(m=>m.name==='unnumbered')", timeout=20000)
     _open_saved(page, "unnumbered")
     page.wait_for_function("CRATE.MX.name==='unnumbered'&&CRATE.MX.savedSig", timeout=20000)
@@ -2064,7 +2114,7 @@ def test_tracks_keep_their_numbers(site, page):
     page.wait_for_function("CRATE.MX.order.length===4")
     page.evaluate("CRATE.mxPlay(false)")
     assert badges() == [1, 2, 3, 4]
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     want = page.evaluate("CRATE.MX.num")
     assert want == {"pd": 1, "os": 2, nid: 3, page.evaluate("CRATE.MX.order[3]"): 4}
@@ -2101,13 +2151,13 @@ def test_auto_hold_is_saved_with_the_mix(site, page):
     page.click("#pbback")
     page.wait_for_selector("#snplay")
     name = "held"                                                              # (short: a long name in the menu widens the mixer's head)
-    page.fill("#mxname", name); page.click("#mxsave")
+    _name(page,name); _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     saved = json.load(urllib.request.urlopen(urllib.request.Request(site["base"] + "api/stems/saved", data=b'{"full": true}', method="POST")))["mixes"]
     state = {m["name"]: m["state"] for m in saved}[name]
     assert state["autoHold"] == 16
     page.evaluate("CRATE.MX.autoHold=8")
-    page.wait_for_function("document.querySelector('#mxload')")
+    page.wait_for_function("(CRATE.MX.saved||[]).length")
     _open_saved(page, name)                                                    # open it again
     page.wait_for_function("n=>CRATE.MX.autoHold===16&&CRATE.MX.name===n", arg=name, timeout=20000)
     page.evaluate("CRATE.mxPlay(false)")
@@ -2127,6 +2177,7 @@ def test_export_as_the_strip_plays(site, page):
     carries the mix's hold and transitions, and the set that comes back is the strip's run."""
     from digitalcrate import als
     saved = _shot_strip(site, page, hold=16)
+    _exopen(page)
     assert page.evaluate("[...document.querySelectorAll('#mxexlay option')].map(o=>o.value)") == ["session", "arrangement", "both", "strip"]
     page.select_option("#mxexlay", "strip")
     page.wait_for_function("document.querySelector('#mxexbars')&&document.querySelector('#mxexbars').hidden")
@@ -2136,7 +2187,7 @@ def test_export_as_the_strip_plays(site, page):
         sent.append(body)
         route.continue_(post_data=json.dumps(dict(body, reveal=False)))   # (no Finder window)
     page.route("**/api/stems/export", _go)
-    page.click("#mxexport")
+    _export(page)
     page.wait_for_function("/Live set|export failed/.test(document.querySelector('#toast').textContent)", timeout=180000)
     page.unroute("**/api/stems/export")
     ex = sent[0]
@@ -2212,12 +2263,13 @@ def test_snapshot_says_when_the_mixer_has_moved_on(site, page):
     page.click("#snundo")
     page.wait_for_function(f"!CRATE.MX.slots['{sid}']&&CRATE.MX.snapSel===null", timeout=30000)
     # clear all is a clean slate: the strip goes too (asked once more first), so it can't tag along into the next one
-    place = page.evaluate("JSON.stringify([...document.querySelectorAll('#mxclear,#mxexport')].map(b=>{const r=b.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top),Math.round(r.width)]}))")
-    page.click("#mxclear")
-    # asking first: the button says so in place (nothing in the bar moves)
-    assert page.evaluate("CRATE.MX.snaps.length") == 1 and page.inner_text("#mxclear") == "sure?"
-    assert place == page.evaluate("JSON.stringify([...document.querySelectorAll('#mxclear,#mxexport')].map(b=>{const r=b.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top),Math.round(r.width)]}))")
-    page.click("#mxclear")
+    page.click("#mxfile")                                                          # (the name menu, open)
+    place = page.evaluate("JSON.stringify([...document.querySelectorAll('#mxfile,#mxclear,#mxexport')].map(b=>{const r=b.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top),Math.round(r.width)]}))")
+    _menu(page, "mxclear")
+    # asking first: the item says so in place, the menu stays open (nothing in the bar moves)
+    assert page.evaluate("CRATE.MX.snaps.length") == 1 and page.inner_text("#mxclear") == "sure?" and page.is_visible("#mxclear")
+    assert place == page.evaluate("JSON.stringify([...document.querySelectorAll('#mxfile,#mxclear,#mxexport')].map(b=>{const r=b.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top),Math.round(r.width)]}))")
+    _menu(page, "mxclear")
     assert page.evaluate("CRATE.MX.snaps.length") == 0 and page.evaluate("Object.keys(CRATE.MX.slots).length") == 0
     page.evaluate("CRATE.mxPlay(false)")
     page.evaluate("localStorage.removeItem('dcStems')")
@@ -2265,6 +2317,7 @@ def test_mashup_reverb_send_and_bar_axis(site, page):
     page.click(f'[data-mxrevon="{sid}"]')                                # off: nothing is sent, the setting is kept
     page.wait_for_function(f"CRATE.MX.slots['{sid}']._c.rsend.gain.value<0.02", timeout=5000)
     assert page.evaluate(f"CRATE.MX.slots['{sid}'].rev") == 0.5
+    _bus(page)                                                           # (the reverb every send feeds: the Mix bus's Reverb card)
     page.select_option("#mxrvtype", "hall")
     page.wait_for_function("CRATE.MX.reverb.type==='hall'&&CRATE.MX.bus.rev.type==='hall'", timeout=5000)
     assert page.evaluate(f"document.querySelector('[data-mxwave=\"{sid}\"] canvas').height") > 40
@@ -2417,21 +2470,21 @@ def test_saving_under_a_new_name_asks_about_another_ones_snapshots(site, page):
     _mixer(site, page)
     page.click("#sncap")
     page.wait_for_selector("#snrep")
-    page.fill("#mxname", "first one")
+    _name(page,"first one")
     page.evaluate("""() => {
         const api = CRATE.api;
         CRATE.api = (path, body) => path === 'api/stems/save'
             ? new Promise(resolve => { window.releaseSave = () => { CRATE.api = api; resolve(api(path, body)); }; })
             : api(path, body);
     }""")
-    page.click("#mxsave")
-    assert page.locator("#mxsave").is_disabled() and "saving" in page.inner_text("#mxsave")
+    _menu(page, "mxsave")
+    assert page.locator("#mxsave").is_disabled() and "saving" in page.inner_text("#mxsave").lower()
     page.evaluate("CRATE.mxSync()")
-    assert page.locator("#mxsave").is_disabled() and "saving" in page.inner_text("#mxsave")
+    assert page.locator("#mxsave").is_disabled() and "saving" in page.inner_text("#mxsave").lower()
     page.evaluate("releaseSave()")
     page.wait_for_function("!document.querySelector('#mxsave').disabled && !document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.fill("#mxname", "second one")
-    page.click("#mxsave")
+    _name(page,"second one")
+    _menu(page, "mxsave")
     page.wait_for_selector(".mxask")                                 # asked, not saved yet
     page.click("#mxdropsn")
     page.wait_for_function("CRATE.MX.name==='second one'&&CRATE.MX.snaps.length===0", timeout=10000)
@@ -2610,10 +2663,10 @@ def test_effects_are_numbers_in_selected_track_chain(site, page):
     def devs(s):
         _device(page,s,None)
         return  page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trdock .trcards>.trdev')].map(d=>d.dataset.dev).sort()")
-    assert devs("drums") == sorted(["eq", "dly", "rev", "breath", "harm"])
-    assert devs("vocals") == sorted(["eq", "dly", "rev", "breath", "harm", "clean"])      # (Clean: on vocals and other)
-    assert devs("bass") == sorted(["eq", "dly", "rev", "breath", "harm", "even", "duck"])
-    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath"])
+    assert devs("drums") == sorted(["eq", "dly", "rev", "breath", "harm", "tenv"])                # (Transients: every stem loop)
+    assert devs("vocals") == sorted(["eq", "dly", "rev", "breath", "harm", "clean", "tune", "tenv"])   # (Clean: on vocals and other; Tune: vocals)
+    assert devs("bass") == sorted(["eq", "dly", "rev", "breath", "harm", "even", "duck", "tenv"])
+    assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath", "tenv", "wob"])   # (Warble: other)
     page.evaluate("CRATE.TR.set('bass','fb',60)")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass.fb") == 0.6
     page.evaluate("CRATE.TR.set('bass','dly',50)")
@@ -2913,7 +2966,7 @@ def test_a_stem_track_fades_in_and_out(site, page):
     assert abs(g[4] - 0.2) < 0.03 and abs(g[3] - 1) < 1e-3                                    # down over the last beat
     # an undo step
     page.wait_for_timeout(700)
-    page.locator("#mxsave").focus()
+    page.locator("#mxfile").focus()
     page.keyboard.press("Meta+z")
     page.wait_for_function("CRATE.MX.slots.vocals&&!CRATE.MX.slots.vocals.fadeout&&CRATE.MX.slots.vocals.fadein===2", timeout=20000)
     page.keyboard.press("Meta+Shift+z")
@@ -2922,10 +2975,10 @@ def test_a_stem_track_fades_in_and_out(site, page):
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
     assert page.evaluate("[CRATE.MX.snaps[0].slots.vocals.fadein,CRATE.MX.snaps[0].slots.vocals.fadeout]") == [2, 1]
     # a saved mix keeps them: saved, cleared, opened again
-    page.fill("#mxname", "fade mix")
-    page.click("#mxsave")
+    _name(page,"fade mix")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
+    _menu(page, "mxclear"); _menu(page, "mxclear")                   # (there's a snapshot: clear asks “sure?” first)
     page.wait_for_function("!CRATE.MX.slots.vocals")
     _open_saved(page, "fade mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s", timeout=120000)
@@ -2938,8 +2991,8 @@ def test_a_stem_track_fades_in_and_out(site, page):
         route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8)))
     page.route("**/api/stems/export", _grab)
     page.route("**/api/stems/exportas", lambda route: route.fulfill(status=200, body=json.dumps(dict(to="/tmp/x.als"))))
-    page.click("#mxexport")
-    page.wait_for_function("document.querySelector('#mxexport')&&!document.querySelector('#mxexport').disabled", timeout=10000)
+    _export(page)
+    page.wait_for_function("document.getElementById('modal').hidden", timeout=10000)   # (exported: the modal shuts)
     assert sent and sent[0]["sections"][0]["slots"]["vocals"]["fadein"] == 2 and sent[0]["sections"][0]["slots"]["vocals"]["fadeout"] == 1
 
 
@@ -2990,7 +3043,7 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
     page.wait_for_function("CRATE.MX.slots.vocals.fadein===2&&!CRATE.MX.slots.vocals.fadeout")
     # an undo step
     page.wait_for_timeout(700)
-    page.locator("#mxsave").focus()
+    page.locator("#mxfile").focus()
     for want in ("p.fadein===1&&p.back", "!p.fadein&&p.back", "!p.fadein&&!p.back"):
         page.keyboard.press("Meta+z"); page.wait_for_function(f"(p=>p&&{want})(CRATE.MX.slots.vocals)", timeout=20000)
     page.wait_for_function("CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals._s.src.buffer===CRATE.MX.slots.vocals.buf")
@@ -3016,10 +3069,10 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
     assert page.evaluate("CRATE.MX.snaps[0].slots.vocals.back") is True
     # a saved mix keeps it: saved, cleared, opened again, playing backwards
-    page.fill("#mxname", "back mix")
-    page.click("#mxsave")
+    _name(page,"back mix")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
-    page.click("#mxclear"); page.click("#mxclear")                   # (there's a snapshot: clear asks “sure?” first)
+    _menu(page, "mxclear"); _menu(page, "mxclear")                   # (there's a snapshot: clear asks “sure?” first)
     page.wait_for_function("!CRATE.MX.slots.vocals")
     _open_saved(page, "back mix")
     page.wait_for_function("CRATE.MX.slots.vocals&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.vocals._s&&CRATE.MX.slots.vocals.back===true", timeout=120000)
@@ -3041,8 +3094,8 @@ def test_a_stem_track_shape_reverses_the_loop_and_fades_it(site, page):
         route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=8)))
     page.route("**/api/stems/export", _grab)
     page.route("**/api/stems/exportas", lambda route: route.fulfill(status=200, body=json.dumps(dict(to="/tmp/x.als"))))
-    page.click("#mxexport")
-    page.wait_for_function("document.querySelector('#mxexport')&&!document.querySelector('#mxexport').disabled", timeout=10000)
+    _export(page)
+    page.wait_for_function("document.getElementById('modal').hidden", timeout=10000)   # (exported: the modal shuts)
     assert sent and sent[0]["sections"][0]["slots"]["vocals"]["back"] is True
 
 
@@ -3102,7 +3155,8 @@ def test_tracks_fit_the_window(site, page):
         assert page.evaluate("[...document.querySelectorAll('.trwave')].map(e=>Math.round(e.getBoundingClientRect().height))")==[56,56,56,56,56]
         assert page.locator('.trdock').count()==1
         _chain_in_view(page)
-    page.locator('.trk').last.locator('.tractions').scroll_into_view_if_needed()
+    page.locator('.trk[data-mxrow]').last.locator('.tractions').scroll_into_view_if_needed()   # (the last track: the Mix bus row comes after it)
+    page.locator('.trk.mxbus').scroll_into_view_if_needed()
     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
 
 
@@ -3362,7 +3416,7 @@ def _old_state(site, page, track, snap_only=False):
       Object.assign(M.slots.drums,{db:-5,lock:true,eq:[1,0,2],dly:0.2,rev:0.3});await CRATE.mxSync()})()""")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
     # (a name of its own each time: saving over another saved mix of the same name asks first, with a confirm)
-    page.fill("#mxname", f"before tops {next(_old_saves)}"); page.click("#mxsave")
+    _name(page,f"before tops {next(_old_saves)}"); _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()")
     saved = page.evaluate("""snapOnly=>{CRATE.mxPlay(false);const s=JSON.parse(localStorage.getItem('dcStems'));s.v=2;
       [s,...s.snaps].forEach(x=>Object.values(x.slots).forEach(p=>{delete p.kit}));
@@ -3523,10 +3577,10 @@ def test_vocals_duck_tops_and_other(site, page):
     page.click('[data-mxsolo="drums"]')                                              # a vocal that is soloed out ducks nothing
     page.wait_for_function("CRATE.MX.slots.vocals._c.vol.gain.value<0.001")
     page.click('[data-mxsolo="drums"]')
-    page.fill("#mxname", "ducked"); page.click("#mxsave")
+    _name(page,"ducked"); _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    page.click("#mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
+    _menu(page, "mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.evaluate("CRATE.TR.set('other','duck',6)")
     assert "dirty" in page.get_attribute("#mxsave", "class") and page.evaluate("BLEND.changed()") is True
     _device(page,'tops',None)
@@ -3552,7 +3606,7 @@ def test_state_saved_before_the_vocal_duck_uses_its_default(site, page):
     assert "dirty" not in (page.get_attribute("#mxsave", "class") or "")
     page.evaluate("CRATE.MX.snapSel=0"); assert page.evaluate("BLEND.changed()") is False
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).v") == 5
-    page.click("#mxclear"); page.click("#mxclear")                                   # a clean slate ducks as a new mixer does
+    _menu(page, "mxclear"); _menu(page, "mxclear")                                   # a clean slate ducks as a new mixer does
     _roll(page, "other", 902); _roll(page, "vocals", 901)
     page.wait_for_function("CRATE.MX.slots.other._c&&CRATE.MX.slots.other._c.vbanded===true")
 
@@ -3647,6 +3701,7 @@ def test_vocal_duck_releases_a_discarded_mixer_chain(site, page):
     page.evaluate("window.previousOther = CRATE.MX.slots.other._c")
     assert page.evaluate("previousOther.vbanded")
     page.evaluate("CRATE.mxPlay(false)")       # (stopped: the mixer is rebuilt; while playing its chains carry on to the bar line)
+    page.evaluate("CRATE.MX.slots.other.db=-9")   # (changed since: the snapshot you are on comes back only then)
     page.click('[data-sn="0"]')
     page.wait_for_function("!previousOther.vbanded", timeout=1500)
     page.wait_for_function("CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=60000)
@@ -3732,7 +3787,7 @@ def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):
     # what counts as a change: a part with Even has one thing more in its signature; a part without has none (4)
     longer = "(()=>{const s=JSON.parse(CRATE.mxSig()).slots,len=r=>s.find(x=>x[0]===r)[1].length;return len('bass')-len('drums')})()"
     assert page.evaluate(longer) == 1
-    page.fill("#mxname", "even"); page.click("#mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
+    _name(page,"even"); _menu(page, "mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.evaluate("window.evenBuffer = CRATE.MX.slots.bass.buf")
     _device(page,'bass',None)
     page.click('[data-mxeven="bass"]')                                               # off: a new render, and a change
@@ -3743,7 +3798,7 @@ def test_bass_is_even_by_default_and_parts_from_before_are_not(site, page):
     assert asked() == 0 and "dirty" in page.get_attribute("#mxsave", "class") and page.evaluate(longer) == 0
     assert "cond" not in page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass")
     assert page.evaluate("CRATE.MX.hist.bass[CRATE.MX.hpos.bass].cond ?? null") is None
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.reload()                                                                    # a part without it stays without it
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.slots.bass&&CRATE.MX.slots.bass.buf", timeout=60000)
@@ -3823,8 +3878,8 @@ def test_new_parts_use_the_octave_and_parts_from_before_the_clipper(site, page):
     gains(live, "off")
     page.click("#mxfx")
     gains(live, "oct")
-    page.fill("#mxname", "octave")
-    page.click("#mxsave")
+    _name(page,"octave")
+    _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     vol = live + ".vol.gain.value"
     page.wait_for_timeout(200)
@@ -3839,7 +3894,7 @@ def test_new_parts_use_the_octave_and_parts_from_before_the_clipper(site, page):
     assert page.evaluate("Math.max(...__vols)") < hi * 1.03
     assert "dirty" in page.get_attribute("#mxsave", "class")
     assert "hk" not in page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.bass")
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.reload()
     page.wait_for_selector("#mxplay")
@@ -4258,7 +4313,7 @@ def test_master_switch_is_on_by_default_bypasses_and_is_kept(site, page):
         };
     }""")
     _mixer(site, page)
-    assert page.evaluate("CRATE.MX.mast.on") is True and page.is_checked("#mxmaster")   # no saved 'master' key: on
+    assert page.evaluate("CRATE.MX.mast.on") is True and _pressed(page, "#mxmaster")   # no saved 'master' key: on
     page.evaluate("for(let k=0;k<6;k++)document.getElementById('mxmaster').click()")
     assert page.evaluate("CRATE.MX.mast.built===0 && masterRoutedTo('direct')")
     page.evaluate("releaseMasterProbe()")
@@ -4273,8 +4328,8 @@ def test_master_switch_is_on_by_default_bypasses_and_is_kept(site, page):
     page.wait_for_function("document.getElementById('mxgr').textContent===''", timeout=2000)   # off: no readout
     page.wait_for_function("masterRoutedTo('direct')")
     page.reload()
-    page.wait_for_function("typeof CRATE!=='undefined'&&CRATE.MX&&document.getElementById('mxmaster')", timeout=60000)
-    assert not page.is_checked("#mxmaster")                                                    # kept across a refresh
+    page.wait_for_function("typeof CRATE!=='undefined'&&CRATE.MX&&document.getElementById('mxbusfx')", timeout=60000)
+    assert not _pressed(page, "#mxmaster")                                                    # kept across a refresh
 
 
 def test_mixer_undo_preserves_new_mix_settings_and_playback(site, page):
@@ -4287,6 +4342,7 @@ def test_mixer_undo_preserves_new_mix_settings_and_playback(site, page):
     initial = page.evaluate(state)
     assert initial[:3] == [5, True, True] and initial[3] and initial[4] == "oct"
     page.evaluate("window.sourceBeforeUndo = CRATE.MX.slots.bass._s")
+    _bus(page)
     for control, index in (("#mxmaster", 1), ("#mxglue", 2)):
         before = page.evaluate(state)
         after = before.copy()
@@ -4491,8 +4547,9 @@ def test_space_starts_and_stops_the_mashup(site, page):
     page.focus('[data-mxroll="drums"]'); page.keyboard.press("Space")    # on a die: plays, deals nothing
     page.wait_for_timeout(300)
     assert page.evaluate(on) is True and page.evaluate(part) == before
+    _bus(page)
     page.focus("#mxmaster"); page.keyboard.press("Space")                # on a switch: the switch stays as it was
-    assert page.evaluate(on) is False and page.is_checked("#mxmaster")
+    assert page.evaluate(on) is False and _pressed(page, "#mxmaster")
     page.focus("#mxkey"); page.keyboard.press("Space")
     assert page.evaluate(on) is True
     page.focus("#mxbpm"); page.keyboard.press("Space")                   # typing: not a transport key
@@ -4609,8 +4666,8 @@ def test_glue_is_on_by_default_switches_off_and_is_kept(site, page):
         };
     }""")
     _kits(site); _mixer(site, page); _roll(page, "drums", 904); _roll(page, "tops", 905)
-    assert page.locator(".mxmaster:has(#mxmaster) + .mxmaster #mxglue").count() == 1
-    assert page.is_checked("#mxglue")
+    assert _pressed(page, "#mxglue")                                                 # (the Mix bus's dock: Glue's card, then Master's)
+    assert page.locator('#mxbusdock .trdev[data-dev="glue"] + .trdev[data-dev="master"] #mxmaster').count() == 1
     page.wait_for_function("(()=>{const g=CRATE.MX.bus&&CRATE.MX.bus.g,c=id=>CRATE.MX.slots[id]._c;return g&&g.on&&['drums','tops'].every(id=>c(id)&&c(id).grouped)&&['bass','vocals','other'].every(id=>c(id)&&!c(id).grouped)})()")
     assert page.inner_text("#mxglgr") == ""
     page.evaluate("releaseGlueProbe()")
@@ -4621,22 +4678,22 @@ def test_glue_is_on_by_default_switches_off_and_is_kept(site, page):
     page.click("#mxfx")                                                              # the glue is not an effect
     page.wait_for_function("CRATE.MX.fx===false&&CRATE.MX.bus.g.on===true&&CRATE.MX.bus.g.wet.gain.value>0.5")
     page.click("#mxfx")
-    page.uncheck("#mxglue")
+    _press(page, "#mxglue", False)
     page.wait_for_function("CRATE.MX.glue.on===false&&CRATE.MX.bus.g.wet.gain.value<0.01&&CRATE.MX.bus.g.dry.gain.value>0.99")
     assert page.inner_text("#mxglgr") == "" and page.evaluate("CRATE.mxSig()") != with_glue
-    page.check("#mxglue")
+    _press(page, "#mxglue", True)
     for s in ("drums", "tops"):                                                      # no drums: nothing to read
         _more(page, s); page.click(f'[data-mxdel="{s}"]'); page.wait_for_function(f"!CRATE.MX.slots['{s}']")
         if s == "drums":
             assert page.inner_text("#mxglgr").endswith(" dB")                        # Tops alone still use the group
     page.wait_for_function("document.getElementById('mxglgr').textContent===''")
-    page.uncheck("#mxglue")
+    _press(page, "#mxglue", False)
     page.reload()
-    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&document.getElementById('mxglue')", timeout=30000)
-    assert not page.is_checked("#mxglue") and page.evaluate("JSON.parse(localStorage.getItem('dcStems')).glue.on") is False
-    for w in (1512, 1280):                                                           # the longer top row still fits
+    page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&document.getElementById('mxbusfx')", timeout=30000)
+    assert not _pressed(page, "#mxglue") and page.evaluate("JSON.parse(localStorage.getItem('dcStems')).glue.on") is False
+    for w in (1512, 1280):                                                           # the bar and the Mix bus's cards still fit
         page.set_viewport_size({"width": w, "height": 800}); page.wait_for_timeout(200)
-        assert page.evaluate("[...document.querySelectorAll('.mxmaster,.mxmaster *')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
+        assert page.evaluate("[...document.querySelectorAll('.mxtop>*,#mxbusdock [data-dev=glue],#mxbusdock [data-dev=master]')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)"), w
 
 
 GDUCK_AUDIO = """async () => {
@@ -4734,10 +4791,10 @@ def test_drums_duck_other(site, page):
     page.click("#mxfx")                                                              # the ducks are not effects
     page.wait_for_function("CRATE.MX.fx===false&&CRATE.MX.slots.other._c.gbanded===true")
     page.click("#mxfx")
-    page.fill("#mxname", "room"); page.click("#mxsave")
+    _name(page,"room"); _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    page.click("#mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
+    _menu(page, "mxsave"); page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     page.evaluate("CRATE.TR.set('other','gduck',5)")
     assert "dirty" in page.get_attribute("#mxsave", "class") and page.evaluate("BLEND.changed()") is True
     assert page.evaluate("BLEND.gduckDb(CRATE.MX.snaps[0].duck.other)") == 2         # the snapshot keeps its own amount
@@ -4770,10 +4827,10 @@ def test_old_mixes_default_to_drum_duck_and_keep_explicit_settings(site, page):
     assert "dirty" not in (page.get_attribute("#mxsave", "class") or "")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).v") == 5
     # An earlier vocal duck keeps its amount. A snapshot with the Duck switch off stays off.
-    page.click("#mxclear"); page.click("#mxclear")
+    _menu(page, "mxclear"); _menu(page, "mxclear")
     _roll(page, "other", 902); _roll(page, "vocals", 901); _roll(page, "drums", 904)
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    page.fill("#mxname", "four"); page.click("#mxsave")
+    _name(page,"four"); _menu(page, "mxsave")
     page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()")
     saved = page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('dcStems')); s.v = 4;
       for (const mix of [s, ...s.snaps]) for (const d of Object.values(mix.duck || {})) delete d.ddb;
@@ -4827,7 +4884,7 @@ def test_the_song_search_closes(site, page):
         page.wait_for_selector(".mxfind #mxq")
     open_(); page.click(".mxfind [data-mxfindx]")
     assert page.locator(".mxfind").count() == 0
-    open_(); page.locator("#mxsave").focus(); page.keyboard.press("Escape")
+    open_(); page.locator("#mxfile").focus(); page.keyboard.press("Escape")
     assert page.locator(".mxfind").count() == 0
     open_(); page.click('[data-mxrow="drums"] .trname')
     page.wait_for_function("!document.querySelector('.mxfind')")
@@ -4860,16 +4917,160 @@ def test_tracks_open_on_their_loops_and_remember_the_view(site, page):
 
 
 def test_new_starts_a_fresh_mashup(site, page):
-    """＋ new: an empty slate, nothing dealt; it asks first when there is unsaved work, in place."""
+    """New (the name menu): an empty slate, nothing dealt; it asks first when there is unsaved work, in place, the menu
+    staying open."""
     _mixer(site, page)
-    page.fill("#mxname", "keeper"); page.dispatch_event("#mxname", "input")
-    page.click("#mxnew")
-    assert page.inner_text("#mxnew") == "sure?" and page.evaluate("CRATE.MX.name") == "keeper"
-    page.click("#mxnew")
+    _name(page,"keeper")
+    _menu(page, "mxnew")
+    assert page.inner_text("#mxnew") == "sure?" and page.evaluate("CRATE.MX.name") == "keeper" and page.is_visible("#mxnew")
+    _menu(page, "mxnew")
     page.wait_for_function("CRATE.MX.name===''")
     page.wait_for_timeout(1500)
     assert page.evaluate("Object.keys(CRATE.MX.slots).length") == 0                 # nothing is dealt
-    assert page.evaluate("CRATE.MX.snaps.length") == 0 and page.inner_text("#mxnew").strip() == "＋ new"
+    assert page.evaluate("CRATE.MX.snaps.length") == 0 and page.inner_text("#mxnew").strip() == "New" and not page.is_visible("#mxnew")
+
+
+def test_the_mashup_bar_is_one_row_and_the_mix_bus_closes_the_tracks(site, page):
+    """The bar, one row: Layers · ▶ play, tempo, key, groove · 🎲 all, ♥ favorites, 👍, 👎, the harmony fit · the mix's
+    name menu · ⇩ Ableton…, and nothing else. Whole song / Loops sit on the line above the first track, and the Mix bus
+    row (FX on / off where a track has S and M, a line saying how it is set) is the last row, before ＋ add slot."""
+    _mixer(site, page)
+    shown = page.evaluate("""[...document.querySelectorAll('.mxtop button,.mxtop input,.mxtop select')]
+        .filter(e=>e.getClientRects().length).map(e=>e.id)""")
+    assert shown == ["mxlayersbtn", "mxplay", "mxbpm", "mxkey", "mxgroove", "mxall", "mxfavonly", "mxup", "mxdown", "mxfile", "mxexport"]
+    rows = page.evaluate("""(()=>{const t=document.querySelector('.mxtop').getBoundingClientRect().top;
+        return [...document.querySelectorAll('.mxtop>*')].filter(e=>e.getClientRects().length).map(e=>Math.round(e.getBoundingClientRect().top-t))})()""")
+    assert max(rows) - min(rows) <= 8, rows                                          # one row at 1440 px
+    assert page.inner_text("#mxexport").strip() == "⇩ Ableton…"
+    if page.evaluate("CRATE.MX.info&&CRATE.MX.info.fit!=null"):
+        assert page.inner_text(".mxtop .mxfit").startswith("fits ") and page.inner_text(".mxtop .mxfit").endswith("%")
+    for gone in ("mxmaster", "mxglue", "mxrvtype", "mxrvdecay", "mxfx", "mxbuf", "bron", "mxexlay", "mxexfx", "trview"):
+        assert page.locator(f".mxtop #{gone}").count() == 0, gone
+    assert page.locator(".mxgl").count() == 0                                        # (the groove's own line is gone)
+    # Whole song / Loops: the line above the first track, and it still switches
+    assert page.evaluate("(()=>{const v=document.querySelector('.mxlisthead #trview'),r=document.querySelector('[data-mxrow]');return !!(v&&r&&(v.compareDocumentPosition(r)&Node.DOCUMENT_POSITION_FOLLOWING))})()")
+    page.click('.mxlisthead [data-trview="song"]')
+    assert page.get_attribute('.mxlisthead [data-trview="song"]', "aria-pressed") == "true"
+    page.click('.mxlisthead [data-trview="loop"]')
+    assert page.get_attribute('.mxlisthead [data-trview="loop"]', "aria-pressed") == "true"
+    # the Mix bus: the last row, before ＋ add slot; FX on / off in its header, its settings in a line
+    assert page.evaluate("(()=>{const R=[...document.querySelectorAll('#list .trk')];return R[R.length-1].classList.contains('mxbus')&&!R[R.length-1].dataset.mxrow})()")
+    assert page.evaluate("!!(document.querySelector('.mxbus').compareDocumentPosition(document.querySelector('.mxadd'))&Node.DOCUMENT_POSITION_FOLLOWING)")
+    assert page.locator(".mxbus .trh #mxfx").count() == 1 and page.inner_text(".mxbus #mxfx") == "FX on"
+    line = page.inner_text(".mxbus .mxbussum")
+    assert all(w in line for w in ("Glue", "Master", "Reverb", "Modulate off")), line
+    page.click(".mxbus #mxfx")
+    page.wait_for_function("CRATE.MX.fx===false")
+    assert page.inner_text(".mxbus #mxfx") == "FX off"
+    page.click(".mxbus #mxfx")
+    page.wait_for_function("CRATE.MX.fx!==false")
+
+
+def test_the_mix_bus_dock_sets_glue_master_reverb_and_modulate(site, page):
+    """▸ FX on the Mix bus opens a dock of a track's kind of cards: Glue and Master (on / off, their reduction), the Reverb
+    every track's send feeds (type and decay) and Spatial FX (Modulate and its controls). Each still takes effect."""
+    _mixer(site, page)
+    assert page.locator("#mxbusdock").count() == 0                                   # shut at first
+    _bus(page)
+    assert page.eval_on_selector_all("#mxbusdock .trcards>.trdev", "D=>D.map(d=>d.dataset.dev)") == ["glue", "master", "reverb", "modulate"]
+    assert page.get_attribute("#mxbusfx", "aria-expanded") == "true"
+    page.click("#mxglue")
+    page.wait_for_function("CRATE.MX.glue.on===false&&CRATE.MX.bus.g.on===false")
+    assert page.get_attribute("#mxglue", "aria-pressed") == "false"
+    page.click("#mxglue")
+    page.wait_for_function("CRATE.MX.glue.on===true&&CRATE.MX.bus.g.on===true")
+    page.click("#mxmaster")
+    page.wait_for_function("CRATE.MX.mast.on===false")
+    assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).master.on") is False
+    page.click("#mxmaster")
+    page.wait_for_function("CRATE.MX.mast.on===true")
+    page.select_option("#mxrvtype", "hall")
+    page.wait_for_function("CRATE.MX.reverb.type==='hall'&&CRATE.MX.bus.rev.type==='hall'", timeout=5000)
+    _set(page, "#mxrvdecay", 3, ("input", "change"))
+    page.wait_for_function("Math.abs(CRATE.MX.reverb.decay-3)<1e-9", timeout=5000)
+    assert page.inner_text("#mxbusdock [data-dev=reverb] output") == "3.0 s"
+    page.click("#bron")
+    page.wait_for_function("CRATE.MX.breath.on===true")
+    assert page.locator("#mxbusdock #brdepth").count() == 1 and page.locator("#mxbusdock #brpace").count() == 1
+    # shut, its line says how it is set
+    page.click("#mxbusfx")
+    assert page.locator("#mxbusdock").count() == 0
+    line = page.inner_text(".mxbus .mxbussum")
+    assert "Reverb hall 3.0 s" in line and "Modulate on" in line, line
+    page.evaluate("CRATE.mxPlay(false)")
+
+
+def test_the_mix_name_menu_saves_renames_opens_and_deletes(site, page):
+    """The mix's name in the bar is a menu: Save ⌘S, Rename…, Open… ⌘O, New, Revert to saved, Clear all slots, Delete. A dot
+    on the name while there are unsaved changes."""
+    _mixer(site, page)
+    assert not page.is_visible(".mxfilemenu")
+    page.click("#mxfile")
+    assert page.eval_on_selector_all(".mxfilemenu button", "B=>B.map(b=>b.id)") == ["mxsave", "mxrename", "mxload", "mxnew", "mxrevert", "mxclear", "mxdelsaved"]
+    assert page.is_disabled("#mxrevert") and page.is_disabled("#mxdelsaved")         # nothing saved is open
+    page.keyboard.press("Escape")
+    assert not page.is_visible(".mxfilemenu")
+    # Rename…: in place; Esc leaves it, Enter keeps it
+    _menu(page, "mxrename")
+    page.fill("#mxname", "not this"); page.press("#mxname", "Escape")
+    assert page.evaluate("CRATE.MX.name") == "" and page.locator("#mxname").count() == 0
+    _name(page, "menu mix")
+    assert page.evaluate("CRATE.MX.name") == "menu mix" and "menu mix" in page.inner_text("#mxfile")
+    assert page.is_visible(".mxfiledot")                                             # unsaved
+    _menu(page, "mxsave")
+    page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()&&(CRATE.MX.saved||[]).some(m=>m.name==='menu mix')", timeout=20000)
+    assert not page.is_visible(".mxfiledot") and not page.is_visible(".mxfilemenu")
+    # ⌘S saves; Revert to saved drops a change
+    db = page.evaluate("CRATE.MX.slots.bass.db||0")
+    _set(page, '[data-mxdb="bass"]', -13)
+    page.wait_for_function("document.querySelector('.mxfiledot')&&!document.querySelector('.mxfiledot').hidden")
+    _menu(page, "mxrevert")
+    page.wait_for_function(f"(CRATE.MX.slots.bass.db||0)==={db}&&CRATE.MX.slots.bass.buf", timeout=120000)
+    _set(page, '[data-mxdb="bass"]', -12)
+    page.locator("#mxfile").focus(); page.keyboard.press("Meta+s")
+    page.wait_for_function("CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
+    # ⌘O and Open…: the opener under the name
+    page.keyboard.press("Meta+o")
+    page.wait_for_selector("#mxoq:focus")
+    page.keyboard.press("Escape"); page.keyboard.press("Escape")
+    page.wait_for_selector("#mxopen", state="detached")
+    # Delete asks “sure?” in place, the menu staying open
+    _menu(page, "mxdelsaved")
+    assert page.inner_text("#mxdelsaved") == "sure?" and page.is_visible("#mxdelsaved")
+    _menu(page, "mxdelsaved")
+    page.wait_for_function("!(CRATE.MX.saved||[]).some(m=>m.name==='menu mix')", timeout=20000)
+    assert not page.is_visible(".mxfilemenu")
+    # Clear all slots (no snapshots: at once)
+    _menu(page, "mxclear")
+    page.wait_for_function("Object.keys(CRATE.MX.slots).length===0")
+    page.evaluate("CRATE.mxPlay(false)")
+
+
+def test_ableton_export_opens_a_modal_with_its_options(site, page):
+    """⇩ Ableton… opens the export's options in a modal, each with its ?; rows that don't apply are hidden; the choices are
+    remembered on the mix and sent with the save."""
+    _mixer(site, page)
+    sent = []
+    page.route("**/api/stems/exportas", lambda route: route.fulfill(status=200, body=json.dumps(dict(to="/tmp/x.als"))))
+    def _grab(route):
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(status=200, body=json.dumps(dict(als="x.als", tracks=4, clips=4, sections=1, bars=16, layout="arrangement")))
+    page.route("**/api/stems/export", _grab)
+    _exopen(page)
+    assert page.locator('#mxexmodal [data-help="layout"]').count() == 1 and page.locator('#mxexmodal [data-help="fx"]').count() == 1
+    assert not page.is_visible("#mxexpr") and page.locator("#mxexrk").count() == 0   # no pitch areas, no racks
+    assert page.input_value("#mxexlay") == "session" and not page.is_visible("#mxexbars")
+    page.select_option("#mxexlay", "arrangement")
+    page.wait_for_selector("#mxexbars", state="visible")
+    page.select_option("#mxexbars", "16")
+    page.select_option("#mxexfx", "dry")
+    page.click("#mxexgo")
+    page.wait_for_function("document.getElementById('modal').hidden&&document.getElementById('toast').textContent.includes('Live set')", timeout=10000)
+    assert sent and sent[0]["layout"] == "arrangement" and sent[0]["bars"] == 16 and sent[0]["effects"] == "dry"
+    _exopen(page)                                                                   # remembered
+    assert page.input_value("#mxexlay") == "arrangement" and page.input_value("#mxexbars") == "16" and page.input_value("#mxexfx") == "dry"
+    page.click("#mxexmodal [data-close]")
+    page.evaluate("CRATE.mxPlay(false)")
 
 
 def test_a_stem_part_becomes_a_one_shot(site, page):
@@ -5047,7 +5248,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.vocals.track===903&&CRATE.MX.slots.vocals.buf&&CRATE.MX.slots.bass.db===-9", timeout=120000)
     # a save keeps the work in the snapshot you are on as well
     setdb(-4)
-    page.fill("#mxname", "kept"); page.click("#mxsave")
+    _name(page,"kept"); _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     assert page.evaluate("CRATE.MX.snaps[1].slots.bass.db") == -4
     # after a reload you are still on B, so what you do next is kept in it too
@@ -5060,7 +5261,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     assert page.evaluate("CRATE.MX.snaps[1].slots.bass.db") == -4
     # ⌘Z keeps you on the snapshot (it used to leave you on none, so later work was kept nowhere)
     setdb(-7); page.wait_for_timeout(700); setdb(-8)
-    page.locator("#mxsave").focus(); page.keyboard.press("Meta+z")
+    page.locator("#mxfile").focus(); page.keyboard.press("Meta+z")
     page.wait_for_function("CRATE.MX.slots.bass.db===-7&&CRATE.MX.snapSel===1", timeout=30000)
     # work that is on no snapshot isn't lost by going to one: it waits under "not in a snapshot"
     page.evaluate("CRATE.MX.snapSel=null")
@@ -5074,7 +5275,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
     # a saved mashup opens on the snapshot its mixer is: work done next is kept there
     page.click('[data-sn="1"]')
     page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.bass.buf&&!CRATE.MX.slots.bass._loading", timeout=120000)
-    page.fill("#mxname", "kept"); page.click("#mxsave")
+    _name(page,"kept"); _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     page.evaluate("CRATE.MX.snapSel=null")
     _open_saved(page, "kept")
@@ -5083,7 +5284,7 @@ def test_a_snapshot_keeps_the_work_done_on_it(site, page):
 
 
 def test_saved_mix_opener_groups_versions_and_searches(site, page):
-    """Saved mixes open from a panel under a button. Versions of a mix ("name (dub)", "name 2") make one row that
+    """Saved mixes open from a panel under the mix's name (its menu's Open…). Versions of a mix ("name (dub)", "name 2") make one row that
     opens to them, saves without a name one dimmed row, newest edit first, each with its tracks and when it was
     saved. Typing searches across them; the arrows and Enter open one; Esc closes."""
     r = subprocess.run([sys.executable, "-c", STEM_SONGS], env=site["env"], capture_output=True, text=True)
@@ -5097,9 +5298,9 @@ def test_saved_mix_opener_groups_versions_and_searches(site, page):
         put(name)
     put("opener gamma", slots={"a": {"stem": "bass"}, "b": {"stem": "drums"}}, snaps=[{}])   # (listed, not opened)
     page.click("#tabM")
-    page.wait_for_selector("#mxload")
+    page.wait_for_function("(CRATE.MX.saved||[]).length")
     _loaded(page)
-    page.click("#mxload")
+    _menu(page, "mxload")
     page.wait_for_selector("#mxoq:focus")
     page.wait_for_function("document.querySelectorAll('#mxopen .mxorow').length>=4")
     keys = lambda: page.eval_on_selector_all("#mxopen .mxorow", "R=>R.map(r=>r.dataset.mxofam?'+'+r.dataset.mxofam:r.dataset.mxo)")
@@ -5125,8 +5326,8 @@ def test_saved_mix_opener_groups_versions_and_searches(site, page):
     assert "act" in page.get_attribute('#mxopen [data-mxo="opener beta 2"]', "class")
     page.keyboard.press("Enter")
     page.wait_for_function("CRATE.MX.name==='opener beta 2'&&CRATE.MX.opened==='opener beta 2'&&!document.querySelector('#mxopen')", timeout=20000)
-    assert "opener beta 2" in page.inner_text("#mxload")
-    page.click("#mxload")
+    assert "opener beta 2" in page.inner_text("#mxfile")
+    _menu(page, "mxload")
     page.wait_for_selector("#mxoq:focus")
     assert "cur" in page.get_attribute('#mxopen [data-mxo="opener beta 2"]', "class")   # (its family starts open)
     assert "cur" in page.get_attribute('#mxopen [data-mxofam="opener beta"]', "class")
@@ -5142,13 +5343,13 @@ def test_saved_mix_opener_groups_versions_and_searches(site, page):
     assert page.input_value("#mxoq") == "" and len(keys()) >= 4
     page.keyboard.press("Escape")
     page.wait_for_selector("#mxopen", state="detached")
-    assert page.evaluate("document.activeElement.id") == "mxload"
+    assert page.evaluate("document.activeElement.id") == "mxfile"
     # a click elsewhere closes it; the mouse opens a version
-    page.click("#mxload")
+    _menu(page, "mxload")
     page.wait_for_selector("#mxopen")
     page.click("#mxbpm")
     page.wait_for_selector("#mxopen", state="detached")
-    page.click("#mxload")
+    _menu(page, "mxload")
     page.click('#mxopen [data-mxofam="opener alpha"]')
     page.click('#mxopen [data-mxo="opener alpha (dub)"]')
     page.wait_for_function("CRATE.MX.name==='opener alpha (dub)'&&!document.querySelector('#mxopen')", timeout=20000)
@@ -5377,10 +5578,10 @@ def test_saving_twice_records_one_save_per_part(site, page):
     count = lambda: con.execute("SELECT COUNT(*) FROM stem_events WHERE kind='save'").fetchone()[0]
     n0 = count()
     name = f"twice {time.time():.0f}"
-    page.fill("#mxname", name)
+    _name(page,name)
     for _ in range(2):
         page.evaluate("CRATE.MX.savedSig=null")
-        page.click("#mxsave")
+        _menu(page, "mxsave")
         page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
         assert count() - n0 == 4
     from digitalcrate.stems import _mix_tag
@@ -5737,7 +5938,7 @@ def test_a_pitch_area_on_a_quarter_step(site, page):
     assert abs((t2 - t1) - 8.5 * st_) < 0.002 and abs((t3 - t1) - 9.25 * st_) < 0.002
     assert abs((f2 - f1) - 8.5 * st_ * r1) < 0.005 and abs((f3 - f1) - 9.25 * st_ * r1) < 0.005
     # undo, redo, a reload
-    page.locator("#mxsave").focus()
+    page.locator("#mxfile").focus()
     page.keyboard.press("Meta+z")
     page.wait_for_function(f"JSON.stringify((CRATE.MX.slots['{os}']||{{}}).pr||null)!=='[[8.5,9.25,12]]'", timeout=30000)
     page.keyboard.press("Meta+Shift+z")
@@ -6380,7 +6581,7 @@ def test_a_drum_rack_plays_swing_flams_and_takes(site, page):
     assert len(js) == len(py) and all(len(a) == len(b) and all(x[0] == y[0] and x[3] == y[3] and x[4] == y[4] and abs(x[1] - y[1]) < 1e-9 and abs(x[2] - y[2]) < 1e-9
                                                                 for x, y in zip(a, b)) for a, b in zip(js, py))
     # glue: the rack goes through the drum group
-    page.check("#mxglue") if not page.is_checked("#mxglue") else None
+    _press(page, "#mxglue", True) if not _pressed(page, "#mxglue") else None
     assert page.evaluate(f"{slot}._c.grouped") is True
 
 
@@ -6390,13 +6591,16 @@ def test_a_drum_rack_in_the_play_strip(site, page):
     renders (stems.rack_loop, as the Live set's audio form) on the strip's clock; a rack the same in two snapshots is
     one voice. The export's racks select shows only with a rack, and is sent."""
     _mixer(site, page)
+    _exopen(page)
     assert page.locator("#mxexrk").count() == 0                                  # no rack: no racks select
+    page.click("#mxexmodal [data-close]")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
     rid, row, slot = _rack(page)
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===2")    # B: the rack comes in
     page.evaluate(f"(()=>{{const p={slot};p.pads[0].steps=[0,5,9,13];p.pads[0].vel={{}}}})()")
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===3")    # C: its pattern changes
     # the export: the racks select (three forms, each explained by its ?), and what it sends
+    _exopen(page)
     assert page.is_visible("#mxexrk") and page.input_value("#mxexrk") == "midi"
     assert page.eval_on_selector_all("#mxexrk option", "os=>os.map(o=>[o.value,o.textContent])") == [
         ["midi", "racks as Drum Racks"], ["groove", "racks as Drum Racks, groove editable"], ["audio", "racks as audio"]]
@@ -6406,6 +6610,7 @@ def test_a_drum_rack_in_the_play_strip(site, page):
     assert all(x in said for x in ("racks as Drum Racks", "groove editable", "Timing", "Random", "racks as audio"))
     page.keyboard.press("Escape")
     for form, toast in (("groove", "drum rack as Drum Racks with MIDI and 1 groove"), ("audio", "drum rack as audio")):
+        _exopen(page)
         page.select_option("#mxexrk", form)
         sent = []
         def _grab(route):
@@ -6414,7 +6619,7 @@ def test_a_drum_rack_in_the_play_strip(site, page):
                                                            racks=dict(form=form, tracks=1, **({"grooves": 1} if form == "groove" else {})))))
         page.route("**/api/stems/export", _grab)
         page.evaluate("document.querySelector('#toast').textContent=''")
-        page.click("#mxexport")
+        _export(page)
         page.wait_for_function("document.querySelector('#toast').textContent.includes('Live set')", timeout=10000)
         page.unroute("**/api/stems/export")
         assert sent[0]["racks"] == form and toast in page.inner_text("#toast")
@@ -6770,7 +6975,7 @@ def test_sixteen_snapshots_and_their_names(site, page, tmp_path):
     _mixer(site, page)
     page.set_viewport_size({"width": 1280, "height": 800})
     _roll(page, "drums", 901); page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1")
-    page.fill("#mxname", "named snapshots"); page.click("#mxsave")
+    _name(page,"named snapshots"); _menu(page, "mxsave")
     page.wait_for_function("!CRATE.MX._saving&&CRATE.MX.savedSig&&CRATE.MX.savedSig===CRATE.mxSig()", timeout=20000)
     page.dblclick('[data-sn="0"]')                                                   # a double-click: rename
     page.wait_for_selector("#snname")
@@ -7157,18 +7362,23 @@ def test_an_fx_order_chain_plays_as_before_and_idles(page):
 
 
 def test_audio_buffer_setting(site, page):
-    """The audio buffer is a setting by the mixer's FX: stable (the default, a bigger buffer, so a heavy mix has time to
-    render) or low latency. A click switches it for the next reload and says so; the page's context then has it."""
+    """The audio buffer is a line in 🎹 MIDI controller and audio (not in the mixer's bar): stable (the default, a
+    bigger buffer, so a heavy mix has time to render) or low latency. A click switches it for the next reload and says
+    so; the line keeps it, and the page's context then has it."""
     _mixer(site, page)
+    assert page.locator(".mxtop [data-audiobuf],#mxbuf").count() == 0              # out of the bar
     assert page.evaluate("AC.baseLatency") > 0.015                                # stable: the bigger buffer
-    assert "stable" in page.inner_text("#mxbuf")
-    page.click("#mxbuf")
+    page.evaluate("midiPanel()")
+    assert page.get_attribute('#midipanel [data-audiobuf="stable"]', "aria-pressed") == "true"
+    page.click('#midipanel [data-audiobuf="low"]')
     assert page.evaluate("localStorage.getItem('dcAudioBuf')") == "low"
     page.wait_for_function("document.getElementById('toast').textContent.includes('once you reload')")
-    assert "low latency" in page.inner_text("#mxbuf") and "↻" in page.inner_text("#mxbuf")
+    assert page.get_attribute('#midipanel [data-audiobuf="low"]', "aria-pressed") == "true" and "↻" in page.inner_text("#midipanel .midibuf")
     page.reload()
     page.wait_for_function("typeof S!=='undefined'&&typeof AC!=='undefined'")
     assert page.evaluate("AC.baseLatency") < 0.012
+    page.evaluate("midiPanel()")                                                  # kept: low latency, playing now
+    assert page.get_attribute('#midipanel [data-audiobuf="low"]', "aria-pressed") == "true" and "↻" not in page.inner_text("#midipanel .midibuf")
     page.evaluate("localStorage.removeItem('dcAudioBuf')")
 
 
@@ -7197,7 +7407,7 @@ def test_a_playing_mix_costs_the_same_over_time(site, page, browser):
     page.wait_for_function("CRATE.MX.on&&CRATE.MX.mast&&CRATE.MX.mast.chain", timeout=10000)
     ids = page.evaluate("CRATE.MX.order.filter(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c)")
     page.evaluate("ids=>ids.forEach(id=>{BREATH.put(id,'hall',0.6);BREATH.put(id,'dist',0.5)})", ids)
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     page.evaluate("CRATE.TR.set('vocals','dly',50)")
     page.wait_for_function("CRATE.MX.slots.vocals._c.loop===true")
     page.wait_for_timeout(3000)
@@ -7226,8 +7436,8 @@ def test_a_cleared_mix_lets_go_of_its_breath(site, page):
     page.evaluate("['vocals','other'].forEach(id=>BREATH.put(id,'hall',0.6))")
     page.wait_for_function("['vocals','other'].every(id=>(c=>c&&c._br&&c._br.cv)(CRATE.MX.slots[id]._c))", timeout=10000)
     page.evaluate("window.__old=CRATE.MX.order.map(id=>CRATE.MX.slots[id]&&CRATE.MX.slots[id]._c).filter(Boolean)")
-    page.click("#mxclear")
-    if page.evaluate("Object.keys(CRATE.MX.slots).length"): page.click("#mxclear")   # (sure?)
+    _menu(page, "mxclear")
+    if page.evaluate("Object.keys(CRATE.MX.slots).length"): _menu(page, "mxclear")   # (sure?)
     assert page.evaluate("Object.keys(CRATE.MX.slots).length") == 0
     page.wait_for_function("__old.every(c=>!c._br)", timeout=8000)
     assert page.evaluate("__old.every(c=>!c.hon.drive&&!c.hon.oct)")
@@ -7275,7 +7485,7 @@ def test_breath_never_mutes_the_mix(site, page):
     # every knob set on every track but "other" (nothing set there), then the mix breathing, five minutes in
     page.evaluate("""ids=>{ids.filter(id=>id!=='other').forEach(id=>{for(const [n,v] of Object.entries({hall:0.6,dist:0.8,wall:0.7,width:0.5,vowel:0.6,shadow:0.5}))BREATH.put(id,n,v)})}""", ids)
     page.evaluate("BREATH.skip=300")
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     assert page.evaluate("CRATE.MX.breath.on") is True
     page.wait_for_function("(ids=>ids.filter(id=>id!=='other').every(id=>(c=>c&&c._br&&c._br.cv)(CRATE.MX.slots[id]._c)))(%s)" % json.dumps(ids), timeout=10000)
     assert page.evaluate("!CRATE.MX.slots.other._c._br")
@@ -7285,7 +7495,7 @@ def test_breath_never_mutes_the_mix(site, page):
     assert bad == 0 and quiet > 0.15 * base and on > 0.3 * base, (base, on, quiet)
     assert any(max(P["q"].values() or [0]) > 0.05 for P in page.evaluate("BREATH.now.tracks").values())   # (it breathes)
     # off, and the knobs back to neutral: out at once, the level back
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     for id_ in ids:
         page.evaluate("id=>{const b=CRATE.MX.breath;if(b.tracks)delete b.tracks[id];BREATH.kick()}", id_)
     t2 = page.evaluate("AC.currentTime")
@@ -7334,7 +7544,7 @@ def test_breath_knobs_on_a_track(site, page):
 
     assert page.locator(f'.brcontrols [data-v="{sid}:brshadow"]').count() == 0 and page.locator(f'.brcontrols [data-v="{sid}:brhall"]').count() == 1
     # breathing: the mix's controls, then the knob moves below where it is set, from dry
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     assert page.locator("#brdepth").count() == 1 and page.evaluate("CRATE.MX.breath.on") is True
     for _ in range(4):
         page.click("#brskip")
@@ -7355,7 +7565,7 @@ def test_breath_knobs_on_a_track(site, page):
     d = page.evaluate("""(async()=>{const p=CRATE.MX.slots.vocals,b=await BREATH.shadowBuf({track:p.track,stem:'vocals',bar0:p.bar0,n:p.n,k:p.k||1,
         bpm:CRATE.MX.bpm,semis:CRATE.TR.semis(p.semis||0,p),legacy:!!p.legacyLoop});return [b.duration,p.buf.duration]})()""")
     assert 7.9 * d[1] < d[0] < 50.1 * d[1]
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).breath.on") is False
 
 
@@ -7388,7 +7598,7 @@ def test_spatial_modulation_controls(site, page):
     _device(page,'vocals',None)
 
     assert page.locator(".brcontrols .brmod").count() == 0 and page.locator("#brpace").count() == 0
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     assert page.locator(".brcontrols .brmod").count() == 1
     page.locator('.bradvanced summary').click()
     keys = page.evaluate("[...document.querySelectorAll('.brmod [data-v]')].map(e=>e.dataset.v.split(':')[1])")
@@ -7660,8 +7870,8 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
     page.evaluate("delete CRATE.MX.slots.other.rvb;delete CRATE.MX.slots.drums.rvb")
     page.click("#sncap")                                                         # A: the mixer's reverb
     page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
-    page.fill("#mxname", "own reverb")
-    page.click("#mxsave")
+    _name(page, "own reverb")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     _device(page, "other", "rev")
     card = '[data-mxrow="other"] [data-dev="rev"]'
@@ -7696,7 +7906,7 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
     page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.other.buf&&CRATE.MX.slots.other.rvb", timeout=60000)
     page.wait_for_function("CRATE.MX.slots.other._c&&CRATE.MX.slots.other._c.revTo.type==='hall'", timeout=30000)
     # saved, and kept by a reload
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===2", timeout=30000)
@@ -7717,15 +7927,16 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
 
 
 def test_the_modulation_readout_does_not_reflow_the_top_bar(site, page):
-    """The top bar's modulation readout changes its text as tracks move: it keeps one width, so the Modulate button and
-    the rest of the bar stay where they are (a track's Modulates toggle used to send the button to the next row)."""
+    """Spatial FX's modulation readout (on the Mix bus card) changes its text as tracks move: it keeps one width, so the
+    Modulate button and the rest of the card stay where they are (a track's Modulates toggle used to send the button to
+    the next row)."""
     _mixer(site, page)
     page.set_viewport_size({"width": 1280, "height": 800})
     page.evaluate("CRATE.TR.set('vocals','brhall',40)")
     _device(page, 'vocals', None)
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     page.wait_for_selector("#brnow")
-    box = lambda: page.evaluate("((r,b)=>[Math.round(r.x-b.x),Math.round(r.y-b.y)])(document.getElementById('bron').getBoundingClientRect(),document.getElementById('mxbpm').getBoundingClientRect())")   # (against the tempo, in the same bar: the page may scroll)
+    box = lambda: page.evaluate("((r,b)=>[Math.round(r.x-b.x),Math.round(r.y-b.y)])(document.getElementById('bron').getBoundingClientRect(),document.getElementById('mxbusdock').getBoundingClientRect())")   # (against the dock it is in: the page may scroll)
     width = lambda: page.evaluate("document.getElementById('brnow').getBoundingClientRect().width")
     at, w = box(), width()
     for text in ["", "dry", "12 Shadow · Other 100% · 3 a long track name here 87%"]:

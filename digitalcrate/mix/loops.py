@@ -8,7 +8,8 @@ import numpy as np
 from .. import config as C
 from . import core
 from .core import _cache_output
-from .render import clean_pr, half_bar, parse_cut, _pr_at, render
+from .render import clean_pr, half_bar, parse_cut, parse_tune, _pr_at, render
+from .slicetune import SLICE_TUNE_V, pitch_clean, skip_tuned
 
 
 def _loop_points(path):
@@ -56,14 +57,14 @@ def held_loop(y, sample, full=None, i0=0, k=1.0):
 
 def shot_source(sample, key, bpm):
     """The audio a one-shot slot plays: a library sample shifted to the key, or, for a stem part turned into a one-shot
-    ("stem:<track>:<stem>:<bar0>:<n>:<k>:<semis>:<cond>:<legacy>"), that part rendered at the tempo (its shift is the
-    one it had when it was turned). -> path"""
+    ("stem:<track>:<stem>:<bar0>:<n>:<k>:<semis>:<cond>:<legacy>[:<pieces>[:<tune>]]"), that part rendered at the tempo
+    (its shift and its Tune, tune_key, the ones it had when it was turned). -> path"""
     if str(sample).startswith("stem:"):
         _, track, stem, bar0, n, k, semis, cond, legacy, *more = str(sample).split(":")
         pieces, _, xf = (more[0] if more else "").partition("~")
         cut = parse_cut(pieces)
         return render(int(track), stem, half_bar(bar0), int(n), float(bpm), float(semis), float(k), legacy=legacy == "1",
-                      cond=int(cond or 0), cut=cut, xf=int(xf or 0))
+                      cond=int(cond or 0), cut=cut, xf=int(xf or 0), tune=parse_tune(more[1]) if len(more) > 1 else None)
     from ..conform import render as conform
     return conform(sample, key=key or None)[0]
 
@@ -378,7 +379,38 @@ def _skip_shape(p):
     return n, res, loops, list(p.get("seq") or ()), str(p.get("from") or "drums")
 
 
-def skip_loop(p, bpm, out, groove=None):
+def _skip_melody(p, steps):
+    """A vocals slicer's drawn melody (slicetune): {pitch, pseed, formant} as the part keeps them, cleaned; {} when it
+    has none (another stem, or no step with a note), so a slicer without one hashes and plays as before."""
+    if str(p.get("from") or "drums") != "vocals":
+        return {}
+    pitch = pitch_clean(p.get("pitch"), steps)
+    if not pitch:
+        return {}
+    try:
+        seed = max(1, int(p.get("pseed") or 1))
+    except (TypeError, ValueError):
+        seed = 1
+    return {"pitch": pitch, "pseed": seed, **({"formant": "move"} if p.get("formant") == "move" else {})}
+
+
+def _gate_runs(seq, i, steps):
+    """The runs of consecutive steps loop i owns in seq: [(first step, steps)], a run over the cycle's end joined to
+    the one at its start (the page's gate opens and shuts only where the owner changes)."""
+    runs = []
+    for s in range(steps):
+        if s < len(seq) and not isinstance(seq[s], bool) and seq[s] == i:
+            if runs and runs[-1][0] + runs[-1][1] == s:
+                runs[-1][1] += 1
+            else:
+                runs.append([s, 1])
+    if len(runs) > 1 and runs[0][0] == 0 and runs[-1][0] + runs[-1][1] == steps:
+        runs[0] = [runs[-1][0], runs[-1][1] + runs[0][1]]
+        runs.pop()
+    return [tuple(r) for r in runs]
+
+
+def skip_loop(p, bpm, out, groove=None, key=None):
     """A step slicer's cycle as one loop: n bars at bpm, step s of the cycle playing its loop's own samples at the same
     place (a drums part rendered whole at the tempo, n bars long), or the chop its loop's order puts there. The cycle is
     cut into runs of continuous sound (_skip_runs: consecutive steps on one loop whose chops follow each other); each
@@ -386,7 +418,10 @@ def skip_loop(p, bpm, out, groove=None):
     (skip_xin: 1 ms on drums, tops and low, 4 ms on pitched stems), so nothing a chop's song plays after it, the next hit,
     leaks past the line; a run over the whole cycle is the loop itself. A rest (-1, an index with no loop, anything else)
     adds nothing. A loop that cannot be rendered is silence. Stereo float32 WAV at the library's rate. groove: the
-    mixer's groove, which each loop is rendered to (render). -> beats"""
+    mixer's groove, which each loop is rendered to (render).
+    A vocals slicer with a drawn melody (p's pitch, pseed, formant) has each loop played as the page plays it: its chops
+    cut in, sung to the melody's pass 0 in its own register in the key (the mixer's key; else p's "key"), then gated on
+    the steps it owns (slicetune.skip_tuned). -> beats"""
     import soundfile as sf
     n, res, loops, seq, frm = _skip_shape(p)
     beats = n * 4
@@ -398,6 +433,7 @@ def skip_loop(p, bpm, out, groove=None):
     up = ((np.arange(XI) + 0.5) / XI).astype(np.float32)
     down = (1 - (np.arange(X) + 0.5) / X).astype(np.float32)
     audio = {}
+    key = key or p.get("key")
 
     def loop_of(i):
         if i not in audio:
@@ -421,9 +457,30 @@ def skip_loop(p, bpm, out, groove=None):
             audio[i] = y
         return audio[i]
 
+    tuned, mel = {}, _skip_melody(p, steps)
+    for i, q in enumerate(loops):
+        if mel and any(not isinstance(j, bool) and j == i for j in seq[:steps]) and loop_of(i) is not None:
+            z = skip_tuned(loop_of(i), q, frm, steps, bpm, key, skip_xin(frm), mel["pitch"], mel["pseed"],
+                           mel.get("formant", "keep"), groove=groove)
+            if z is not None:
+                tuned[i] = z
+    for i, z in tuned.items():   # (a tuned loop plays as it plays in the mixer: cut, tuned, then gated)
+        for s0, L in _gate_runs(seq, i, steps):
+            a, b = int(round(s0 * N / steps)), int(round((s0 + L) * N / steps))
+            idx = np.arange(a, b)
+            n_ = len(idx)
+            if not n_ or n_ > N:
+                continue
+            seg = np.take(z, idx, axis=1, mode="wrap").copy()
+            if L < steps:
+                w = np.ones(n_, np.float32)
+                w[:min(XI, n_)] *= up[:min(XI, n_)]
+                w[max(0, n_ - X):] *= down[max(0, X - n_):]
+                seg *= w
+            mix[:, idx % N] += seg
     for s0, L, i, c0 in _skip_runs(seq, loops, steps):
         y = loop_of(i)
-        if y is None:
+        if y is None or i in tuned:
             continue
         a, b = int(round(s0 * N / steps)), int(round((s0 + L) * N / steps))
         idx = np.arange(a, b)
@@ -441,13 +498,16 @@ def skip_loop(p, bpm, out, groove=None):
     return beats
 
 
-def skip_render(p, bpm, groove=None):
+def skip_render(p, bpm, groove=None, key=None):
     """A step slicer slot's cycle as one loop at bpm (skip_loop), cached by what it plays: the play strip plays it, as it
     plays the other parts' rendered loops. groove: the mixer's groove (skip_loop; straight is one too). -> the WAV"""
     from .groove import clean_groove
     groove = clean_groove(groove)
     n, res, loops, seq, frm = _skip_shape(p)
     q = {"from": frm, "loops": loops, "seq": seq, "res": res, "n": n}
+    mel = _skip_melody(p, n * res)
+    if mel:   # (a drawn melody is sung in the key: a slicer without one hashes as before)
+        q.update(mel, key=str(key or p.get("key") or ""), tv=SLICE_TUNE_V)
     h = hashlib.sha1(json.dumps([q, float(bpm)] + ([groove] if groove is not None else []), sort_keys=True,
                                 default=str).encode()).hexdigest()[:16]
     out = core.CACHE / f"sk-{h}.wav"
@@ -455,7 +515,7 @@ def skip_render(p, bpm, groove=None):
         return out
     core.CACHE.mkdir(parents=True, exist_ok=True)
     with _cache_output(out) as tmp:
-        skip_loop(q, bpm, tmp, groove=groove)
+        skip_loop(q, bpm, tmp, groove=groove, key=q.get("key"))
     return out
 
 

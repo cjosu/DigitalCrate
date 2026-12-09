@@ -58,6 +58,70 @@ def correction_curve(t, f0, voiced, tonic, scale, strength, speed_ms, detune_cen
     return c
 
 
+def fast_track(m, sr=C.SR // 2, hop=256):
+    """pitch_track for a whole song (a Mashup vocal stem, tracked once): m mono at sr (22.05 kHz) -> (seconds a frame,
+    f0 in Hz, 0 where unvoiced). pYIN on a quarter-semitone grid at hop 256 finds the voicing and the note (30 s of a
+    vocal stem in about 1 s here, against 12.5 s at pitch_track's tenth of a semitone and hop 128; a whole song in 10 to
+    25 s, once), and YIN on the same frames gives the pitch between the grid's steps wherever it agrees with pYIN to a
+    quarter tone (else pYIN's own)."""
+    import librosa
+    m = np.asarray(m, np.float32)
+    if len(m) < 2048:
+        return hop / sr, np.zeros(0, np.float32)
+    f0, voiced, prob = librosa.pyin(m, fmin=70, fmax=1100, sr=sr, frame_length=1024, hop_length=hop, resolution=0.25)
+    fine = librosa.yin(m, fmin=70, fmax=1100, sr=sr, frame_length=1024, hop_length=hop)[:len(f0)]
+    on = voiced & (prob > 0.3) & np.isfinite(f0)
+    f = np.where(on, f0, 0.0)
+    near = on & (np.abs(12 * np.log2(np.maximum(fine, 1e-3) / np.maximum(f, 1e-3))) < 0.5)
+    f[near] = fine[near]
+    return hop / sr, f.astype(np.float32)
+
+
+# Note bias and a correction that steps at a note change, adapted from Zita-AT1 / x42 fat1:
+#   x42/fat1.lv2@96b3da4:src/retuner.cc, Retuner::finderror (and set_notebias, set_corrfilt in src/retuner.h).
+#   Copyright (C) 2009-2011 Fons Adriaensen <fons@linuxaudio.org>. GNU General Public License, version 2 or (at your
+#   option) any later version, which allows its use in this AGPL-3.0 project.
+# The nearest scale note wins, except that the note sung last counts NOTE_BIAS nearer than it is (so a vibrato that
+# crosses halfway to the next note does not flip between the two), and the error is smoothed only within a note: at a
+# note change it jumps to the new note's at once. Glide 0 is the classic hard step; a longer glide keeps the voice's own
+# movement inside a note (its vibrato) and pulls the note's centre in slowly. Unvoiced frames let the correction go
+# (over 120 ms, as correction_curve does) and drop the bias after BIAS_HOLD seconds (fat1: after two missed estimates).
+NOTE_BIAS = 0.6 / 13 * 12   # semitones: fat1's Bias control at 0.6 (0..1 of 1/13 octave; its default 0.5), 55 cents
+BIAS_HOLD = 0.025           # seconds unvoiced before the last note stops counting nearer
+
+
+def note_curve(t, midi, tonic, scale, strength, glide_ms, bias=NOTE_BIAS):
+    """The correction (semitones, at the times t) that takes the pitch midi (fractional MIDI notes, NaN unvoiced) to
+    the key's notes: strength 0..1 of the way, smoothed by glide_ms within a note. -> (c, note: the note aimed at, -1)."""
+    pcs = np.array(SCALES[scale])
+    notes = np.array([tonic + p + 12 * o for o in range(-1, 11) for p in pcs], float)
+    dt = float(t[1] - t[0]) if len(t) > 1 else 0.006
+    g = 1.0 if glide_ms <= 0 else 1 - np.exp(-dt / (glide_ms / 1000))   # (fat1: 4 * frsize / (filter * fsamp))
+    rel = np.exp(-dt / 0.12)
+    c, aim = np.zeros(len(midi)), np.full(len(midi), -1)
+    err, last, off = 0.0, -1, 0.0
+    for i, mm in enumerate(midi):
+        if not np.isfinite(mm):
+            err *= rel
+            off += dt
+            if off >= BIAS_HOLD:
+                last = -1
+        else:
+            off = 0.0
+            a = np.abs(notes - mm)
+            if last >= 0:
+                a[last] -= bias
+            j = int(np.argmin(a))
+            d = notes[j] - mm
+            if j == last:
+                err += g * (d - err)
+            else:
+                err, last = d, j
+            aim[i] = int(notes[j])
+        c[i] = err * strength
+    return c, aim
+
+
 def tune(y, key, strength=0.8, speed_ms=60, detune_cents=0.0, drift_cents=0.0, scale="key", seed=0,
          engine="vari"):  # tape-style won the blind tuning shootout (4.6 vs original 4.2)
     from .conform import parse_key
@@ -75,8 +139,17 @@ def tune(y, key, strength=0.8, speed_ms=60, detune_cents=0.0, drift_cents=0.0, s
 ENGINES = ("rb_formant", "rb", "psola", "vari")
 
 
-def apply_curve(y, t, c, engine="rb_formant"):
-    """Apply a pitch-correction curve c (semitones at times t) to y (2, n)."""
+# Rubber Band applies a --pitchmap line when it reads that input frame, which (its pitch map runs in real-time mode,
+# whose start delay the CLI takes off the output) is about 82 ms before the frame plays: measured here with a 220 Hz
+# tone stepped by -2..+1 st at 0.7-3 s, Rubber Band 4.0.0 R3 -F, 79-86 ms early each time; Praat's overlap-add, within
+# 5 ms. apply_curve(..., rb_lead=RB_LEAD) moves the map that much later (the Mashup's Tune; the sample editor's engines
+# are as they were).
+RB_LEAD = 0.082
+
+
+def apply_curve(y, t, c, engine="rb_formant", rb_lead=0.0):
+    """Apply a pitch-correction curve c (semitones at times t) to y (2, n). rb_lead: seconds Rubber Band's map is moved
+    later (RB_LEAD: on time)."""
     n = y.shape[1]
     if engine == "vari":
         z = _vari(y, t, c)
@@ -84,7 +157,7 @@ def apply_curve(y, t, c, engine="rb_formant"):
         z = np.stack([_psola(ch, t, c) for ch in y]) if y.shape[0] > 1 and not np.allclose(y[0], y[1]) else \
             np.repeat(_psola(y[0], t, c)[None], 2, 0)
     else:
-        z = _rb_map(y, t, c, formant=engine == "rb_formant")
+        z = _rb_map(y, t + rb_lead, c, formant=engine == "rb_formant")
     return (z[:, :n] if z.shape[1] >= n else np.pad(z, ((0, 0), (0, n - z.shape[1])))).astype(np.float32)
 
 
@@ -92,7 +165,9 @@ def _rb_map(y, t, c, formant=True):
     with tempfile.TemporaryDirectory() as td:
         a, b, pm = (os.path.join(td, n) for n in ("in.wav", "out.wav", "map.txt"))
         sf.write(a, y.T, C.SR, subtype="FLOAT")
-        frames = (t * C.SR).astype(int)
+        frames = (np.asarray(t) * C.SR).astype(int)
+        if len(frames) and frames[0] > 0:                        # (a map moved later starts where its first value is)
+            frames, c = np.r_[0, frames], np.r_[c[0], c]
         keep = np.r_[True, np.abs(np.diff(c)) > 0.002]          # thin the map
         with open(pm, "w") as fh:
             for fr, cc in zip(frames[keep], c[keep]):

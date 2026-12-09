@@ -141,14 +141,22 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
   rest of the kit once a song has Tops. **digitalcrate stems** makes Tops for earlier songs first, adding about
   15 to 20 MB per song. Use `digitalcrate stems --tops-only` to prepare just those songs. Until then, Drums plays
   the whole kit. Old Drums parts get their Tops on a track directly below as soon as the song has them.
-- **＋ new** starts a new mashup: an empty slate, with the name cleared, to build up track by track (the die on a
-  track, or **all**, deals when you want it). It asks first if you have unsaved changes. **clear all** empties every
-  track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched.
+- **The bar** is one row: **Layers**; then what the parts are fitted to, **▶ play**, **tempo**, **key** and
+  **groove**; then dealing and judging, **🎲 all**, **♥ favorites**, **👍 👎** and the harmony fit (*fits 91%*);
+  then the mix's **name**, a menu; and **⇩ Ableton…**. The mix's own effects are the **Mix bus** row at the foot of
+  the tracks (see Mixing and effects), and **Whole song / Loops** sit on the line above the first track.
+- **The name menu** (click the mix's name; a ● on it while there are unsaved changes) holds what is done to the mix as
+  a whole: **Save** (⌘S), **Rename…**, **Open…** (⌘O), **New**, **Revert to saved**, **Clear all slots** and
+  **Delete**. **New** starts a new mashup: an empty slate, with the name cleared, to build up track by track (the die
+  on a track, or **all**, deals when you want it). It asks first if you have unsaved changes. **Clear all slots**
+  empties every track (locked ones too) and the snapshot strip, after a *sure?*; saved mashups are not touched. The
+  menu stays open while an item asks *sure?*. **Rename…** turns the name into a field: **Enter** or leaving it keeps
+  the name, **Esc** leaves it as it was.
 - **Tempo and key** are the mixer's own. *Auto* key follows the "other" slot. Parts are stretched to the tempo,
   shifted by the smallest interval to the key, and nudged onto the **Master Groove**.
   Drag the tempo number up or right to increase it, down or left to decrease it; hold **Shift** for finer changes.
   Release to apply the tempo. You can still click and type a value; **Esc** cancels a drag.
-- **Master Groove** is the feel the tracks share, the menu on its own line above the tracks. Every prepared song carries
+- **Master Groove** is the feel the tracks share, the **groove** menu in the bar beside tempo and key. Every prepared song carries
   its own: how far its hits sit off the sixteenth-note grid, measured from its drums against its own beats. The menu
   starts on the highest track whose song has one, and every part is bent to it, so a loose bassline and a swung
   break land on the same hits. **none** leaves every part its own feel; **straight** puts every hit on the grid; a
@@ -158,17 +166,17 @@ tempo and key. It's a prototype. See the [Mashup plan](plans/stems.md).
   timing, and a half-time part (a song at about twice the tempo) keeps the swing inside each of its steps.
   Songs prepared earlier get a groove from `digitalcrate stems --groove-only`; until then they play as
   they are.
-- **💾 save** keeps a named combination. Saving under the name of another saved combination, or over one saved again
-  elsewhere (another window) since you opened it, asks first. **↺ revert** and **🗑** act on the combination you
-  opened; 🗑 asks *sure?*.
-- **Opening a saved mix:** the button next to 💾 save shows the open one's name; click it for a list of every saved
-  mix, the most recently saved first, each with its tracks, snapshots and when it was saved. Versions of a mix
+- **Save** keeps a named combination (with no name, it is saved as "Mix" and the date). Saving under the name of
+  another saved combination, or over one saved again elsewhere (another window) since you opened it, asks first.
+  **Revert to saved** and **Delete** act on the combination you opened; Delete asks *sure?*.
+- **Opening a saved mix:** the bar shows the open one's name; **Open…** in its menu (or **⌘O**) opens a list under it
+  of every saved mix, the most recently saved first, each with its tracks, snapshots and when it was saved. Versions of a mix
   ("name (dub)", "name 2", "name 3") are one row that opens to them, and saves made without a name ("Mix" and a date)
   are one dimmed row. Type to search (across every version); **↑ ↓** and **Enter** open one, **→ ←** show or hide a
   row's versions, **Esc** closes. The open mix is marked with ●. Opening another drops unsaved changes (the list
   says so when there are any).
 - **Keys:** **Space** starts and stops the mashup or the play strip when it is open. **⌘Z** / **⌘⇧Z** undo and redo
-  a change. **⌘S** saves.
+  a change. **⌘S** saves, **⌘O** opens a saved mix.
 - **A mashup left playing** can be stopped from any tab: **■ stop mashup** appears beside the Mashup tab, and
   **■ stop all** stops it too.
 
@@ -213,7 +221,7 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
     and splice pieces by half bars.
 - **Zoom and pan.** Pinch or hold **⌘** or **Ctrl** while scrolling to zoom around the pointer, down to two bars.
   Swipe sideways or drag the gray to pan. Hover over a waveform for **Loop** and **Whole song**. **Loops** and
-  **Whole song** at the top change the view across the mixer; tracks open on their loops, and your choice is
+  **Whole song** on the line above the first track change the view across the mixer; tracks open on their loops, and your choice is
   remembered. The white line follows playback.
 - **Pitch** takes semitones and cents, including on drums. Drag either number up or to the right for more, hold
   **Shift** for a drag five times finer, click it to type a value, or focus it and press **↑ ↓**. Double-click to
@@ -224,18 +232,23 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 
 - **Effects:** open **FX** to edit the track's device cards. Numbers follow as you drag; Shift is finer, click to type, and double-click resets. Device power and editor selection are separate.
 - **EQ Eight** has eight draggable numbered points over the actual response curve. Select a point or its numbered button, then edit Frequency, Gain, Q/Resonance, Type and On below. Bell and shelves use vertical gain; Low cut and High cut move horizontally and use resonance in dB. Shelf Q and cut Gain are unavailable. Shift-drag is finer; Escape cancels a drag. The whole EQ power keeps stored settings. Disabled bands stay selectable; selecting one does not turn it on. Opening the graph preserves legacy audio; the first actual edit carries its original filters into the eight-band state.
-- **Effect order:** drag a card's header grip, or focus it and press Alt+Left/Right. Spatial FX, Harmonics, EQ, Duck, Delay and Reverb can move; Source Even/Clean stays outside the chain. Untouched mixes keep their original Processing/parallel Sends routing. The first committed reorder puts Delay and Reverb into the track's chain as dry-plus-wet inserts; the cards then show **Effect order**. Bypassed devices keep their position. Order and EQ follow saves, snapshots, Layers and undo.
+- **Effect order:** drag a card's header grip, or focus it and press Alt+Left/Right. Spatial FX, Harmonics, EQ, Duck, Delay and Reverb can move; Source Even/Clean/Tune/Transients/Warble stays outside the chain. Untouched mixes keep their original Processing/parallel Sends routing. The first committed reorder puts Delay and Reverb into the track's chain as dry-plus-wet inserts; the cards then show **Effect order**. Bypassed devices keep their position. Order and EQ follow saves, snapshots, Layers and undo.
 - **Align to the drums** (a bass track's **⋯** menu, on by default) shifts the bass loop by up to ±8 ms and flips it when that makes its lows add to the first drums track's kick instead of cancelling; it is measured by itself whenever either part changes, the bass line's facts read `· aligned +2.1 ms, inverted`, and the Live set carries it in the rendered-effects form.
 - **Delay** has time in notes, feedback and amount. **Reverb** has the amount the track sends, and the track's own
   **Room**, **Decay**, **Pre-delay** and **High cut**. Left alone, they are the mixer's (room, plate or hall, and its
-  decay, set at the top), so older mixes sound as they did. Picking a room gives that room's own decay; double-click
+  decay, on the **Mix bus**'s Reverb card), so older mixes sound as they did. Picking a room gives that room's own decay; double-click
   Decay to go back. Pre-delay adds a gap before the reverb starts, on top of the room's own few milliseconds. High
   cut darkens what the track sends (off at 9 kHz, the reverb's own top). Tracks with the same room, decay and
   pre-delay share one reverb, and a high cut alone costs nothing extra; each other setting in use costs about as
-  much to play as one more track. All of it follows saves, snapshots, Layers, undo and the export. Device dots turn power on/off while retaining settings. Global **FX** switches processing and harmonics together; Duck retains its existing independent behavior. A muted track costs nothing to play, so a big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
-- **🛡 stable / ⚡ low latency** (next to FX) sets the audio buffer, from the next reload. Stable, the default, gives a
-  heavy mix time to render (on a Mac a buffer that comes late plays as silence); low latency makes pads and keys answer
-  quicker. If a mix is too heavy to play in real time, a message says so.
+  much to play as one more track. All of it follows saves, snapshots, Layers, undo and the export. Device dots turn power on/off while retaining settings. **FX on / off** (on the Mix bus row, where a track has S and M) switches every track's processing and harmonics together; Duck retains its existing independent behavior. A muted track costs nothing to play, so a big mix with most tracks muted stays light; unmuted, its effects come back (a reverb tail starts afresh).
+- **The Mix bus** is the last row of the tracks, as Live's Main track: **FX on / off** where a track has S and M, a line
+  saying how it is set (*Glue −1.8 dB · Master −0.9 dB · Reverb plate 1.8 s · Modulate off*), and **▸ FX**, a dock of
+  cards made as a track's: **Glue**, **Master**, **Reverb** (the return every track's send feeds: type and decay) and
+  **Spatial FX** (**Modulate** and its controls).
+- **🛡 stable / ⚡ low latency** (the **audio buffer** line in 🎹 MIDI controller and audio) sets the audio buffer,
+  from the next reload. Stable, the default, gives a heavy mix time to render (on a Mac a buffer that comes late plays
+  as silence); low latency makes pads and keys answer quicker. If a mix is too heavy to play in real time, a message
+  says so, and on low latency it has a button to use the stable buffer from the next reload.
 - **Harmonics** (stem tracks) keeps the level steady as you add overtones, and a pure sub-bass starts at 100%.
   **Octave** gives new parts a clean octave above the lows, so a 45 Hz note gains a 90 Hz overtone that you can hear
   on monitors or headphones. Switch Octave off for the driven sound when you want higher overtones that carry on
@@ -246,15 +259,31 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 - **Clean** (Other and Vocals tracks) takes out drum hits that leaked into the part when the song was separated,
   the quiet ticks behind a pad or a voice. Click again for a stronger pass (**Clean+**), once more for off. It can
   soften the part's own attacks, so compare with it off; the setting is the track's and a new part keeps it.
+- **Tune** (Vocals tracks) pulls the singing to the mixer's key, note by note, the way Auto-Tune does. **Strength**
+  is how far each note moves (100% all the way); **Glide** is how slowly, within a note: 0 ms is the hard, stepped
+  effect, and 50 to 150 ms keeps the voice's own slides and vibrato. A note that wavers near the next one stays the
+  note it was. The voice keeps its character and its timing stays on the bar. The part renders again when you let
+  go; the first time for a song, its singing is measured first (several seconds). The setting is the track's and a
+  new part keeps it; snapshots, saves, undo and the Ableton export carry it.
+- **Transients** (stem tracks) is Live's Transient Envelope: the loop's hits are found, and each sound fades out
+  after its hit. **Envelope** at 100 (off) leaves the loop as it is; lower, each sound is shorter; at 0 only clicks
+  on the hits are left. It is heard when you let go. In the Ableton export it is the clip's own Transient Envelope
+  (Beats), which you can change in Live; with **effects rendered**, or on a clip with editable pitch areas (Complex
+  Pro), it is rendered into the audio. Live finds its own hits, so it is close, not identical.
+- **Warble** (Other tracks) swings the pitch up and down like a worn tape or a slow vibrato. **Length** is one wobble,
+  down and up again (¼ bar to 8 bars); **Amount** is how far it bends each way, in cents (10 to 30 is worn tape, 100
+  a semitone). It speeds the loop up and slows it down evenly, so the loop stays on the bar. It plays live: nothing
+  renders again. The setting is the track's and a new part keeps it; snapshots, saves and undo carry it. The Ableton
+  export leaves it out (like the ducks).
 - **Duck** starts on. Drums lower the Bass track's lows. Vocals lower the whole Tops track and the bands of Other
   where the voice is loud. These amounts start at 3 dB. Other's Duck has **vocals** and **drums** amounts under one
   switch; the drums amount starts at 2 dB when the mix or snapshot has no saved amount. Drag either amount from 0 to
   12 dB to set how much room Other makes. **FX** leaves Duck as you set it. Muted tracks duck nothing. Older mixes
   and snapshots use the defaults for missing settings and keep any saved Duck switches.
-- **GLUE**, beside **MASTER**, holds the loudest hits a little across Drums and Tops together. The number shows how
+- **Glue** (a card on the Mix bus, beside **Master**) holds the loudest hits a little across Drums and Tops together. The number shows how
   much it is taking off while you play. Glue starts on and stays as set when you switch **FX**. When a drum part is
   prepared, its gain follows a −8 dBFS peak ceiling on its source kit.
-- **MASTER** turns on a light mastering chain for the mixer. It trims the low and high ends and adds compression
+- **Master** (a card on the Mix bus) turns on a light mastering chain for the mixer. It trims the low and high ends and adds compression
   and limiting. The readout shows the compressor's gain reduction during playback. The switch is on for new
   mixes and is kept with the mix.
 
@@ -277,7 +306,7 @@ The Spatial FX device is lit when a knob is set. Vowel can bring a voice's vibra
 the shadow, the server stretches the part into a smooth wash the first time (a few seconds) and keeps it. **reset**
 puts every knob back. The design is in [docs/plans/spatial-fx.md](plans/spatial-fx.md).
 
-**Modulate** (top bar) is optional: it is the spatial modulation, the slow movement across the whole mix. It starts
+**Modulate** (the Mix bus's Spatial FX card, under its **▸ FX**) is optional: it is the spatial modulation, the slow movement across the whole mix. It starts
 off, and off, the knobs stay where you set them. Switched on, one conductor moves every track's knobs slowly between
 dry and where you set them, never past them, a few tracks at a time:
 
@@ -461,16 +490,26 @@ Drums and Tops.
 - **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
   layer again. **run** is the range randomize draws from: **1 – 3** means a run stays on one layer for one to three
   steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
-- **A layer's chops.** Click a layer's name and the lane opens it: its row stays on top with its steps dimmed,
-  and under it a row a chop (one chop a step; its number and its sound at the left). Click an empty cell and that
-  chop plays at that step too; drag a chop to another place (what it lands on gives way), **⌥-drag** to copy it;
-  double-click it, or press **Backspace** with the lane focused, to take it out (nothing of this layer sounds
-  there); a chop's own place is faintly marked, so the song's order is the diagonal. **shuffle** (the randomize
-  button while a layer is open) deals its chops in a random order, every chop once; **song's order** puts them
-  back; click the name again or press **Esc** to fold the layer. The step sequence is untouched: a lit step still
-  says which layer plays there, and now plays the chop that layer has at that place; in the layers view a dot marks
-  a lit step playing a chop from elsewhere, and its tooltip says which. Deals, the length and the step size keep
-  the chops as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
+- **A layer's chops.** Each lit step is a piece of its layer's audio, drawn under it, as a slice of an audio clip in
+  an arrangement is. Drag a step and its sound goes with it (to another layer's row it plays that layer's own sound
+  there); **⌥-drag** copies it, and **⌘D** copies the selected steps right after themselves; double-click, or
+  **Backspace** with the lane focused, takes a step out. An empty step holds its own place's sound, the one drawn
+  faint under it, so a click there puts that in. Click a layer's name for its menu: **Shuffle its chops** deals a
+  random chop to each of its steps, every chop at most once; **Song's order** puts every step back to its own
+  sound. A dot marks a step playing a chop from elsewhere, and its tooltip says which. Deals, the length and the step
+  size keep the chops as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
+- **A melody (vocals).** A slicer of vocals has a **melody** strip under its layer rows, in the mixer's key. Paint
+  across it and each step takes the key's note under the pointer (**⌥**: any semitone); whichever layer plays a step
+  is hard-tuned to its note there, each voice in its own register, and a step without a note is sung as it is.
+  Double-click a note to take it out; scroll on a note to move it a scale degree; drag the jump between two notes
+  sideways into a slope for a glide over that many steps (back, or a double-click on the slope, for a hard step
+  again). Click the strip, then **←→** move the selected notes, **↑↓** a degree, **⌘D** copies them, **Backspace**
+  takes them out. The voice's own pitch is drawn faint behind the notes. The track's **Pitch** editor edits the
+  selected notes: the note, its glide, other notes it can sing with a chance each (**+ note**; every pass draws
+  again, so the tune varies while the audio does not; the die draws anew) and **Formants**: **Keep** (the default:
+  the voice keeps its character) or **Move** (tape-style). Moving or randomizing chops changes what is sung, not the
+  melody: the melody stays on its steps through drags, copies, shuffles, the die and density. The play strip and the
+  Live set sing it too (its first pass).
 
 ### Shaping and splicing
 
@@ -616,7 +655,7 @@ Drums and Tops.
   - The thumbs-down is the dislike: fewer parts like this one on a stem track, not-for-me for a library sample.
   - A dislike takes a favorite back, and a second click on either takes it back. A small box opens after a favorite
     to tag it there and then; it closes by itself if you leave it.
-- **Layers** (the button in the top bar, with how many you have) opens a panel at the right with the parts you
+- **Layers** (the first button in the bar, with how many you have) opens a panel at the right with the parts you
   favorited, grouped by what they are: Drums, Tops, Bass, Vocals, Other, One-shots, Vocal shots, Pads, Racks and Step Slicers. Each
   layer keeps its part as it was when you favorited it: the song's bars, splice and pitch areas, or the sample with
   its steps, trim and shape, or the rack's pads and pattern, with its effects. Favoriting the same part again updates
@@ -634,9 +673,11 @@ Drums and Tops.
 
 ### Export to Ableton
 
-**⇩ Ableton** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. Each Live
+**⇩ Ableton…** writes the mashup as a Live set: a track per slot, each part a looping clip at the tempo. Each Live
 track's name starts with its track's number from the mixer ("3 Vocals · Artist — Title"); a Shadow track carries
-its track's number. The menus before the button, after **Live set**, choose the layout and the effects.
+its track's number. The button opens the export's options, each with its **?**: the **layout** and the **effects**,
+**pitch areas** (when the mix has any), **drum racks** (when it has a rack) and **bars each** (in the arrangement);
+your last choices are kept. **⇩ save the Live set…** then asks where to save it.
 [What carries over](plans/mashup-ableton.md#what-carries-over) lists each control.
 
 - **Scenes and arrangement.** In Session View each snapshot is a scene (A, B, C…; without snapshots, one scene),

@@ -11,7 +11,7 @@ from .core import DRUM_ROLES, REVERBS, RVB, rvb_clean, rvb_res
 from .prep import library
 from .groove import target
 from .align import apply as align_apply
-from .render import clean_cut, clean_fades, clean_pr, CLEANABLE, cut_bars, half_bar, render, src_bars
+from .render import clean_cut, clean_fades, clean_pr, clean_tenv, CLEANABLE, cut_bars, half_bar, render, src_bars, clean_tune, TUNABLE
 from .fits import info
 from .strip import _skip_plays, section_label, section_name
 from .loops import oneshot_loop, _rack_file, rack_groove, rack_loop, rack_notes, rack_pad_cell, skip_loop
@@ -537,7 +537,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 continue
             tk = sid if not plan or not lanes[si, sid] else f"{sid}~{lanes[si, sid] + 1}"   # (the track it goes on)
             role = (sec.get("roles") or {}).get(sid) or p.get("stem") or sid
-            clip_fades = None
+            clip_fades, clip_tenv = None, 100
             if role in ("oneshot", "vox", "pad"):
                 if not p.get("sample") or not p.get("steps"):
                     continue
@@ -583,7 +583,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 if not _skip_plays(p):
                     continue
                 f = parts / (_safe(f"Step Slicer - {p.get('artist', '')} - {p.get('title', '')}")[:70] + f" {sid[-4:]}{si}.wav")
-                beats = skip_loop(p, bpm, f, groove=gv)
+                beats = skip_loop(p, bpm, f, groove=gv, key=key)   # (a vocals slicer's drawn Tune is in the key)
                 if mode == "rendered":
                     g = baked(f, p, sid)
                     if g != f:
@@ -597,23 +597,29 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 semis = (inf.get(sid) or {}).get("semis", 0) + float(p.get("ct") or 0) / 100
                 legacy = bool(p.get("legacyLoop"))
                 cond = int(p.get("cond") or 0) if role == "bass" or role in CLEANABLE else 0
+                tune = dict(p["tune"], key=key) if role in TUNABLE and isinstance(p.get("tune"), dict) and key else None
                 cut = clean_cut(p.get("cut"), len(m["bars"]) - 1)
                 beats = (cut_bars(cut) / k if cut else n) * 4
                 ar = clean_pr(p.get("pr"), int(round(beats * 4)), whole=True) if role not in DRUM_ROLES else []
                 # the track's fades: rendered into the part with the effects, else a Utility's envelope (editable)
                 fades = clean_fades((p.get("fadein"), p.get("fadeout")), beats)
                 bake = any(fades) and (mode == "rendered" or not fader_ok())
+                # Transients: Live's own Transient Envelope on the clip (Beats), else rendered in: effects rendered, or
+                # a clip in Complex Pro for its editable areas
+                tenv = clean_tenv(p.get("tenv"))
+                tenv_in = tenv < 100 and (mode == "rendered" or bool(live and ar))
                 # backwards: rendered so (Live has no reverse to switch), the fades after it as ever; the areas are
                 # rendered before the mirror, or, editable, their steps mirrored to where they sound
                 back = bool(p.get("back"))
                 src = render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
                              xf=p.get("xf") or 0, pr=None if live else ar, fade=fades if bake else None, back=back,
-                             groove=gv)
+                             groove=gv, tune=tune, tenv=tenv if tenv_in else 100)
                 if back and live:
                     L_ = int(round(beats * 4))
                     ar = sorted((L_ - b_, L_ - a_, sm) for a_, b_, sm in ar)
                 b0 = half_bar(p["bar0"])
-                variant = (" legacy" if legacy else "") + (f" {'even' if role == 'bass' else 'clean'}{cond}" if cond else "")
+                variant = (" legacy" if legacy else "") + (f" {'even' if role == 'bass' else 'clean'}{cond}" if cond else "") + \
+                    (" tuned" if clean_tune(tune) else "")
                 # (the render's own name, which holds all it plays: tempo, length, tops, areas...; a re-export
                 # under the same name after any change is a new file, never the last export's)
                 f = parts / (_safe(f"{role.capitalize()} - {m['artist']} - {m['title']}")[:64]
@@ -633,6 +639,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     n_fades += 1
                     if not bake:
                         clip_fades = fade_events(*fades, beats)
+                if tenv < 100 and not tenv_in:
+                    clip_tenv = tenv
             else:
                 continue
             db = float(p.get("db") or 0)
@@ -682,7 +690,7 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                     and role not in ("oneshot", "vox", "pad", "rack", "skip") and int(p["track"]) in lib:
                 import soundfile as sf
                 sh = BRm.shadow_render(p["track"], role, p["bar0"], n, bpm, semis, k, legacy=legacy, cond=cond, cut=cut,
-                                       xf=p.get("xf") or 0, pr=ar or None)
+                                       xf=p.get("xf") or 0, pr=ar or None, tune=tune)
                 g_ = parts / (_safe(f"Shadow - {m['artist']} - {m['title']}")[:64] + f" {sh.stem[-24:]}.wav")
                 _copy_fresh(sh, g_)
                 c_ = tr["clips"][-1]
@@ -690,6 +698,8 @@ def export(name, bpm, key, sections, bars=8, reveal=True, layout="session", area
                 tr.setdefault("shadows", []).append(dict(file=g_, start=c_["start"], end=c_["end"], beats=sb, gain=1.0,
                                                          label="shadow", scene=si, offset=c_["start"] % sb, fade=False,
                                                          edge_fades=False, pitch=[]))
+            if clip_tenv < 100:
+                tr["clips"][-1]["tenv"] = clip_tenv
             if clip_fades:
                 tr["clips"][-1]["fades"] = clip_fades
                 tr["fades"] = True

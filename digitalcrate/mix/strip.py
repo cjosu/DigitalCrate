@@ -88,7 +88,8 @@ def _skip_plays(p):
 def _skip_sig(p):
     loops = [[x.get("track"), x.get("bar0"), x.get("n"), _or(x.get("k"), 1), _or(x.get("semis"), 0)] + ([x["order"]] if x.get("order") else [])
              for x in (y or {} for y in p["loops"])]
-    return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)], sort_keys=True)
+    mel = [["pitch", p.get("pitch"), _or(p.get("pseed"), 1), _or(p.get("formant"), "keep")]] if p.get("pitch") else []   # (a drawn melody: other audio)
+    return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)] + mel, sort_keys=True)
 
 
 def _is_shot(p):
@@ -160,7 +161,17 @@ def part_sig(p):
         x += ["pr", p["pr"]]
     if _js(p.get("fadein")) or _js(p.get("fadeout")):
         x += ["fade", _or(p.get("fadein"), 0), _or(p.get("fadeout"), 0)]
+    if _tenv(p.get("tenv")) < 100:
+        x += ["tenv", _tenv(p.get("tenv"))]
     return json.dumps(x, sort_keys=True)
+
+
+def _tenv(v):
+    """A part's Transients (render.clean_tenv, BL.tenvOf): 0..100, 100 for none."""
+    try:
+        return max(0, min(100, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return 100
 
 
 def _pr_key(pr):
@@ -181,7 +192,8 @@ def same_audio(a, b):
             and _js(a.get("legacyLoop")) == _js(b.get("legacyLoop")) and _or(a.get("cond"), 0) == _or(b.get("cond"), 0)
             and semis(a) == semis(b) and (a.get("cut") or None) == (b.get("cut") or None) and _or(a.get("xf"), 0) == _or(b.get("xf"), 0)
             and _pr_key(a.get("pr")) == _pr_key(b.get("pr")) and _or(a.get("fadein"), 0) == _or(b.get("fadein"), 0)
-            and _or(a.get("fadeout"), 0) == _or(b.get("fadeout"), 0) and _js(a.get("back")) == _js(b.get("back")))
+            and _or(a.get("fadeout"), 0) == _or(b.get("fadeout"), 0) and _js(a.get("back")) == _js(b.get("back"))
+            and _tenv(a.get("tenv")) == _tenv(b.get("tenv")))
 
 
 def strip_rows(A, B):

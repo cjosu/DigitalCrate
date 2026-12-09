@@ -772,7 +772,9 @@ async def shot_export(b):
         await t.box("top", ".mxtop")
         await t.begin()
         await t.wait(0.5)
-        await t.click("#mxexport")
+        await t.click("#mxexport")                 # ⇩ Ableton…: the export's options, then its save
+        await t.page.wait_for_selector("#mxexgo")
+        await t.click("#mxexgo")
         await t.mark("click")
         await t.page.wait_for_selector("#toast:not([hidden])", timeout=180000)
         await t.mark("done")
