@@ -35,8 +35,11 @@ NEAR = 0.08        # conf: a slot-bar within this of the profile follows it
 STEADY = 0.5       # under this conf, render follows the profile alone (no bar-by-bar wobble)
 SCALE_BARS = 4     # bars: hits are picked against the loudest moment this near, not the song's loudest
 SCALE_FLOOR = 0.1  # a passage quieter than this share of the song's loudest keeps the song's scale (its noise is not hits)
-VERSION = 3        # of the onsets and the groove: a song whose groove is older is read again by groove_up (3: attacks at
-#                    the steepest rise; slots against the song's own grid)
+FAINT = 0.02       # a hit whose peak is under this share of its bar's loudest (-34 dB) is no hit: a ripple of a decay, bleed, a
+#                    flux peak in near-silence. Anchored, it bent the map round nothing: Oris Jay's blips at -40 dB, 1.3 of a
+#                    16th after an open hat, squeezed the hat's decay by a quarter ("one open hi hat ... is fucked up")
+VERSION = 6        # of the onsets and the groove: a song whose groove is older is read again by groove_up (3: attacks at
+#                    the steepest rise; slots against the song's own grid; 5: a slot to the hit nearest its place on the song's grid, the profile in it; 6: faint hits dropped, FAINT)
 
 
 def _attack(mono, a, b, sr):
@@ -92,24 +95,43 @@ def onsets(drums, sr, bars):
         return []
     rms = librosa.feature.rms(y=mono, frame_length=2 * HOP, hop_length=HOP)[0]
     back = librosa.onset.onset_backtrack(peaks, rms)
-    t = (np.array([_attack(mono, int(f0) * HOP - HOP, int(f1) * HOP + HOP, sr) for f0, f1 in zip(back, peaks)]) - pad) / sr
-    t = np.maximum(t, 0.0)
+    at = np.array([_attack(mono, int(f0) * HOP - HOP, int(f1) * HOP + HOP, sr) for f0, f1 in zip(back, peaks)])
+    t = np.maximum((at - pad) / sr, 0.0)
     s = env[peaks].astype(float)
+    w = max(1, int(0.001 * sr))   # (each hit's level: the peak of its 1 ms RMS envelope in the 15 ms after its attack)
+    e1 = np.sqrt(np.convolve(mono.astype(np.float64) ** 2, np.ones(w) / w, "same"))
+    pk = np.array([float(e1[i:i + int(0.015 * sr)].max()) if i < len(e1) else 0.0 for i in at])
     bt = np.asarray(bars, float)
     if len(bt) > 1:
         b = np.clip(np.searchsorted(bt, t, "right") - 1, 0, len(bt) - 2)
+        loud = np.zeros(len(bt) - 1)
+        np.maximum.at(loud, b, pk)
+        keep = pk >= FAINT * loud[b]   # (faint hits are no hits: FAINT)
+        t, s, b = t[keep], s[keep], b[keep]
+        if not len(t):
+            return []
         top = np.zeros(len(bt) - 1)
         np.maximum.at(top, b, s)
         s = s / np.maximum(top[b], 1e-9)
     else:
+        keep = pk >= FAINT * float(pk.max())
+        t, s = t[keep], s[keep]
+        if not len(t):
+            return []
         s = s / max(float(s.max()), 1e-9)
     return [[round(float(a), 4), round(float(min(1.0, x)), 2)] for a, x in zip(t, s)]
 
 
-def _slots(ons, bars, lag=0.0):
-    """{(bar, slot): (deviation, strength)}: each onset on its nearest 16th of the song's own grid (the bar lines,
-    linear inside a bar, plus lag: how far the song's beats sit from them), kept within OFF_GRID of it; the deviation
-    is from the bar lines; the stronger of two on one slot. Without the lag a song 0.17 late put a 32nd (0.5 + 0.17
+def _slots(ons, bars, lag=0.0, prof=None, by="near"):
+    """{(bar, slot): (deviation, strength)}: each onset on the nearest 16th of the song's own grid (the bar lines,
+    linear inside a bar, plus lag: how far the song's beats sit from them, plus the groove's profile for each slot
+    when one is given: a swung song's odd 16ths sit late, so a hit 0.55 after slot 15 is slot 15's, not the next
+    downbeat's), kept within OFF_GRID of its place on that grid; the deviation is from the bar lines. Two hits on
+    one slot: by "near", the one nearest its place on the grid owns it (the warp's anchors: a swung pickup 0.45 of
+    a 16th before a downbeat, louder by flux than the downbeat's own kick, owned the downbeat's slot by strength,
+    was dragged onto it, and the downbeat's kick rode 60 ms late: a bar heard starting late); by "strength", the
+    stronger (the profile's first read, before the grid's places are known: there the loud swung 16th says where
+    the slot sits, not a ghost a third of a 16th before it). Without the lag a song 0.17 late put a 32nd (0.5 + 0.17
     from its slot) on the next 16th and the warp dragged it there, 50 ms."""
     bt = np.asarray(bars, float)
     nb = len(bt) - 1
@@ -120,17 +142,19 @@ def _slots(ons, bars, lag=0.0):
     pos = np.interp(t, bt, np.arange(nb + 1)) * 16
     pos[t < bt[0]] = np.nan   # (before the first bar line, or after the last: no grid there)
     pos[t > bt[-1]] = np.nan
+    place = [lag + (float(prof[i]) if prof else 0.0) for i in range(16)]   # where each slot sits on the song's grid
     for x, (_, s) in zip(pos, ons):
         if not np.isfinite(x):
             continue
         q = int(round(x - lag))
-        dev = x - q
+        q = min((q - 1, q, q + 1), key=lambda c: abs(x - c - place[c % 16]))
         bar, slot = divmod(q, 16)
-        if abs(dev - lag) > OFF_GRID or not 0 <= bar < nb:
+        far = abs(x - q - place[slot])
+        if far > OFF_GRID or not 0 <= bar < nb:
             continue
-        if (bar, slot) not in out or s > out[bar, slot][1]:
-            out[bar, slot] = (float(dev), float(s))
-    return out
+        if (bar, slot) not in out or (far < out[bar, slot][2] if by == "near" else s > out[bar, slot][1]):
+            out[bar, slot] = (float(x - q), float(s), far)
+    return {k: (d, s) for k, (d, s, _) in out.items()}
 
 
 def profile(ons, bars, least=LEAST):
@@ -147,9 +171,11 @@ def profile(ons, bars, least=LEAST):
     need = min(3, least)
     beat = [d for (b, s), (d, _) in hits.items() if s % 4 == 0] or [d for (b, s), (d, _) in hits.items() if s % 2 == 0]
     lag = float(np.median(beat)) if beat else 0.0
-    hits = _slots(ons, bars, lag)   # (the slots read again against the song's own grid, the lag known)
-    per = [[d - lag for (b, s), (d, _) in hits.items() if s == i] for i in range(16)]
-    prof = [float(np.median(p)) if len(p) >= need else 0.0 for p in per]
+    prof = None
+    for by in ("strength", "near"):   # (the slots read again against the song's own grid: the lag known, then the
+        hits = _slots(ons, bars, lag, prof, by)   # profile's places too, each slot's nearest hit its own)
+        per = [[d - lag for (b, s), (d, _) in hits.items() if s == i] for i in range(16)]
+        prof = [float(np.median(p)) if len(p) >= need else 0.0 for p in per]
     odd = [prof[i] for i in range(1, 16, 2) if len(per[i]) >= need]
     swing = float(np.median(odd)) if odd else 0.0
     conf = float(np.mean([abs(d - lag - prof[s]) <= NEAR for (b, s), (d, _) in hits.items()]))
@@ -236,8 +262,8 @@ def song_map(meta, bar0, ns, L, k=1):
     # grid); the confidence only decides whether a slot with no hit of its own follows the profile
     lo, hi = int(np.floor(bar0)) - 1, int(np.ceil(bar0 + ns)) + 1
     near = [o for o in meta.get("onsets") or () if bt[max(0, lo)] - 1 <= o[0] <= bt[min(nb, hi)] + 1]
-    own = _slots(near, bt, lag)
     steady = g.get("conf", 0) >= STEADY
+    own = _slots(near, bt, lag, prof if steady else None)
     grid = lambda pos: float(np.interp(pos, np.arange(nb + 1), bt))
     out, hits = [], []
     for j in range(L):

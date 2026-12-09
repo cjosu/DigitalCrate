@@ -202,6 +202,50 @@ def test_a_swung_song_rendered_straight_hits_the_grid(stems_scratch):
     assert f.name == stems.render(1, "drums", 4, 2, 100.0, with_tops=False).name
 
 
+def test_a_slot_goes_to_the_hit_nearest_it_not_the_loudest():
+    """Two hits within half a 16th of one slot: the nearer owns it, whatever their strengths; with the song's profile
+    a hard-swung 16th before a downbeat is its own slot's, not the downbeat's."""
+    from digitalcrate.mix.groove import _slots
+    bars = [0.0, 2.4, 4.8]   # 100 bpm: a 16th is 0.15 s
+    ons = [[0.0, 1.0], [2.4 - 0.4 * 0.15, 0.9], [2.4, 0.5], [2.4 + 4 * 0.15, 0.7]]   # a loud pickup, a quiet downbeat
+    own = _slots(ons, bars)
+    assert own[1, 0] == (0.0, 0.5) and (0, 15) not in own   # (the pickup, 0.6 from slot 15, rides)
+    own = _slots(ons, bars, 0.0, [0.0, 0.4] * 8)             # (a song whose odd 16ths sit 0.4 late)
+    assert own[1, 0] == (0.0, 0.5) and abs(own[0, 15][0] - 0.6) < 1e-9 and own[0, 15][1] == 0.9
+
+
+def test_a_loud_pickup_before_the_downbeat_leaves_the_downbeat_its_slot(stems_scratch):
+    """A kick 0.4 of a 16th before some bars' downbeats, twice as loud as the downbeat's own: rendered straight, the
+    quiet click is the one on the bar line and the loud pickup rides where it was, 60 ms before it; every other
+    16th's click stays on the grid. (Before: the pickup, stronger, owned the downbeat's slot and was dragged onto
+    it; the downbeat's own hit rode 60 ms late.) Some bars, not all: a loud hit 0.4 early before every bar line is
+    the song's downbeat, and its profile says so."""
+    import soundfile as sf
+    from digitalcrate.mix.groove import make_groove
+    stems = stems_scratch
+    _groove_song(stems, 3, tops=False)
+    six = 60.0 / 100.0 / 4
+    y = _clicks(100.0, 24)
+    burst = np.random.default_rng(7).standard_normal(int(0.03 * SR)).astype(np.float32)
+    burst *= np.exp(-np.arange(len(burst)) / (0.004 * SR)).astype(np.float32)
+    for b in (5, 6, 9, 13, 17):   # (the rendered loop is bars 4-6: both its downbeats have one)
+        a = int(round((b * 16 - 0.4) * six * SR))
+        y[a:a + len(burst)] += 2.0 * burst
+    sf.write(str(stems.DIR / "t3" / "drums.flac"), np.stack([y, y]).T, SR, format="FLAC", subtype="PCM_16")
+    m = make_groove(3)
+    for o in m["onsets"]:   # (the pickups loud by flux, the downbeats quiet: the old rule gave the slot to the louder)
+        near = [b for b in (5, 6, 9, 13, 17) if abs(o[0] - m["bars"][b]) < 0.08]
+        if near:
+            o[1] = 0.3 if abs(o[0] - m["bars"][near[0]]) < 0.02 else 1.0
+    (stems.DIR / "t3" / "meta.json").write_text(json.dumps(m))
+    f = stems.render(3, "drums", 4, 2, 100.0, groove=STRAIGHT)
+    t, off = _off_grid(f, 100.0)
+    assert (off < 0.004).sum() >= 31, off   # (every 16th's click on the grid: the downbeats' own among them)
+    signed = t - np.round(t / six) * six
+    early = signed[(np.abs(signed) > 0.045) & (np.abs(signed) < 0.075)]
+    assert len(early) == 2 and (early < 0).all(), signed   # (the two pickups still 0.4 of a 16th before their bars)
+
+
 def test_a_render_without_a_groove_is_as_before(stems_scratch):
     """The same file, byte for byte, as before groove sync: without a groove, for a song without one, for a splice,
     and when the groove moves nothing."""
