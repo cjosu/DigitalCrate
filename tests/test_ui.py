@@ -3701,6 +3701,7 @@ def test_vocal_duck_releases_a_discarded_mixer_chain(site, page):
     page.evaluate("window.previousOther = CRATE.MX.slots.other._c")
     assert page.evaluate("previousOther.vbanded")
     page.evaluate("CRATE.mxPlay(false)")       # (stopped: the mixer is rebuilt; while playing its chains carry on to the bar line)
+    page.evaluate("CRATE.MX.slots.other.db=-9")   # (changed since: the snapshot you are on comes back only then)
     page.click('[data-sn="0"]')
     page.wait_for_function("!previousOther.vbanded", timeout=1500)
     page.wait_for_function("CRATE.MX.slots.other.buf&&!CRATE.MX.slots.other._loading", timeout=60000)
@@ -7869,8 +7870,8 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
     page.evaluate("delete CRATE.MX.slots.other.rvb;delete CRATE.MX.slots.drums.rvb")
     page.click("#sncap")                                                         # A: the mixer's reverb
     page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
-    page.fill("#mxname", "own reverb")
-    page.click("#mxsave")
+    _name(page, "own reverb")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     _device(page, "other", "rev")
     card = '[data-mxrow="other"] [data-dev="rev"]'
@@ -7905,7 +7906,7 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
     page.wait_for_function("CRATE.MX.snapSel===1&&CRATE.MX.slots.other.buf&&CRATE.MX.slots.other.rvb", timeout=60000)
     page.wait_for_function("CRATE.MX.slots.other._c&&CRATE.MX.slots.other._c.revTo.type==='hall'", timeout=30000)
     # saved, and kept by a reload
-    page.click("#mxsave")
+    _menu(page, "mxsave")
     page.wait_for_function("!document.querySelector('#mxsave').classList.contains('dirty')", timeout=10000)
     page.reload()
     page.wait_for_function("typeof st!=='undefined'&&st.tab==='M'&&CRATE.MX.snaps.length===2", timeout=30000)
@@ -7926,15 +7927,16 @@ def test_the_reverb_card_sets_a_tracks_own_reverb(site, page):
 
 
 def test_the_modulation_readout_does_not_reflow_the_top_bar(site, page):
-    """The top bar's modulation readout changes its text as tracks move: it keeps one width, so the Modulate button and
-    the rest of the bar stay where they are (a track's Modulates toggle used to send the button to the next row)."""
+    """Spatial FX's modulation readout (on the Mix bus card) changes its text as tracks move: it keeps one width, so the
+    Modulate button and the rest of the card stay where they are (a track's Modulates toggle used to send the button to
+    the next row)."""
     _mixer(site, page)
     page.set_viewport_size({"width": 1280, "height": 800})
     page.evaluate("CRATE.TR.set('vocals','brhall',40)")
     _device(page, 'vocals', None)
-    page.click("#bron")
+    _bus(page); page.click("#bron")
     page.wait_for_selector("#brnow")
-    box = lambda: page.evaluate("((r,b)=>[Math.round(r.x-b.x),Math.round(r.y-b.y)])(document.getElementById('bron').getBoundingClientRect(),document.getElementById('mxbpm').getBoundingClientRect())")   # (against the tempo, in the same bar: the page may scroll)
+    box = lambda: page.evaluate("((r,b)=>[Math.round(r.x-b.x),Math.round(r.y-b.y)])(document.getElementById('bron').getBoundingClientRect(),document.getElementById('mxbusdock').getBoundingClientRect())")   # (against the dock it is in: the page may scroll)
     width = lambda: page.evaluate("document.getElementById('brnow').getBoundingClientRect().width")
     at, w = box(), width()
     for text in ["", "dry", "12 Shadow · Other 100% · 3 a long track name here 87%"]:
