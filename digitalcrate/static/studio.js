@@ -7828,9 +7828,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // chops or notes; layers.py save_kind_default); a new track of that kind starts from it, a chopper from VC_START when none
  function kdMap(){return kdMap.m||(kdMap.m={})}
  function kdLoad(){kdMap.p=api('api/stems/kind_defaults',{}).then(r=>{kdMap.m=r&&r.defaults||{}}).catch(()=>{});return kdMap.p}
- const KD_SOURCE=['track','sample','bar0','k','off','ct','cut','xf','loops','seq','chops','vsig','nst','coff','ccond','cond','pads','pitch','pseed','wauto','artist','title','why','bars','imp','handChops','trim','steps','pr','semis','bounce','order','kit','hk','hup','rseed','cnotes','ctgt','acc','stem','from','lock','mute','solo','since','every'];
+ const KD_SOURCE=['plen','n','track','sample','bar0','k','off','ct','cut','xf','loops','seq','chops','vsig','nst','coff','ccond','cond','pads','pitch','pseed','wauto','artist','title','why','bars','imp','handChops','trim','steps','pr','semis','bounce','order','kit','hk','hup','rseed','cnotes','ctgt','acc','stem','from','lock','mute','solo','since','every'];
  function kdCapture(p){const o={};for(const [k,v] of Object.entries(p||{}))if(!k.startsWith('_')&&!KD_SOURCE.includes(k)&&v!==undefined&&typeof v!=='function')o[k]=v;return JSON.parse(JSON.stringify(o))}
- function kdFor(kind){const d=kdMap()[kind];return d?JSON.parse(JSON.stringify(d)):null}
+ function kdFor(kind){const d=kdMap()[kind];if(!d)return null;const o=JSON.parse(JSON.stringify(d));KD_SOURCE.forEach(k=>delete o[k]);return o}   // (one saved before with its roll's length: not that)
  async function kdSave(id,reset){const p=MX.slots[id];if(!p)return;const kind=kindOf(id);
   try{const r=await api('api/stems/kind_default_save',{kind,data:reset?null:kdCapture(p)});kdMap.m=r&&r.defaults||kdMap();toast(reset?`New ${TR.name(kind)} tracks start as built in`:`New ${TR.name(kind)} tracks will start like this`);draw()}catch(e){toast('default: '+e.message)}}
  // a new Vocal Chopper's built-in start (when none is saved): its numbers and its Variations, for every hit

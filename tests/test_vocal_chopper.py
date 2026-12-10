@@ -1751,3 +1751,27 @@ def test_no_path_but_the_user_changes_a_variation(vpage):
     page.evaluate("CRATE.mxSave()")
     page.reload()
     page.wait_for_function(f"!!({SID})&&{ready}", timeout=90000); same("a reload")
+
+
+
+def test_a_new_choppers_roll_is_its_cycle_alone(vpage):
+    """A new chopper's roll is one measure (its cycle: res x n steps), no repeats shown grayed, even when a default was
+    saved from a chopper whose line was longer."""
+    page = vpage
+    page.evaluate(f"CRATE.vcStart({json.dumps(page.builtin)})")
+    sid = _chopper(page)
+    page.evaluate(f"(()=>{{const p={P};p.plen=4;CRATE.mxSave()}})()")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]')
+    page.click(f'[data-mxkdsave="{sid}"]')
+    page.wait_for_timeout(800)
+    add_track(page, "vchop")
+    page.wait_for_function("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).length===2")
+    sid2 = page.evaluate("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).pop()")
+    page.wait_for_function(f"(CRATE.MX.slots['{sid2}'].chops||[]).length>0&&!!document.querySelector('[data-vcrow=\"{sid2}:0\"]')", timeout=90000)
+    p = page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid2}'];return [p.n||1,p.res||16,p.plen||null]}})()")
+    cells = page.evaluate(f"document.querySelectorAll('[data-vcrow=\"{sid2}:0\"] .mxskc').length")
+    reps = page.evaluate(f"document.querySelectorAll('[data-sklane=\"{sid2}\"] .mxskc.rep').length")
+    assert p[2] is None and cells == p[0] * p[1] and reps == 0, (p, cells, reps)
+    page.click(f'[data-mxrow="{sid2}"] [data-trmore]')
+    page.click(f'[data-mxkdreset="{sid2}"]')
+    page.wait_for_timeout(500)
