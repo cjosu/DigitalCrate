@@ -210,7 +210,8 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
   gray to start the loop there. With the waveform focused, **← →** move it and **⇧← ⇧→** shorten or lengthen it.
-  For a splice, plain clicks audition the nearest existing section, drags preserve its pieces, and **← →** select sections.
+  For a splice, plain clicks audition the nearest existing section, drags pan the view and keep its pieces, and
+  **← →** select sections. To move a section, drag its numbered tab (see [shaping and splicing](#shaping-and-splicing)).
   The edges snap to whole mixer bars, up to 16. Half-time snaps to every second song bar and double-time takes two
   mixer bars per song bar. The old loop keeps playing until the new one is ready.
   - **Half and quarter bars:** set **Snap** to **½ bar** or **¼ bar** in the track's **⋯** menu. Dragging the loop,
@@ -516,6 +517,12 @@ Drums and Tops.
 - **Draw another loop:** **⌘-drag** (or **Ctrl-drag**) across a stem's waveform. It adds a section to the existing
   splice without opening an editor. Whole-bar Snap draws whole bars; the finer Snap settings draw half bars.
   **Esc** cancels. The numbered chips above the waveform show the sections in playback order; drag them to reorder.
+- **Move a section in the song:** each section has a numbered tab with a grip (⠿) along the top of the waveform,
+  in its color. Drag the tab left or right: the section follows the pointer with a tooltip showing the bar it would
+  start on, and is kept where you let go (one undo step). It moves by whole bars, or by half bars when it starts on a
+  half bar or Snap is finer; hold **Shift** for half bars. It keeps its length, its place in the play order and its
+  pitch areas. **Esc** puts it back. A click on the tab selects that section, which helps when two sections play the
+  same bars (their tabs are stacked). With the waveform focused, **⌥← ⌥→** nudge the selected section.
 - **Repeat loop / Follow order:** click a section's chip to audition it repeatedly. **Follow order** lets that
   section finish, then continues through the following sections and wraps back to the first. This repeat-one
   audition is temporary: saved mixes, snapshots, Layers and exports keep the full section order. The original

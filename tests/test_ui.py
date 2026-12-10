@@ -7074,6 +7074,84 @@ def test_a_splice_piece_is_dragged_by_its_waveform_too(site, page):
     assert page.evaluate("JSON.stringify(CRATE.MX.slots.vocals.cut)") == "[[2,1],[12,1]]" != before
 
 
+def test_a_repeated_section_crossfades_into_its_own_start(site, page):
+    """With a crossfade, a section played on its own (its number clicked) is rendered on its own, its end fading into
+    its own start as the whole splice's last piece does, not a hard-looped slice of the whole; Follow order goes back."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1400, "height": 900})
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="vocals"]')
+    page.select_option('[data-mxpcl="vocals:0"]', "1")
+    page.wait_for_function("(p=>p.cut&&p.cut.length===1&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.click('[data-mxpcadd="vocals"]'); page.wait_for_function("CRATE.MX.slots.vocals.cut.length===2")
+    page.evaluate("""()=>{const t=document.querySelector('[data-mxpcxf="vocals"]');t.value='60';t.dispatchEvent(new Event('change',{bubbles:true}))}""")
+    page.wait_for_function("(p=>p.xf===60&&p.buf&&!p._loading&&p._key.includes('~60'))(CRATE.MX.slots.vocals)", timeout=120000)
+    if not page.evaluate("CRATE.MX.on"): page.click("#mxplay")
+    page.wait_for_function("!!CRATE.MX.slots.vocals._s", timeout=20000)
+    page.click('[data-mxsection="vocals:1"]')
+    page.wait_for_function("(p=>p._s&&p._s.map&&p._solo)(CRATE.MX.slots.vocals)", timeout=120000)
+    got = page.evaluate("""()=>{const p=CRATE.MX.slots.vocals,v=p._s,whole=p.buf.duration;
+      return {solo:v.src.buffer.duration,span:v.map[1]-v.map[0],whole,loop:v.loop,isWhole:v.src.buffer===p.buf}}""")
+    assert not got["isWhole"] and got["loop"][0] == 0
+    assert abs(got["solo"] - got["span"]) < 0.02 and abs(got["span"] - got["whole"] / 2) < 0.02   # (two pieces of a bar)
+    page.click('[data-mxfollow="vocals"]')
+    page.wait_for_function("(p=>p._s&&!p._s.map&&p._s.loop[1]>p.buf.duration-0.01)(CRATE.MX.slots.vocals)", timeout=20000)
+    if page.evaluate("CRATE.MX.on"): page.click("#mxplay")
+
+
+def test_a_splice_section_is_moved_by_its_handle(site, page):
+    """On the song's waveform each piece of a splice has a grip tab (its number): dragging it moves the piece to another
+    place in the song, live, by whole bars, kept as one undo step; Esc puts it back; a click on it picks that piece."""
+    _mixer(site, page)
+    page.set_viewport_size({"width": 1400, "height": 900})
+    page.click('#trview [data-trview="song"]')
+    page.click('[data-mxrow="vocals"] [data-trmore]'); page.click('[data-mxrow="vocals"] .trmenu [data-mxsplice]')
+    page.wait_for_selector('[data-mxsplicebox="vocals"]')
+    page.select_option('[data-mxpcl="vocals:0"]', "1")
+    page.wait_for_function("(p=>p.cut&&p.cut.length===1&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.click('[data-mxpcadd="vocals"]'); page.wait_for_function("CRATE.MX.slots.vocals.cut.length===2")
+    far = page.evaluate("CRATE.MX.slots.vocals.cut[0][0]<8?10:2")                     # (away from the first piece; the songs are 16 bars)
+    page.fill('[data-mxpcb="vocals:1"]', str(far + 1)); page.dispatch_event('[data-mxpcb="vocals:1"]', "change")
+    page.wait_for_function(f"(p=>p.cut[1][0]==={far}&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.wait_for_timeout(500)
+    first = page.evaluate("CRATE.MX.slots.vocals.cut[0]")
+    # the tab of piece 2 and a bar's width, where the page draws them
+    tab = page.evaluate("""()=>{const p=CRATE.MX.slots.vocals,s=CRATE.TR.song(p.track,'vocals'),r=document.querySelector('[data-mxwave="vocals"]').getBoundingClientRect(),
+      [v0,v1]=p._v,x=t=>(t-v0)/(v1-v0)*r.width,ps=p.cut.map(c=>[x(s.bars[c[0]]),x(s.bars[c[0]+c[1]])]),t=CRATE.TR.pieceTabs(ps,r.width)[1];
+      return {x:r.left+t.x+t.w/2,y:r.top+t.y+t.h/2,bar:x(s.bars[p.cut[1][0]+1])-x(s.bars[p.cut[1][0]])}}""")
+    x, y, bar = tab["x"], tab["y"], tab["bar"]
+    page.mouse.move(x, y)
+    assert page.eval_on_selector('[data-mxwave="vocals"]', "e=>e.style.cursor") == "grab"
+    page.mouse.down(); page.mouse.move(x + bar * 3.1, y, steps=10)
+    assert page.evaluate("CRATE.MX.slots.vocals._cutDrag.cut[1][0]") == far + 3        # it follows the pointer, by whole bars
+    assert page.evaluate("JSON.stringify(CRATE.MX.slots.vocals.cut[1])") == f"[{far},1]"  # (nothing stored yet)
+    assert f"bar {far + 4}" in page.inner_text('[data-mxwave="vocals"] .trtip')
+    assert page.evaluate("document.documentElement.classList.contains('trgrabbing')")
+    page.mouse.up()
+    page.wait_for_function(f"(p=>p.cut[1][0]==={far + 3}&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    assert page.evaluate("CRATE.MX.slots.vocals.cut") == [first, [far + 3, 1]]
+    assert page.evaluate("JSON.parse(localStorage.getItem('dcStems')).slots.vocals.cut") == [first, [far + 3, 1]]
+    assert not page.evaluate("document.documentElement.classList.contains('trgrabbing')||!!CRATE.MX.slots.vocals._cutDrag")
+    # clamped to the song: far to the left it stops at bar 1; Esc puts it back
+    x += bar * 3
+    page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x - bar * 200, y, steps=8)
+    assert page.evaluate("CRATE.MX.slots.vocals._cutDrag.cut[1][0]") == 0
+    page.keyboard.press("Escape"); page.mouse.up()
+    assert page.evaluate("CRATE.MX.slots.vocals.cut[1][0]") == far + 3 and not page.evaluate("!!CRATE.MX.slots.vocals._cutDrag")
+    # a click on the tab (or the body) still picks the section
+    page.mouse.click(x, y)
+    assert page.evaluate("[CRATE.MX.slots.vocals._sectionPick,CRATE.MX.slots.vocals._repeatPiece]") == [1, 1]
+    assert page.evaluate("CRATE.MX.slots.vocals.cut[1][0]") == far + 3
+    # ⌥→ nudges the picked section a bar
+    page.locator('[data-mxwave="vocals"]').focus(); page.keyboard.press("Alt+ArrowRight")
+    page.wait_for_function(f"(p=>p.cut[1][0]==={far + 4}&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    # one undo step each
+    page.keyboard.press("Meta+z")
+    page.wait_for_function(f"(p=>p.cut[1][0]==={far + 3}&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+    page.keyboard.press("Meta+z")
+    page.wait_for_function(f"(p=>p.cut[1][0]==={far}&&p.buf&&!p._loading)(CRATE.MX.slots.vocals)", timeout=120000)
+
+
 # ---------------------------------------------------------------------------------------------------- breath
 
 def test_breath_page_and_server_agree(page):

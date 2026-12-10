@@ -4889,6 +4889,20 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // where each piece comes from in the song (null for a rest)
   const cutTimes = (bars, cut) => (cut || []).map(c => c[0] == null ? null : [barT(bars, c[0]), barT(bars, Math.min(c[0] + c[1], bars.length - 1))]);
   TR.pieceBars = c => c[1] * (c[3] || 1) * (c[4] || 1);   // how long a piece plays: its bars, stretched, times its repeats
+  // each piece's grip tab in the view ({x, y, w, h} in px, null for a rest or a piece out of view): at its left edge (kept in
+  // view while the piece is), a row lower when it would cover an earlier piece's tab (pieces of the same bars)
+  TR.pieceTabs = (pieces, w) => {
+    const placed = [];
+    return pieces.map((q, i) => {
+      if (!q || q[1] <= 0 || q[0] >= w) return null;
+      const tw = 20 + 6 * String(i + 1).length, x = q[0] < 0 ? Math.min(0, q[1] - tw) : q[0];
+      let row = 0;
+      while (row < 2 && placed.some(t => t.row === row && x < t.x + t.w + 2 && t.x < x + tw + 2)) row++;
+      const t = { x, y: row * 16, w: tw, h: 14, row };
+      placed.push(t);
+      return t;
+    });
+  };
   // the stretch of the song a part takes up: its loop, or from its first piece to its last
   const spanTimes = (bars, p) => {
     const t = cutTimes(bars, p.cut).filter(Boolean);
@@ -4943,18 +4957,22 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       g.fillStyle = lit(x) || '#39404b';
       g.fillRect(x, (h - height) / 2, 1 / dpr, height);
     }
-    pieces.forEach((q, i) => {   // each piece in its color, with its number in a tab above it (also when it is a sliver)
+    const tabs = TR.pieceTabs(pieces, w);
+    pieces.forEach((q, i) => {   // each piece in its color, with its grip tab (its number and ⠿) on top (also when it is a sliver)
       if (!q) return;
-      const c = TR.PIECE[i % TR.PIECE.length], wd = Math.max(2, q[1] - q[0]);
+      const c = TR.PIECE[i % TR.PIECE.length], wd = Math.max(2, q[1] - q[0]), t = tabs[i];
       g.fillStyle = 'rgba(255,255,255,.06)';
       g.fillRect(q[0], 0, wd, h);
       g.fillStyle = c;
       g.fillRect(q[0], 0, wd, 3);
       g.fillRect(q[0], 0, 1.5, h);
       g.fillRect(q[0] + wd - 1.5, 0, 1.5, h);
-      g.fillRect(q[0], 0, 13, 13);
-      g.fillStyle = '#111'; g.font = 'bold 10px ui-monospace, Menlo, monospace'; g.fillText(String(i + 1), q[0] + 3.5, 10);
-      if (o.cut[i][2] && wd >= 30) { g.fillStyle = c; g.fillText('◀', q[0] + 17, 11); }   // played backwards
+      if (!t) return;
+      g.fillRect(t.x, t.y, t.w, t.h);
+      if (i === o.pick) { g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.strokeRect(t.x + 0.75, t.y + 0.75, t.w - 1.5, t.h - 1.5); }
+      g.fillStyle = '#111'; g.font = 'bold 10px ui-monospace, Menlo, monospace'; g.fillText(String(i + 1), t.x + 4, t.y + 11);
+      for (let r = 0; r < 3; r++) for (let k = 0; k < 2; k++) g.fillRect(t.x + t.w - 9 + k * 3, t.y + 3.5 + r * 3, 1.5, 1.5);   // the grip
+      if (o.cut[i][2] && q[1] - t.x >= t.w + 16) { g.fillStyle = c; g.fillText('◀', t.x + t.w + 4, t.y + 11); }   // played backwards
     });
     (o.bands || []).forEach(({ spans, label, sel }) => {   // pitch areas along the bottom (the one being chosen: all of it)
       spans.forEach(([f0, f1], i) => {
@@ -4993,8 +5011,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const xs = pieces.length ? pieces.filter(Boolean).flat() : [xa, xb], l = Math.max(0, Math.min(...xs)), r = Math.min(w, Math.max(...xs));
       g.font = 'bold 10px ui-monospace, Menlo, monospace';
       const t = r - l >= 90 ? '◀ reversed' : '◀', tw = g.measureText(t).width + 8, x = clamp((l + r - tw) / 2, 0, Math.max(0, w - tw));
-      g.fillStyle = '#11141a'; g.fillRect(x, 13, tw, 14);
-      g.fillStyle = col; g.fillText(t, x + 4, 24);
+      const y = pieces.length ? 30 : 13;   // (a splice: below its pieces' tabs, two rows of them)
+      g.fillStyle = '#11141a'; g.fillRect(x, y, tw, 14);
+      g.fillStyle = col; g.fillText(t, x + 4, y + 11);
     }
   };
   const fallbackWave = (canvas, buffer, col) => {
@@ -5054,7 +5073,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if (song) {
       ensureView(id, song);
       const [v0, v1] = p._v;
-      p._prx = p._d || !H.prOK(id, p) ? [] : (p.pr || []).map(([a, b, s], k) => {
+      p._prx = p._d || p._cutDrag || !H.prOK(id, p) ? [] : (p.pr || []).map(([a, b, s], k) => {
         const x = (H.prLabels(id) || []).find(y => y.a === a && y.b === b && y.semis === s) || {};
         return { k, spans: prSpans(song, p, p._v, a, b), label: x.chord ? `${x.chord}${x.deg ? ' ' + x.deg : ''} ${TR.prS(s)}` : tuneTxt(s) };
       });
@@ -5064,7 +5083,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       // under a groove the loop's window shows what plays (the warped render), not the song's own timing
       const pk = p.buf && !p._d && !(p.cut && p.cut.length) && !TR.back(p) && H.MX?.info?.groove?.prof ? loopPeaks(song, p) : null;
       TR.drawWave(canvas, { ...song, ...(pk ? { pk } : {}), bar0: p._d?.bar0 ?? p.bar0, n: p._d?.n ?? p.n, k: p.k, v0, v1, col, busy: p._busy,
-        cut: p._d ? null : p.cut, bands: [...p._prx, ...sel], fades, back: TR.back(p) });
+        cut: p._d ? null : p._cutDrag?.cut || p.cut, pick: p._cutDrag ? p._cutDrag.i : p._sectionPick, bands: [...p._prx, ...sel], fades, back: TR.back(p) });
     } else if (p.buf) {
       fallbackWave(canvas, p.buf, col);
     }
@@ -5333,8 +5352,30 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const f = (clientX - r.left) / r.width, b = (g.p._prx || []).find(x => x.spans.some(([x0, x1]) => f >= x0 && f < x1));
     return b ? b.k : null;
   };
+  // the splice piece whose grip tab is under the pointer (or the top edge of a piece, just under the tabs), or null
+  const tabAt = (g, clientX, clientY) => {
+    const r = waveBox(g.id)?.getBoundingClientRect();
+    if (!r || !(g.p.cut && g.p.cut.length)) return null;
+    const x = clientX - r.left, y = clientY - r.top, pieces = cutTimes(g.song.bars, g.p.cut).map(q => q && [g.xAt(q[0]) - r.left, g.xAt(q[1]) - r.left]);
+    const tabs = TR.pieceTabs(pieces, r.width);
+    for (let i = tabs.length - 1; i >= 0; i--) { const t = tabs[i]; if (t && x >= t.x - 2 && x <= t.x + t.w + 2 && y >= t.y - 2 && y <= t.y + t.h + 2) return i; }
+    if (y > 16) return null;
+    for (let i = pieces.length - 1; i >= 0; i--) if (pieces[i] && x >= pieces[i][0] && x < pieces[i][1]) return i;
+    return null;
+  };
+  const barNo = b => String(b + 1);   // (a half bar: 12.5, the middle of bar 12, as the splice panel writes it)
+  // a piece moved to another place in the song: bar b (its length, and so the pitch areas on its steps, kept)
+  const pieceText = (i, b, was) => `section ${i + 1} → bar ${barNo(b)}${b === was ? '' : ` (${b > was ? '+' : ''}${b - was})`}`;
   const loopControls = list => {
     let drag;
+    const grabbing = on => document.documentElement.classList.toggle('trgrabbing', on);
+    const unpiece = d => {   // a piece drag over: its preview gone (what setCut stores is drawn instead)
+      delete d.p._cutDrag;
+      grabbing(false);
+      const tip = waveBox(d.id)?.querySelector('.trtip');
+      if (tip) tip.hidden = true;
+      TR.paintWave(d.id);
+    };
     list.addEventListener('pointerdown', e => {
       const box = e.target.closest('.trwave');
       if (!box || e.button !== 0 || e.target.closest('button')) return;
@@ -5346,7 +5387,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       }
       const s0 = e.shiftKey && !e.altKey && H.prOK(g.id, p) ? beatAt(g, x) : null;
       const fade = s0 == null ? fadeAt(g, x, e.clientY) : null;   // a fade handle, at the loop's top corners
-      const mode = s0 != null ? 'area' : p.cut?.length ? 'section' : fade || g.hit(x);   // Shift inside the loop: choosing a pitch area
+      const grip = s0 == null && p.cut?.length ? tabAt(g, x, e.clientY) : null;   // a splice piece's grip tab: moving the piece
+      const mode = s0 != null ? 'area' : grip != null ? 'piece' : p.cut?.length ? 'section' : fade || g.hit(x);   // Shift inside the loop: choosing a pitch area
       e.preventDefault();
       box.focus({ preventScroll: true });
       list.setPointerCapture(e.pointerId);
@@ -5354,19 +5396,44 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         ...g, x, mode, pointer: e.pointerId, moved: false, s0, s1: s0, band: H.prOK(g.id, p) ? bandAt(g, x, e.clientY) : null,
         loop: { bar0: p.bar0, n: p.n, k: p.k, half: p.half }, view: p._v.slice(),
         offset: snapAt(p, song.bars, tAt(x)) - p.bar0, fades: [p.fadein, p.fadeout],
+        piece: grip, line: lineAt(song.bars, tAt(x)),
       };
+      if (mode === 'piece') grabbing(true);
     });
     window.addEventListener('pointermove', e => {
       const x = e.clientX;
       if (!drag) {
         const box = e.target.closest?.('.trwave');
         const g = box && geometry(box);
-        if (g) box.style.cursor = cursors[fadeAt(g, x, e.clientY) || g.hit(x)];
+        if (g) box.style.cursor = g.p.cut?.length ? (tabAt(g, x, e.clientY) != null ? 'grab' : 'pointer') : cursors[fadeAt(g, x, e.clientY) || g.hit(x)];
         return;
       }
       const d = drag;
       if (e.pointerId !== d.pointer || H.part(d.id) !== d.p) return;
-      if (d.mode === 'section') { d.moved ||= Math.abs(x - d.x) > 3; return; }
+      if (d.mode === 'piece') {   // a piece follows the pointer, by its own grid: whole bars, or half bars when it was made on one (⇧: half bars)
+        d.moved ||= Math.abs(x - d.x) > 3;
+        if (!d.moved) return;
+        const c = d.p.cut[d.piece], bars = d.song.bars, nb = Math.min(bars.length - 1, d.p.bars || 9999);
+        const q = e.shiftKey || TR.snapOf(d.p) !== 1 || c[0] % 1 ? 0.5 : 1;
+        const b = clamp(Math.round((c[0] + lineAt(bars, d.tAt(x)) - d.line) / q) * q, 0, Math.max(0, nb - c[1]));
+        if (d.p._cutDrag?.cut[d.piece][0] !== b) {
+          const cut = d.p.cut.map(z => z.slice());
+          cut[d.piece][0] = b;
+          d.p._cutDrag = { cut, i: d.piece };
+          TR.paintWave(d.id);
+        }
+        const box = waveBox(d.id), tip = box?.querySelector('.trtip');
+        if (!tip) return;
+        tip.textContent = pieceText(d.piece, b, c[0]); tip.hidden = false;
+        tip.style.left = clamp(d.xAt(barT(bars, b)) - box.getBoundingClientRect().left, 0, Math.max(0, box.clientWidth - tip.offsetWidth)) + 'px';
+        return;
+      }
+      if (d.mode === 'section') {   // off a tab: a click picks the section, a drag pans
+        d.moved ||= Math.abs(x - d.x) > 3;
+        const [v0, v1] = d.view;
+        if (d.moved && v1 - v0 < d.song.dur) TR.view(d.id, ...TR.pan(v0, v1, d.tAt(d.x) - d.tAt(x), d.song.dur));
+        return;
+      }
       if (d.mode === 'fin' || d.mode === 'fout') {   // a fade: in quarter beats (⇧: sixteenths of one)
         d.moved ||= Math.abs(x - d.x) > 2;
         if (!d.moved) return;
@@ -5439,6 +5506,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         else H.area(d.id, Math.min(d.s0, d.s1), Math.min(TR.prLen(p), Math.max(d.s0, d.s1) + 4));
         return;
       }
+      if (d.mode === 'piece') {   // let go: kept where it is (one undo step); a click on the tab picks that piece
+        const to = p._cutDrag;
+        unpiece(d);
+        if (e.type !== 'pointerup' || H.part(d.id) !== p) return;
+        if (!d.moved) { H.selectSection(d.id, d.piece); return; }
+        if (to && to.cut[d.piece][0] !== p.cut[d.piece][0]) { p._sectionPick = d.piece; H.checkpoint(); H.moveSection(d.id, to.cut, d.piece); }
+        return;
+      }
       if (d.mode === 'section') {
         if (e.type === 'pointerup' && !d.moved && H.part(d.id) === p) {
           const t = d.tAt(e.clientX), spans = cutTimes(bars, p.cut);
@@ -5466,12 +5541,34 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     };
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
+    window.addEventListener('keydown', e => {   // Esc: a piece being moved goes back
+      if (e.key !== 'Escape' || drag?.mode !== 'piece') return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const d = drag;
+      drag = null;
+      unpiece(d);
+    }, true);
     list.addEventListener('keydown', e => {
       if (!e.target.matches('.trwave') || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       const g = geometry(e.target);
       if (!g) return;
       e.preventDefault();
       e.stopPropagation();
+      if (g.p.cut?.length && e.altKey) {   // ⌥← ⌥→: the picked section moves a step of its grid (⌥⇧: half a bar)
+        const i = g.p._sectionPick ?? 0, c = g.p.cut[i];
+        if (!c || c[0] == null) return;
+        const q = e.shiftKey || TR.snapOf(g.p) !== 1 || c[0] % 1 ? 0.5 : 1, nb = Math.min(g.song.bars.length - 1, g.p.bars || 9999);
+        const b = clamp(c[0] + (e.key === 'ArrowLeft' ? -q : q), 0, Math.max(0, nb - c[1]));
+        if (b === c[0] || g.p._loading) return;
+        const cut = g.p.cut.map(z => z.slice());
+        cut[i][0] = b;
+        g.p._sectionPick = i;
+        H.checkpoint();   // (each nudge its own undo step)
+        H.moveSection(g.id, cut, i);
+        const tip = e.target.querySelector('.trtip');
+        if (tip) { tip.textContent = pieceText(i, b, c[0]); tip.hidden = false; tip.style.left = clamp(g.xAt(barT(g.song.bars, b)) - e.target.getBoundingClientRect().left, 0, Math.max(0, e.target.clientWidth - tip.offsetWidth)) + 'px'; clearTimeout(tip._t); tip._t = setTimeout(() => { tip.hidden = true; }, 900); }
+        return;
+      }
       if (g.p.cut?.length) {
         const current = g.p._sectionPick ?? 0, step = e.key === 'ArrowLeft' ? -1 : 1;
         H.selectSection(g.id, (current + step + g.p.cut.length) % g.p.cut.length);return;
@@ -5790,21 +5887,32 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function sectionSpan(p,index){const cut=p._playingLoop?.cut||p.cut;if(!cut?.length||!Number.isInteger(index)||!cut[index]||!p.buf)return null;
   const total=cut.reduce((n,c)=>n+TR.pieceBars(c),0),start=cut.slice(0,index).reduce((n,c)=>n+TR.pieceBars(c),0)/total,end=start+TR.pieceBars(cut[index])/total;
   return (TR.back(p)?[1-end,1-start]:[start,end]).map(f=>f*p.buf.duration)}
+ // a section repeated with a crossfade (p.xf): rendered on its own, its end fading into its own start (as the whole
+ // splice's last piece does), not a slice of the whole one, whose start holds the piece before it fading out. Until it
+ // has come the slice plays; then the section starts again on it. null: none (no crossfade, a rest, or still coming)
+ function soloSection(id,p){const i=p._repeatPiece,cut=p._playingLoop?.cut||p.cut;if(!Number.isInteger(i)||!p.xf||!cut?.[i]||cut[i][0]==null||p.track==null||!p._key)return null;
+  const T=cut.reduce((n,c)=>n+TR.pieceBars(c),0),k=p.k||1,a=Math.round(16*cut.slice(0,i).reduce((n,c)=>n+TR.pieceBars(c),0)/k),b=a+Math.round(16*TR.pieceBars(cut[i])/k);
+  const pr=(p.pr||[]).map(([x,y,s])=>[Math.max(x,a)-a,Math.min(y,b)-a,s]).filter(([x,y])=>y>x),key=p._key+'|solo|'+JSON.stringify(cut[i])+'|'+T;
+  if(p._solo?.key===key)return p._solo.buf;if(p._soloWant===key)return null;p._soloWant=key;
+  const rq={track:p.track,stem:role(id),bar0:p.bar0,n:p.n,k,bpm:MX.bpm,semis:TR.semis(p.semis,p),cond:p.cond,tune:TR.tuneReq(p,MX.key),cut:[cut[i]],xf:p.xf,pr:pr.length?pr:undefined};
+  api('api/stems/render',rq).then(r=>decode(url(r.url))).then(buf=>{if(MX.slots[id]!==p||p._soloWant!==key)return;p._solo={key,buf};if(MX.on&&p._repeatPiece===i&&p._s)startSrc(id)}).catch(()=>{if(p._soloWant===key)delete p._soloWant});
+  return null}
  function sourcePosition(p,time=AC.currentTime){const v=p._s;if(!v)return 0;if(!v.loop)return ((time-MX.t0)%p.buf.duration+p.buf.duration)%p.buf.duration;const t=Math.max(0,time-v.when)+v.offset,[a,b]=v.loop;
-  return t<b?t:a+(t-b)%(b-a)}
+  const at=t<b?t:a+(t-b)%(b-a);return v.map?v.map[0]+at/(b-a)*(v.map[1]-v.map[0]):at}  // (a section on its own: where that is in the whole)
  function repeatSection(id,index){const p=MX.slots[id];if(!p||p._loading||!sectionSpan(p,index))return;
   TR.select(id);p._repeatPiece=index;p._sectionPick=index;p._sectionJump=true;if(MX.on)startSrc(id);draw()}
  function followSections(id){const p=MX.slots[id];if(!p)return;delete p._repeatPiece;delete p._sectionJump;
-  if(p._s){const v=p._s,at=AC.currentTime,pos=sourcePosition(p,at);v.src.loopStart=0;v.src.loopEnd=v.src.buffer.duration;v.loop=[0,v.src.buffer.duration];v.offset=pos;v.when=at}
+  if(p._s?.map){if(MX.on)startSrc(id)}else if(p._s){const v=p._s,at=AC.currentTime,pos=sourcePosition(p,at);v.src.loopStart=0;v.src.loopEnd=v.src.buffer.duration;v.loop=[0,v.src.buffer.duration];v.offset=pos;v.when=at}
   draw()}
  function startSrc(stem){const p=MX.slots[stem];if(!p||!p.buf||!MX.on||isOS(stem))return;const c=chain(stem),when=Math.max(AC.currentTime+0.03,MX.t0);stopSrc(stem,when);  // (the clock's start can lie ahead: play, or a snapshot switched to on a bar line)
   
-  const src=AC.createBufferSource(),g=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null,pol=al&&al.pol<0?-1:1;src.buffer=TR.faded(p.buf,p);src.loop=true;src.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(pol,when+0.012);
-  const d=p.buf.duration,span=sectionSpan(p,p._repeatPiece),loop=span||[0,d],len=loop[1]-loop[0];
+  const src=AC.createBufferSource(),g=AC.createGain(),al=BLEND.alignOn(p)&&role(stem)==='bass'?p.align:null,pol=al&&al.pol<0?-1:1,solo=soloSection(stem,p),map=solo&&sectionSpan(p,p._repeatPiece);
+  src.buffer=solo?TR.faded(solo,{...p,fadein:0,fadeout:0}):TR.faded(p.buf,p);src.loop=true;src.connect(g);g.connect(c.in);g.gain.setValueAtTime(0,when);g.gain.linearRampToValueAtTime(pol,when+0.012);  // (a section on its own: backwards and with its Transients as the whole is, not with the whole's fades)
+  const d=p.buf.duration,span=solo?[0,solo.duration]:sectionSpan(p,p._repeatPiece),loop=span||[0,d],len=loop[1]-loop[0];
   let offset=p._sectionJump&&span?span[0]:loop[0]+(((when-MX.t0)%len)+len)%len;delete p._sectionJump;
   if(al&&al.ms)offset=loop[0]+((offset-loop[0]-al.ms/1000)%len+len)%len;  // (the bass later by ms: its loop starts that much earlier, circularly; inverted, g fades in to -1)
   const wb=wobStart(src,when,stem);if(wb)offset=loop[0]+((offset-loop[0]+wb.shift)%len+len)%len;
-  src.loopStart=loop[0];src.loopEnd=loop[1];src.start(when,offset);p._s={src,g,when,offset,loop,w:wb&&wb.w};apply(stem)}  // joins at the right place in the bar
+  src.loopStart=loop[0];src.loopEnd=loop[1];src.start(when,offset);p._s={src,g,when,offset,loop,map,w:wb&&wb.w};apply(stem)}  // joins at the right place in the bar
  function stopSrc(stem,when){const p=MX.slots[stem];if(p&&p._sk)skipStop(p,when);if(!p||!p._s)return;const t=when||AC.currentTime;try{p._s.g.gain.setTargetAtTime(0,t,0.006);p._s.src.stop(t+0.05);p._s.w?.o.stop(t+0.05)}catch(e){}p._s=null}
  // Warble (BLEND.wobOf, Other tracks): the source's speed 1 + d·cos(2π(t − t0)/L), L the length in seconds and 1 + d the
  // Amount's cents as a ratio. Over a cycle it averages 1, so the loop is never more than d·L/2π off its place in the bar,
@@ -6337,7 +6445,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // A piece is [bar, bars, backwards, stretch, repeats] (the last three only when they aren't 0, 1, 1); bar null: a rest.
  const cutOf=p=>p.cut&&p.cut.length?p.cut.map(c=>c.slice()):[[p.bar0,TR.srcBars(p.n||4,p.k||1)]];
  const cutTotal=cut=>cut.reduce((t,c)=>t+TR.pieceBars(c),0);
- async function setCut(id,cut){const p=MX.slots[id];if(!p||p.track==null)return;const nb=p.bars||9999;
+ async function setCut(id,cut,moved){const p=MX.slots[id];if(!p||p.track==null)return;const nb=p.bars||9999;  // (moved: a piece's index whose bars changed, its place in the order kept)
   const held=p.cut?.[p._repeatPiece],picked=p.cut?.[p._sectionPick];
   cut=cut.map(c=>{let [b,l,r,st,reps]=c;l=Math.max(0.5,Math.round(l*2)/2);st=[0.5,1,2].includes(+st)?+st:1;reps=Math.max(1,Math.min(16,Math.round(+reps||1)));
    if(b==null)return reps>1?[null,Math.min(16,l),0,1,reps]:[null,Math.min(16,l)];
@@ -6345,8 +6453,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    return reps>1?[b,l,r?1:0,st,reps]:st!==1?[b,l,r?1:0,st]:r?[b,l,1]:[b,l]});
   if(!cut.some(c=>c[0]!=null))return;if(!(MX.hist[id]||[]).length)hpush(id);
   const find=c=>c?cut.findIndex(x=>JSON.stringify(x)===JSON.stringify(c)):-1;
-  if(held){const i=find(held);if(i>=0)p._repeatPiece=i;else delete p._repeatPiece}
-  if(picked){const i=find(picked);if(i>=0)p._sectionPick=i;else delete p._sectionPick}
+  if(held){const i=p._repeatPiece===moved?moved:find(held);if(i>=0)p._repeatPiece=i;else delete p._repeatPiece}
+  if(picked){const i=p._sectionPick===moved?moved:find(picked);if(i>=0)p._sectionPick=i;else delete p._sectionPick}
   Object.assign(p,{cut,bar0:Math.floor(cut.find(c=>c[0]!=null)[0]),n:Math.max(1,Math.round(cutTotal(cut)/(p.k||1))),alt:null,legacyLoop:false,_loading:true});prFit(id);
   if(p._viewMode!=='song'&&p._viewMode!=='custom')p._preset='loop';  // the Loops view frames all the pieces
   hpush(id);save();markSave();draw();await sync()}
@@ -6595,7 +6703,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
    const part=os?`<div class="mxwave mxsteps" data-mxwave="${id}" style="--n:${n*16};--b:${n}"><div class="mxsg">${Array.from({length:n*16},(_,j)=>`<button class="mxst${on.has(j)?' on':''}${on.has(j)&&(p.gate||{})[j]===0.5?' g2':on.has(j)&&(p.gate||{})[j]===0.25?' g4':''}${j%16===0?' bar':j%4===0?' beat':''}" data-mxstep="${id}:${j}" title="bar ${Math.floor(j/16)+1}, beat ${Math.floor(j%16/4)+1}${j%4?' + '+(j%4)+'/16':''}${on.has(j)?' · plays '+({0.5:'the first half',0.25:'the first quarter'}[(p.gate||{})[j]]||'all')+' of the piece · ⇧-click: half, a quarter, all':''}"></button>`).join('')}</div>
     <canvas class="mxosw"></canvas><div class="mxsax">${Array.from({length:n},(_,j)=>`<span style="--f:${fit[j]!=null?Math.max(0,Math.min(1,(fit[j]-0.5)*2)).toFixed(2):0}" title="${fit[j]!=null?`fits this bar's harmony ${Math.round(fit[j]*100)}%`:''}">${j+1}</span>`).join('')}</div><i></i>${prBands(id,p,live)}</div>`
-    :`<div class="mxwave trwave" data-mxwave="${id}" tabindex="0" aria-label="${esc(label(id))} waveform" title="Cmd/Ctrl-drag to add a loop section"><canvas></canvas><i></i><span class="trtip" hidden></span>${TR.zoomButtons}</div>`;
+    :`<div class="mxwave trwave" data-mxwave="${id}" tabindex="0" aria-label="${esc(label(id))} waveform" title="Cmd/Ctrl-drag to add a loop section${p.cut?.length?' · drag a section by its numbered tab to move it in the song (⌥← ⌥→ nudge the picked one)':''}"><canvas></canvas><i></i><span class="trtip" hidden></span>${TR.zoomButtons}</div>`;
    return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${audition}${history}</span>${src}${rate}<div class="trbars">${os?cycle:TR.barsText(p)}</div>
     <span class="trgroup">${TR.num(id,'st')}${TR.num(id,'ct')}</span><span class="trgroup">${mix}</span>${more}${shut}</div>
     ${!os?sectionsHTML(id,p):''}${part}${TR.actions(id)}${TR.dock(id)}</div>${spliceHTML(id)}${BLEND.cpHTML(id)}${bestHTML(id)}${find}`;
@@ -7411,7 +7519,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // names, else the one the mixer is identical to. Work is kept in that snapshot when you move on.
  function resolveSel(){const w=MX._selWant;MX._selWant=null;try{MX.snapSel=w!=null&&MX.snaps[w]?w:BLEND.findSel()}catch(e){}}
  resolveSel();
- TR.init({MX,AC,role,isOS,refreshShot,checkpoint:()=>{UN.t=0},openPitch:id=>{const range=TR.pitchRanges.get(id)||[0,prLen(id,MX.slots[id])];prOpen(id,...range,true)},editorHTML:(id,mode)=>mode==='fx'?TR.fxHTML(id):mode==='shape'?trimHTML(id):prHTML(id),part:id=>MX.slots[id],apply,sync,save,mark:markSave,draw,loop:setLoop,selectSection:repeatSection,prOK,
+ TR.init({MX,AC,role,isOS,refreshShot,checkpoint:()=>{UN.t=0},openPitch:id=>{const range=TR.pitchRanges.get(id)||[0,prLen(id,MX.slots[id])];prOpen(id,...range,true)},editorHTML:(id,mode)=>mode==='fx'?TR.fxHTML(id):mode==='shape'?trimHTML(id):prHTML(id),part:id=>MX.slots[id],apply,sync,save,mark:markSave,draw,loop:setLoop,selectSection:repeatSection,moveSection:setCut,prOK,
   fade:id=>{hpush(id);save();markSave();if(MX.on&&MX.slots[id]?._s)startSrc(id);draw()},  /* a fade changed: the loop again, faded so, from where it is */barTxt,area:prOpen,prLabels:id=>MX.info?.slots?.[id]?.pr,pitch:id=>{
   const p=MX.slots[id];
   hpush(id);
