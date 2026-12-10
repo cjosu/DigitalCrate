@@ -1775,3 +1775,29 @@ def test_a_new_choppers_roll_is_its_cycle_alone(vpage):
     page.click(f'[data-mxrow="{sid2}"] [data-trmore]')
     page.click(f'[data-mxkdreset="{sid2}"]')
     page.wait_for_timeout(500)
+
+
+def test_a_drum_loops_transients_are_a_header_chip_heard_as_dragged(vpage):
+    """A Drums track has Transients in its header (the same drag number as Accent, no card in its FX): dragged down
+    while it plays, the loop it plays is reshaped before the pointer is let go."""
+    page = vpage
+    add_track(page, "drums")
+    D = "Object.keys(CRATE.MX.slots).find(k=>CRATE.MX.roles[k]==='drums'&&CRATE.MX.slots[k]&&CRATE.MX.slots[k].track!=null)"
+    page.wait_for_function(f"(()=>{{const id={D};return id&&CRATE.MX.slots[id]._s}})()", timeout=60000)
+    did = page.evaluate(D)
+    page.evaluate("CRATE.MX.on||CRATE.mxPlay(true)")
+    chip = page.locator(f'[data-mxrow="{did}"] .trh [data-v="{did}:tenv"]')
+    assert chip.count() == 1 and page.locator(f'[data-mxrow="{did}"] [data-dev="tenv"]').count() == 0
+    page.wait_for_function(f"!!CRATE.MX.slots[{D}]._s")
+    page.evaluate(f"window._b0=CRATE.MX.slots[{D}]._s.src.buffer")
+    b = chip.bounding_box()
+    x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x, y + 120, steps=10)
+    page.wait_for_function(f"CRATE.MX.slots[{D}].tenv<100&&CRATE.MX.slots[{D}]._s&&CRATE.MX.slots[{D}]._s.src.buffer!==window._b0", timeout=5000)   # (before it is let go)
+    page.mouse.up()
+    if os.environ.get("PR_SHOTS"):
+        page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
+        r = page.evaluate(f"document.querySelector('[data-mxrow=\"{did}\"] .trh').getBoundingClientRect().toJSON()")
+        page.screenshot(path=os.path.join(os.environ["PR_SHOTS"], "11-drums-header.png"), clip={"x": r["x"] - 6, "y": r["y"] - 6, "width": r["width"] + 12, "height": r["height"] + 12})

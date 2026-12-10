@@ -2675,7 +2675,7 @@ def test_effects_are_numbers_in_selected_track_chain(site, page):
     def devs(s):
         _device(page,s,None)
         return  page.evaluate(f"[...document.querySelectorAll('[data-mxrow=\"{s}\"] .trdock .trcards>.trdev')].map(d=>d.dataset.dev).sort()")
-    assert devs("drums") == sorted(["eq", "dly", "rev", "breath", "harm", "tenv"])                # (Transients: every stem loop)
+    assert devs("drums") == sorted(["eq", "dly", "rev", "breath", "harm"])                        # (Transients: a drum loop's in its header)
     assert devs("vocals") == sorted(["eq", "dly", "rev", "breath", "harm", "clean", "tune", "tenv"])   # (Clean: on vocals and other; Tune: vocals)
     assert devs("bass") == sorted(["eq", "dly", "rev", "breath", "harm", "even", "duck", "tenv"])
     assert sorted(devs("other")) == sorted(["eq", "dly", "rev", "harm", "clean", "duck", "breath", "tenv", "wob"])   # (Warble: other)
