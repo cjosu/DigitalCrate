@@ -116,6 +116,42 @@ def roformer_vocals(path, n_samples, engine="roformer"):
     return out
 
 
+_sep = {}   # (each audio-separator checkpoint loaded: its Separator)
+
+
+def separator_stem(path, n_samples, model, stem):
+    """One stem of a file by any audio-separator checkpoint (model; stem: its output's name, as in the file it writes,
+    e.g. "Vocals", "No Reverb"), the file's length. Returns (2, n) @44.1k."""
+    import logging, soundfile as sf
+    from audio_separator.separator import Separator
+    tmp = DATA_DIR / "tmp_sep"
+    tmp.mkdir(parents=True, exist_ok=True)
+    if model not in _sep:
+        sep = Separator(model_file_dir=str(MODELS_DIR), output_dir=str(tmp), output_format="WAV", log_level=logging.WARNING,
+                        sample_rate=SR)
+        sep.load_model(model)
+        _sep[model] = sep
+    outs = _sep[model].separate(str(path))
+    try:
+        want = [o for o in outs if f"({stem.lower()})" in o.lower()]
+        if not want:
+            raise ValueError(f"{model} made no {stem} stem: {outs}")
+        v, sr = sf.read(str(tmp / want[0]), dtype="float32", always_2d=True)
+    finally:
+        for o in outs:
+            (tmp / o).unlink(missing_ok=True)
+    v = v.T
+    if v.shape[0] == 1:
+        v = np.repeat(v, 2, 0)
+    if sr != SR:
+        from scipy.signal import resample_poly
+        v = resample_poly(v, SR, sr, axis=1).astype(np.float32)
+    out = np.zeros((2, n_samples), np.float32)
+    m = min(n_samples, v.shape[1])
+    out[:, :m] = v[:, :m]
+    return out
+
+
 class Clap:
     def __init__(self):
         import os

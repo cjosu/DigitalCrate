@@ -49,6 +49,13 @@ ROFORMER_MODELS = {  # --vocals choices -> audio-separator checkpoints
     "roformer": "vocals_mel_band_roformer.ckpt",                       # Kim MelBand RoFormer, SDR ~12.6
     "bleedless": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",      # tuned for minimal instrument bleed
 }
+# a Vocal Chopper's clean vocals (mix/vclean.py): audio-separator checkpoints run in turn on a song's vocals stem, each
+# keeping the stem named (as its output file names it); "keep": where it takes all of a sung stretch, the stretch
+# stays (vclean_keep); "soft": its mask smoothed and below 6 kHz only (vclean_soft)
+VCLEAN_MODELS = (
+    ("mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt", "Vocals", "keep"),   # the lead: backing voices out
+    ("UVR-DeEcho-DeReverb.pth", "No Reverb", "soft"),                                # then its reverb and echoes off
+)
 CLAP_MODEL = "laion/larger_clap_music_and_speech"
 
 # --- detection thresholds (dB are relative frame powers) ---

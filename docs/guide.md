@@ -12,6 +12,7 @@ New to it? The [3-minute video](../README.md) at the top of the README shows the
 - [Mashup](#mashup): [getting started](#getting-started) · [tracks and parts](#tracks-and-parts) ·
   [mixing and effects](#mixing-and-effects) · [Spatial FX](#spatial-fx) · [the dice and fits](#the-dice-and-fits) ·
   [one-shots and pads](#one-shots-and-pads) · [drum rack tracks](#drum-rack-tracks) · [Step Slicer tracks](#step-slicer-tracks) ·
+  [Vocal Chopper tracks](#vocal-chopper-tracks) ·
   [shaping and splicing](#shaping-and-splicing) · [snapshots and the play strip](#snapshots-and-the-play-strip) ·
   [layers](#layers) · [export to Ableton](#export-to-ableton) · [how Mashup works](#how-mashup-works)
 - [Search](#search) · [Editing](#editing) · [Taste](#taste) · [Scout](#scout) · [Organizing](#organizing) ·
@@ -204,8 +205,9 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   - **Keep on "all"** locks the part. **Duplicate** copies the track and its settings right below. **Copy to
     snapshots…** puts the track into other snapshots (see [snapshots](#snapshots-and-the-play-strip)). **Empty this
     track** takes out its part. **Plays** changes the role, and **Remove the track** removes it.
-- **＋ add slot** adds another track, up to 48: a stem role, a **one-shot**, a **vocal one-shot**, a **pad**, a
-  **drum rack** or a **Step Slicer**. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
+- **＋** (the round button under the tracks) adds another track, up to 48. It opens the kinds of track, each with what it plays: a stem role, a
+  **one-shot**, a **vocal one-shot**, a **pad**, a **drum rack**, a **Vocal Chopper** or a **Step Slicer**. Double-click one to add it (or
+  move to it with the arrows and press Enter); Esc closes it. A vocal one-shot track is a one-shot track that is dealt voices only (Vocals and Vocal
   Atmospheres); you can still put any sample on it yourself. Drag a track by its name to move it up or down.
 - **Move the loop.** The waveform shows the whole stem, with the loop lit and the rest gray. Drag the right edge to
   change the length, the left edge to change the start while holding the end, or inside to move the loop. Click the
@@ -245,7 +247,7 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   saying how it is set (*Glue −1.8 dB · Master −0.9 dB · Reverb plate 1.8 s · Modulate off*), and **▸ FX**, a dock of
   cards made as a track's: **Glue**, **Master**, **Reverb** (the return every track's send feeds: type and decay) and
   **Spatial FX** (**Modulate** and its controls).
-- **🛡 stable / ⚡ low latency** (the **audio buffer** line in 🎹 MIDI controller and audio) sets the audio buffer,
+- **🛡 stable / ⚡ low latency** (the **audio buffer** line in 🎹 MIDI controller and audio, whose 🎹 button is in the top bar on the Mashup tab too) sets the audio buffer,
   from the next reload. Stable, the default, gives a heavy mix time to render (on a Mac a buffer that comes late plays
   as silence); low latency makes pads and keys answer quicker. If a mix is too heavy to play in real time, a message
   says so, and on low latency it has a button to use the stable buffer from the next reload.
@@ -269,7 +271,9 @@ the track's name in the Live set. A mix saved before numbers is numbered when it
   after its hit. **Envelope** at 100 (off) leaves the loop as it is; lower, each sound is shorter; at 0 only clicks
   on the hits are left. It is heard when you let go. In the Ableton export it is the clip's own Transient Envelope
   (Beats), which you can change in Live; with **effects rendered**, or on a clip with editable pitch areas (Complex
-  Pro), it is rendered into the audio. Live finds its own hits, so it is close, not identical.
+  Pro), it is rendered into the audio. Live finds its own hits, so it is close, not identical. On a **Step Slicer**
+  it shapes each layer's whole loop before its chops are cut, so a chop keeps the fade of the hit it starts after;
+  the play strip and the Ableton export (audio, or the playable chops) have it rendered in.
 - **Warble** (Other tracks) swings the pitch up and down like a worn tape or a slow vibrato. **Length** is one wobble,
   down and up again (¼ bar to 8 bars); **Amount** is how far it bends each way, in cents (10 to 30 is worn tape, 100
   a semitone). It speeds the loop up and slows it down evenly, so the loop stays on the bar. It plays live: nothing
@@ -398,8 +402,8 @@ dry and where you set them, never past them, a few tracks at a time:
     to any length in beats (a 16th note is 0.25; type anything finer). **◀ reverse** plays the piece backwards.
   - **⇧-click** a hit to have it play the first half of the piece, then a quarter, then all of it again.
   - The **Harmonics** switch adds overtones to low one-shots.
-- **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ add slot →
-  pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key. It starts as one hit that
+- **Pad tracks** hold a library pad (a held chord, strings, a vocal bed) under the cycle: add one with **＋ →
+  Pad**. The die deals one whose notes sit on every bar's harmony, shifted to the key. It starts as one hit that
   lasts the whole cycle, going round a loop, with a soft fade in and out. It is a one-shot track with **∞ hold** on (in **Shape**), so everything a one-shot does works: more hits
   re-attack the pad, and trim, fades and effects apply. A held hit lasts until the next one, so the sample sounds
   longer than its own length; with **every 2nd** or **4th** the last hit holds to the end of its turn and the
@@ -410,9 +414,9 @@ dry and where you set them, never past them, a few tracks at a time:
 
 ### Drum rack tracks
 
-**＋ add slot → drum rack** adds a step sequencer of drum hits with the drum lane's features. It is dealt a kit from
+**＋ → Drum rack** adds a step sequencer of drum hits with the drum lane's features. It is dealt a kit from
 one song's hits (a kick, a snare or clap, a hat where the song has one, and up to three more), with no steps: you
-place the beats (**starter** in Edit writes a pattern if you want one). When the song lacks a kick, a snare or a hat,
+place the beats (**generate** in Edit writes a pattern if you want one). When the song lacks a kick, a snare or a hat,
 the kit finder adds the one that sounds most like the rest. Pads start on their hit and play as they are (never
 shifted to the key), on the mixer's clock, through the track's one chain (volume, mute, solo, EQ, delay, reverb),
 and through Glue with Drums and Tops.
@@ -425,7 +429,11 @@ and through Glue with Drums and Tops.
   scroll for its strength a tenth at a time, Alt-click for a flam (a soft grace hit 20 ms before), ⌘-click to pin
   a hit to one take. **swing** delays every other 16th; **humanize** loosens timing (up to ±12 ms) and strength
   (up to ±15%), the same every time round and in the export. **×2** doubles the cycle (1, 2, 4 bars) with the
-  pattern repeated, ready to vary. **starter** writes a pattern from the pads' kinds.
+  pattern repeated, ready to vary. **generate** writes a pattern: one pad a step, hopping between them round a home
+  pad, in phrases over the cycle (the first bar varied, a second motif, the last bar ending in a fill), a kick
+  leaning to the downbeats and a snare to the backbeat; each press a new one. **density** is how much of the cycle
+  plays: down, whole runs become rests; up, rests fill with a pad, along the same pattern. **run** is how many steps
+  it stays on one pad, at least and at most. Both work as in a Step Slicer.
 - **Each pad** has a play button, a name box (type your own name, such as "Boom"; empty shows its kind; the name
   is kept with the rack and is the pad's name when exported), two dice: **song** (another hit of that kind from the
   same song, or the one that sounds most like the kit when the song has no more) and **other** (another hit of
@@ -438,8 +446,9 @@ and through Glue with Drums and Tops.
   each kind that sound recorded alike: ▶ hear, ≈ steer toward one, ✕ the next one, ＋ add it, ‹ and **↻ more** to
   page, **also kinds you have** for alternatives, **take the first of each** to put them in (in place of the pad
   of that kind, its steps kept, or as new pads).
-- **+ pad** searches your drum hits (by kind, artist or song); a rack holds 16 pads. A drum loop in the results
-  (search "loop") **slices into pads**: the loop cut at its hits, a pad a hit on its step. **from a sketch**
+- **+ pad** searches your drum hits (by kind, artist or song); a rack holds 16 pads. A drum loop (search "loop") in
+  the results **slices into pads**, in place of the pads there: cut at its hits, each a pad on the step where it
+  falls. (Vocals are chopped in a [Vocal Chopper](#vocal-chopper-tracks).) **from a sketch**
   copies in the drum lane of a saved sketch: pads, pattern, swing, humanize, flams, trims, tune, decay, choke
   groups and takes.
 - **Beats** (at the bottom of Edit) keeps a rack you like for another mashup.
@@ -453,19 +462,25 @@ and through Glue with Drums and Tops.
     pads and gives each the steps of the beat's pad with the same sample, else one of the same kind, and says which
     of the beat's pads had nowhere to go and which of yours went silent. **use beat** puts in its pads and pattern.
     **rename** and **×** (delete) ask first. Each change is a step of ↶ ↷ and undo.
-  - **drum rack from a saved beat** beside **＋ add slot** starts a new rack track with a beat.
+  - **drum rack from a saved beat** beside the **＋** button starts a new rack track with a beat.
 - **The cycle** is 1, 2 or 4 bars (longer: the pattern comes round again) and can play every 2nd or 4th time.
 - **Dealing:** the track's die and **all** deal another kit and keep every beat you placed. Each pad with steps comes
   back as a pad of the same kind with the same steps, strengths, flams, name, choke group and level, playing the
   new kit's drum of that kind (or the kit finder's when the new kit has none). The kit's other pads come empty
   (**Keep on "all"** keeps the rack). It has no harmony, so the fit and the best-fits lists pass over it.
+- **Variations** (the tab after **FX**, as on a Step Slicer: see [Step Slicer tracks](#step-slicer-tracks)) makes the
+  pattern change from pass to pass. Its **Steps** card sets every hit's **Chance**, **Plays** and **Effect** (a
+  stutter; a rack has no reverse); a hit whose chance misses, or that is off its passes, rests. **⌥-scroll** over a
+  hit steps its chance 10% at a time (scroll alone is still its strength). The **Movement** card's **Vary** puts
+  another pad on a step for a pass (left of 0 it keeps it), **Drift** rests the weakest hits or fills a rest, and
+  **Fill** sets the fill pass. The play strip and the Live set render as many passes as it takes to come round.
 - Snapshots, undo, ↶ ↷, duplicate and saving keep everything. In **▶ play strip** it comes in, changes and goes out
   with its layer's transition like any other layer, playing its pattern as one loop rendered on the server. For the
   Live set, see [export to Ableton](#export-to-ableton).
 
 ### Step Slicer tracks
 
-**＋ add slot → Step Slicer** adds a track that hops between layers. It is dealt four drums parts from four songs,
+**＋ → Step Slicer** adds a track that hops between layers. It is dealt four drums parts from four songs,
 each one bar long at the mixer's tempo (the whole kit), and a sequence over the bar's sixteen steps saying which
 layer plays on each step. Every layer keeps the mixer's phase, so a step plays its layer from that step's own place in
 the bar: the first beat of one song's drums, then the second beat of another's. The track plays through one chain
@@ -474,42 +489,170 @@ Drums and Tops.
 
 - **The lane** shows a row a layer: its die and its song at the left, its waveform under the steps, and a light step
   over the layer that plays there. The layers are level-matched by the loudness of what sounds in them, so a hop
-  never jumps in volume. The line follows playback. A row's **die** deals another layer for that row alone;
+  never jumps in volume. The line follows playback; the step sounding lights up, and a thin line in its row shows
+  where in that song its chop comes from (another place than the step when chops were moved or shuffled). A row's **die** deals another layer for that row alone;
   the track's die deals them all.
 - **Steps** behave as a step sequencer's. Click an empty step to have that layer play there; click a step to select
   it (**⇧-click** or **⌘-click** for more, or drag across empty steps); drag a step to another layer, or along the bar,
   and the selection moves with it; double-click a step, or press **Backspace** or **Delete** with the lane focused,
   to take it out (a rest: nothing plays there); **Esc** drops the selection; the arrow keys nudge it.
 - **The stem** it skips between is the first select in the header: **drums** (the whole kit), **drums (low)** (the
-  kit without its tops, from songs that have Tops), **tops**, **bass**, **vocals** or **other**. Changing it deals new layers of that stem and keeps the sequence. Pitched layers are shifted
+  kit without its tops, from songs that have Tops), **tops**, **bass** or **other**. Changing it deals new layers of that stem and keeps the sequence. (Vocals have their own track, the [Vocal Chopper](#vocal-chopper-tracks); a slicer of vocals saved before it opens as one.) Pitched layers are shifted
   to the mixer's key, bar by bar, like a track's part, and follow the key when it changes.
 - **layers** sets how many it hops between (1 to 8, shown as **N layers**): more are dealt at once; with fewer, the last ones go. The **×**
   on a row takes that layer out. Either way the steps that lose their layer go to the layers that stay, so the density
   holds. **1/8**, **1/16** and **1/32** set the step size; the sequence is kept as closely as it can be.
 - **length** (1, 2, 4, 8 or 16 bars, as a stem track's loop length) is how many bars every layer is cut to from its song and how long the sequence runs: a longer one repeats the steps, a shorter one cuts them, and the density and run stay; **↶ ↷** and **⌘Z** keep it, and the die deals new layers at the same length.
-- **density** is how much of the cycle plays: drag it down and whole runs become rests, up and rests fill with a
+- **density** is how much of the cycle sounds: drag it down and whole runs become rests, up and rests fill with a
   layer again. **run** is the range randomize draws from: **1 – 3** means a run stays on one layer for one to three
-  steps. **randomize** writes a new sequence from both. All of these can be changed at any time.
+  steps. **randomize** writes a new sequence from both, as a pattern rather than a scatter: a one-bar motif of runs
+  that start on the beats and 8ths, and where a layer's chop starts a syllable or a hit, a share of them coming back to
+  the layer with the most sound (its home). The sound changes more often than it stays, so one layer seldom plays
+  for long, and with two layers it is not a plain back and forth either. A longer cycle plays the motif as a phrase:
+  A A' over two bars, A A' A B over four (A' and B' change a couple of runs, B is a second motif), the last bar ending
+  in a fill. Each pattern has its own order of what matters most, the strongest places first, and the density keeps
+  the top of it: drag it down and back up and the same pattern comes back. **↶ ↷** and **⌘Z** bring back a press
+  with its pattern. All of these can be changed at any time.
+- **Silent chops.** A layer is silent in places: a gap between a singer's lines, a breath, a reverb tail, another
+  stem's bleed, the space between hits. Randomize, density, **Shuffle its chops** and every die never light a step
+  there: a lit step always sounds, and a silent step is a rest. A run that reaches a silent place goes on in the layer next to it
+  if that one sounds there, else another that does, else it rests; density fills only where a layer sounds, and when
+  there is less sound than it asks for it fills what it can. A die that brings in a layer silent under lit steps moves
+  them the same way once the new audio is in, and the density fills back what went to rests: all one step for
+  **↶ ↷** and **⌘Z**. A slicer saved before this check has its steps moved the same way once, when it opens. A step
+  you put on a silent chop yourself stays there, drawn hollow, and its tooltip says nothing sounds there.
 - **A layer's chops.** Each lit step is a piece of its layer's audio, drawn under it, as a slice of an audio clip in
   an arrangement is. Drag a step and its sound goes with it (to another layer's row it plays that layer's own sound
   there); **⌥-drag** copies it, and **⌘D** copies the selected steps right after themselves; double-click, or
   **Backspace** with the lane focused, takes a step out. An empty step holds its own place's sound, the one drawn
   faint under it, so a click there puts that in. Click a layer's name for its menu: **Shuffle its chops** deals a
-  random chop to each of its steps, every chop at most once; **Song's order** puts every step back to its own
+  random chop that sounds to each of its steps, every one at most once while there are enough; **Song's order** puts every step back to its own
   sound. A dot marks a step playing a chop from elsewhere, and its tooltip says which. Deals, the length and the step
   size keep the chops as they keep the sequence, and so do snapshots, **↶ ↷**, saving, the play strip and the Live set.
-- **A melody (vocals).** A slicer of vocals has a **melody** strip under its layer rows, in the mixer's key. Paint
-  across it and each step takes the key's note under the pointer (**⌥**: any semitone); whichever layer plays a step
-  is hard-tuned to its note there, each voice in its own register, and a step without a note is sung as it is.
-  Double-click a note to take it out; scroll on a note to move it a scale degree; drag the jump between two notes
-  sideways into a slope for a glide over that many steps (back, or a double-click on the slope, for a hard step
-  again). Click the strip, then **←→** move the selected notes, **↑↓** a degree, **⌘D** copies them, **Backspace**
-  takes them out. The voice's own pitch is drawn faint behind the notes. The track's **Pitch** editor edits the
-  selected notes: the note, its glide, other notes it can sing with a chance each (**+ note**; every pass draws
-  again, so the tune varies while the audio does not; the die draws anew) and **Formants**: **Keep** (the default:
-  the voice keeps its character) or **Move** (tape-style). Moving or randomizing chops changes what is sung, not the
-  melody: the melody stays on its steps through drags, copies, shuffles, the die and density. The play strip and the
-  Live set sing it too (its first pass).
+- **Bounce to a layer.** **⋯ → Bounce to a layer** on a Step Slicer keeps what it plays as audio: the server renders it
+  as the play strip does (its chops, sequence, levels and melody, none of the track's effects) at the mixer's tempo and
+  key, and saves it twice: as a loop in your library (tagged **bounce**, with its tempo, bars, key and the songs it came
+  from), and in **Layers** under the slicer's stem. The note that follows offers **Flatten**:
+  the slicer's layers become the one bounced layer, every step on it (**↶** brings them back). A row's name menu has
+  **Use a bounce…**: pick one of your bounced layers to play in that row.
+- **Variations.** The **Variations** tab (after **FX**, on Step Slicer tracks) makes the loop change from pass to
+  pass, so it doesn't tire. Every pass is drawn from one seed, so the mixer, the play strip and the Live set play the
+  same passes. Its **Steps** card edits the steps selected in the lane, or every lit step when none are (its title
+  counts them). Every effect is a row, each with its own chance (0 %: off) and its own loops (**loop a of b**), and
+  several can come on the same hit: **Repeat** (the step's chop again on the next step, when that step rests that
+  pass), **Reverse** (the chop backwards) and **Stutter** (its first part again and again, each a little quieter,
+  ×2 to ×4). A rule saved before (a step's own chance or its passes) plays as it did and shows as an "old" tag on the
+  card's title, whose ✕ takes it off. **Transients** and **density** are drag numbers in the slicer's header, heard as
+  they move.
+
+  The **Movement** card sets the whole track:
+  - **Vary**: at 0 the chops play as placed. Left of 0, each pass a few steps take another chop of their layer and keep
+    it, so the loop slowly mutates (further left, faster). Right of 0, steps jump to another chop for that pass only;
+    at 100 every pass is a new shuffle. A chop where nothing sounds is never picked.
+  - **Drift**: each pass the density moves up to this far either way from what is placed. Below it the weakest steps
+    rest (the ends of runs first); above it rests fill with a layer that sounds there. The first steps of each run
+    always play.
+  - **Fill**: off, or every 2, 4 or 8 passes; the last pass of each is the fill.
+  - Its **die** draws every pass again (chances, plays, effects, vary, drift and the melody's notes); what is placed
+    stays.
+
+  A lit step shows its rule at rest: dimmed by its chance, with small marks for its passes (**1/4**, **F**, **¬F**), a
+  stutter (**⁞**), a reverse (**◂**) and a note with others to sing (**♯**); its tooltip names each. A step's rule
+  travels with it when it is dragged, ⌥-dragged or copied with ⌘D, and deals, the length, the step size, snapshots,
+  **↶ ↷**, **⌘Z** and saving keep it.
+- **Exports.** The play strip and the Live set render a slicer with Variations as several passes in one loop: enough for its plays and fill to come round (2 when a chance, vary, drift or
+  an effect is on), at most 8.
+- **Save as default for <stem> slicers** (in **⋯**) keeps this slicer's settings as the start of every new Step Slicer of its stem, in every mix and browser: layers, length, step size, density, run, volume, effects (EQ, delay, reverb send and the rest of its chain; the mix's Spatial FX knobs are not), the Variations' Vary, Drift and Fill. Never the layers' audio, steps, chops or conditions. A new slicer's first deal uses it; changing the stem of a slicer you have not touched applies that stem's default too; saving again replaces it.
+
+### Vocal Chopper tracks
+
+**＋ → Vocal Chopper** adds a track for vocal chops: a few vocal loops from different songs, their silences cut out and
+what is sung joined into one waveform, cut into chops at its syllables and words. You play the chops, sequence them in
+a piano roll under the waveform, and every chop is sung in the mixer's key. Nothing needs a click to start: as it is
+added it deals two songs' vocals (each song's whole vocal, whatever its tempo), shows **finding chops…** on the waveform while
+the server joins them, highlights the chops it found, and writes a first sequence, playing from the next bar if the
+mix is playing. A vocals Step Slicer saved before there was a Vocal Chopper opens as one.
+
+- **The loops** sit above the waveform, each tinted with the colour its part of the waveform has. Each plays at its
+  own song's speed and pitch (the chopper's vocals are dealt whatever their tempo). **Loops** in the header (a number
+  you drag up or down, 1 to 8) sets how many are joined; **Bars** (1, 2, 4, 8, 16 or **All**, to start) how much of
+  its song each loop takes: All is every sung part of the song. A loop's **die** deals another vocal in its place, the track's die deals them all, and **×** takes one out.
+  Its **▾** opens its song under the loops to pick its bars there (◀ ▶ step to the sung bars before or after). Its
+  name, then **Use…**, puts another vocal in its place: a Vocals track's bars from this mix, one of your bounced
+  vocals, or a vocal loop from your library. Its **st** number moves that song's chops up or down (−12 to +12
+  semitones, in the key while Tune is on) without cutting them again. When a loop changes, only its own chops are
+  found again; the others stay where you left them.
+- **Clean vocals.** A chopper sings each song's lead vocal alone, its backing voices and then its reverb and echoes
+  taken off (a karaoke model, then a de-reverb model held gentle, steadied and under 6 kHz only, so it adds no hiss:
+  [`models/README.md`](../models/README.md)). They are made once a
+  song, in the background, the first time a chopper deals it (a few minutes a song, one song at a time); until then it
+  plays the stem as it is, and when they come in every chop stays where it was (the cuts are made where the stem is
+  silent). Where the karaoke model hears no lead in a sung stretch (a chorus of stacked voices, a voice it takes for
+  backing), that stretch stays as it was, so no chop goes silent. **Clean** off plays the stems as they are.
+- **The waveform** is the loops' sung parts end to end (only real silence, more than 0.2 s under −50 dB, is cut).
+  It opens fitted to its whole length: **⌘-scroll** (or ctrl-scroll, or a pinch) zooms it about the pointer, and a
+  sideways scroll or the strip under it moves along it. Its chops are proposed over all of it, the best syllables of
+  each stretch, up to 24. Its **chops** are the highlighted sections on it, each in its own colour and named by the note it sings. Click a
+  section to hear it; drag it to move it, or drag an edge to start or end it elsewhere, and it plays as it moves.
+  **Click the waveform where there is no chop** to add one there (on the nearest onset), as long as **New chop** in
+  the space at the waveform's left says (1/32 to 1 bar, at the mix's tempo; 1/8 to start), up to the next chop. A
+  new chop goes on the next free key. **Backspace** takes the selected chop out (its notes go, the chops after it move
+  down a key). The line low in each section is the chop's own pitch: drag it up or down (−12 to +12 semitones),
+  double-click it back to 0, or press **⌥↑ ⌥↓**.
+- **Clean vocal** (in **⋯**, on to start) plays each song's lead vocal alone with its reverb taken off. A song is
+  cleaned once, in the background: until it is ready the chopper plays it as it is, and then the clean audio takes its
+  place with the chops where they were, without stopping.
+- **Clear chops** (in **⋯**, or **⌘A** with the pointer over the waveform, then **Backspace**) takes every chop and
+  its notes out in one step, and the roll says to click the waveform. From then on the chopper is chopped by hand:
+  loops dealt later bring no chops of their own. **Find chops** (in **⋯**) brings the found chops and a new sequence
+  back. Editing chops (adding, moving, resizing, taking one out) never rewrites the sequence: every note stays on its
+  chop; only **Generate**, a new deal and **Find chops** write a new one.
+- **The piano roll** has a row for each chop, each on its own key: chop 1 on **C3**, chop 2 on **C♯3**, and so
+  on, with the computer key that plays it and the note it sings at the left. That key lights in the chop's colour
+  while you hold its key or MIDI note, while a click on it plays, and as the sequence plays it. The roll takes a
+  piano roll's gestures. The roll holds notes, each with its own start and length: click an empty step to put a
+  one-step note of that row's chop there (every time, playing or not, whatever was selected: it becomes the selection;
+  a press that moves is a marquee). A note drawn right after another of the same chop is a note of its own and plays
+  the chop again (each note's start has a bright left edge). Drag a note's right edge to make it longer or shorter;
+  it stops at the next note's start. drag a hit to move it (to another row, it becomes that
+  chop), **⌥-drag** or **⌘D** to copy, double-click or **Backspace** to take it out, **⇧-click** or a drag across
+  empty steps to select more, and **⌘A** selects every hit. A selection stays lit while it plays.
+- **Generate** writes a new sequence: a home chop and a one-bar motif, the runs starting where
+  a chop was sung in its own bar more often than anywhere else, phrases over longer sequences ending in a fill, and
+  the chop changing more often than it repeats. A hit lasts as long as its note. **density** (a drag number in the header, like **Accent**; 14 of 16 steps to
+  start) is how much of the sequence plays: drag it down and the weakest steps go, back up and the same ones return.
+  **run** is how many steps one chop holds, at least and at most. About one hit in three is **accented** (a thicker
+  bar), and **Accent** sets how much louder those are.
+- **Its keys** play the chops as Live's computer keyboard does: **A W S E D F T G Y H U J K O L P ;** from C3 up (A
+  is chop 1), **Z X** an octave down or up, **C V** velocity down or up, while the chopper is the selected track and
+  you are not typing in a box. MIDI notes play them too, C3 (note 60) as chop 1. A chop plays the moment its key goes
+  down and stops when it is let go; a chop played again stops its last.
+- **The wheel** beside the roll is a pitch bend: drag it up or down or scroll it, up to 7 semitones either way; let go
+  and it springs back to 0. It bends everything the chopper plays, at once, played or sequenced. A MIDI controller's
+  pitch bend turns it, and so does its mod wheel (or any knob set in **🎹 → Vocal Chopper wheel**).
+- **Pitch moves live.** Every pitch control (the wheel, a chop's own line, a song's **st**, **Transpose**, **Chop
+  notes**, **Tune** and its **Strength** and **Glide**, the mixer's key) moves the chops sounding now as you move
+  it, not only the next one.
+- **Tune** (its card in the **Pitch** tab, on to start) sings every chop on a note of the mixer's key, frame by
+  frame: **Strength** 100 % is the hard, stepped sound (0: as sung), **Glide** how slowly it moves between notes (0:
+  a hard step). With Tune on every pitch move, the wheel's included, steps from a note of the key to a note of the
+  key, never through the notes between. **Transpose** moves every chop by up to 12 semitones, **Chop notes** spreads
+  the chops across the key (root, third and fifth first, neighbours never alike, each within 6 semitones of where it
+  was sung) or keeps each on its own sung note, and **Voice** keeps the voice's tone or lets it shift with the pitch.
+  A chop the pitch tracker heard an octave off is read in its song's octave, so nothing jumps an octave. The first
+  time a chop plays on a note it is sped up or slowed down to it; from the next time on it is properly tuned.
+- **Variations** (the tab after **FX**) edit the steps selected in the roll, else the selected chop (click its key: its
+  rules hold for every hit of it, shown on its key), else every lit step. Every effect is a row: **Repeat** (the note
+  again on the next step when that one is empty), **Reverse**, **Glide up**, **Glide down** (semitones, stepping
+  through the key) and **Pitch** (the whole hit up to 12 semitones up or down), each with its own chance (0 %: off)
+  and its own loops (**loop a of b**); several can come on the same hit. A rule saved before shows as an "old" tag
+  on the card's title, and its ✕ takes it off. **Change chops**, **Density drift** and **Fill** work as on a Step
+  Slicer.
+- **Pitch** (the tab) also gives steps their own notes: **Note** for the steps selected in the roll, **Auto** to give
+  every hit an in-key note and some others to choose from each loop, and **Length** for how long the line of notes is.
+- **Out.** **⋯ → Bounce to a layer** keeps what it plays as a vocal loop in your library and in Layers. The play strip
+  and the Live set render it from the same joined waveform: in Live, each chop on its own key from C3 up as an
+  instrument, and a MIDI clip of its hits, every loop's variations written out (glides play as their first note).
 
 ### Shaping and splicing
 
@@ -666,6 +809,9 @@ Drums and Tops.
     kind: an empty one, else the first one that isn't locked (↶ on that track goes back to what was there), else a
     new track. **＋ track** always adds a new track. Either way it follows the mashup's tempo and key, as any part you
     put in does.
+  - **A bounced layer** (from **⋯ → Bounce to a layer** on a Step Slicer) is audio, not a song's bars: **put in** and **＋ track**
+    play that file in a track of the slicer's stem, fitted to the mixer's tempo and key like any loop; a slicer's row can play
+    it too (its name menu, **Use a bounce…**).
   - **＋ tags** or **edit tags** adds tags (Enter after each; the ones you have used are offered as you type; tags are
     kept in lowercase) and removes them (×). **rename** names it (Enter). The heart unfavorites it: it leaves the
     panel and the track's heart goes off. Its name and tags are kept in case you favorite it again.
@@ -996,6 +1142,9 @@ track.
 - ↓/↑ (J/K) move through the list with a preview (P toggles it), Enter edits, F ★, X ✕, C 📁, A adds to the
   sketchpad, / searches, ? lists everything.
 - **🎹 MIDI controller:** map play, next, ★, ✕ and the chop pads (*learn*, then the pad). Chrome, Edge or Firefox.
+- **Vocal Chopper:** with a Vocal Chopper selected in Mashup, **A W S E D F T G Y H U J K O L P ;** play its chops from
+  C3 up (Live's computer keyboard: **Z X** octave, **C V** velocity), MIDI notes from C3 (60) up play them too, and
+  pitch bend and the mod wheel turn its wheel. **⌘A** over its waveform selects every chop.
 
 ## How it works
 

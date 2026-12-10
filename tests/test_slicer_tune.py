@@ -361,226 +361,39 @@ def vpage(vocal_site):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(vocal_site[0])
         page.click("#tabM")
-        page.wait_for_selector("#mxaddrole")
+        page.wait_for_selector("#mxadd")
         yield page
         browser.close()
         assert not errors, errors
 
 
-SID = "Object.keys(CRATE.MX.slots).find(k=>CRATE.MX.roles[k]==='skip')"
-MELODY = [{"n": 0}, {"n": 0}, {"n": 0}, {"n": 0}, {"n": 4}, {"n": 4}, {"n": 4}, {"n": 4},
-          {"n": -3}, {"n": -3}, {"n": -3}, {"n": -3}, {"n": 2, "g": 1}, {"n": 2}, None, None]
-
-
-@pytest.mark.ui
-def test_a_vocal_slicer_plays_its_drawn_melody_a_pass_at_a_time_untuned_while_the_worker_is_slow(vpage, vocal_site):
-    """A vocals Step Slicer with a melody drawn on its first layer (no controls yet: CRATE.skTune.set): with the worker
-    slowed, every pass is scheduled in time and plays the layer as it is; with it back, the passes play the bake. The
-    strip's render of the slicer (the server's port) is the page's pass sample for sample, its level aside."""
-    import time
-    page = vpage
-    page.select_option("#mxaddrole", "skip")
-    page.click("#mxadd")
-    page.wait_for_function(f"(()=>{{const id={SID};const p=id&&CRATE.MX.slots[id];return p&&p.loops&&p.loops.length&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
-    sid = page.evaluate(SID)
-    if page.evaluate("CRATE.MX.on"):
-        page.click("#mxplay")
-    page.select_option(f'[data-skfrom="{sid}"]', "vocals")
-    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.from==='vocals'&&p.loops.length&&p.loops.every(l=>l._buf&&String(l._bk).startsWith('vocals|'))&&!p._loading}})()", timeout=60000)
-    if page.evaluate("CRATE.MX.on"):
-        page.click("#mxplay")
-    page.wait_for_function("!!window.SLICETUNE&&!!CRATE.skTune.worker")
-    page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.seq=p.seq.map(()=>0);CRATE.skTune.slow=60000;CRATE.skTune.log.length=0;"
-                  f"CRATE.skTune.set('{sid}',{json.dumps(MELODY)})}})()")
-    page.wait_for_function(f"(()=>{{const l=CRATE.MX.slots['{sid}'].loops[0];return l._ct&&l._ct.hz}})()", timeout=60000)
-    saved = page.evaluate(f"JSON.parse(CRATE.mxSave()).slots['{sid}'].pitch")
-    assert saved[4] == {"n": 4} and saved[14] is None                         # (in the mix as saved)
-    page.click("#mxplay")
-    page.wait_for_function(f"CRATE.skTune.log.filter(x=>x.id==='{sid}'&&x.j===0).length>=3", timeout=20000)
-    slow = page.evaluate(f"CRATE.skTune.log.filter(x=>x.id==='{sid}'&&x.j===0)")
-    assert [x["tuned"] for x in slow] == [False] * len(slow)                    # (the bake isn't back: as it is, on time)
-    assert all(b["pass"] == a["pass"] + 1 for a, b in zip(slow, slow[1:]))
-    page.evaluate(f"CRATE.skTune.slow=0;CRATE.skTune.set('{sid}',{json.dumps(MELODY[:15] + [{'n': 7}])})")   # (another melody: a new bake)
-    page.wait_for_function(f"CRATE.skTune.log.filter(x=>x.id==='{sid}'&&x.j===0&&x.tuned).length>=2", timeout=20000)
-    late = page.evaluate(f"CRATE.skTune.log.filter(x=>x.id==='{sid}'&&x.j===0)")
-    first = next(i for i, x in enumerate(late) if x["tuned"])
-    assert all(x["tuned"] for x in late[first:])                                 # (from then on, every pass tuned)
-    page.click("#mxplay")
-    # the strip's render (api/stems/skiploop) of the same slicer: the server's port, tuned to pass 0
-    got = page.evaluate(f"""(async()=>{{const MX=CRATE.MX,p=MX.slots['{sid}'],l=p.loops[0];
-      const skip={{from:'vocals',n:p.n||1,res:p.res||16,seq:p.seq,key:MX.key||(MX.info&&MX.info.key),pitch:p.pitch,loops:p.loops.map(x=>({{track:x.track,bar0:x.bar0,n:p.n||1,k:x.k||1,semis:x.semis||0}}))}};
-      const r=await CRATE.api('api/stems/skiploop',{{bpm:MX.bpm,skip}});
-      const v=[...l._tc.values()].map(x=>x.buf).filter(Boolean).pop(),c=v.getChannelData(0);
-      return {{url:r.url,gain:l._gain,key:skip.key,page:Array.from(c.filter((_,i)=>i%5===0)),plain:Array.from(l._buf.getChannelData(0).filter((_,i)=>i%5===0))}}}})()""")
-    import soundfile as sf
-    y = sf.read(str(vocal_site[1] / got["url"]), dtype="float64", always_2d=True)[0][:, 0] / got["gain"]
-    page_, plain = np.array(got["page"]), np.array(got["plain"])
-    server = y[::5][:len(page_)]
-    assert len(server) == len(page_)
-    assert np.abs(server - page_).max() < 2e-3, np.abs(server - page_).max()       # the strip sounds like the slicer
-    assert np.abs(plain - page_).max() > 0.05                                    # (and that is not the layer as it was)
-    assert got["key"] in ("C", "Cmaj", "C major")
-    full = sf.read(str(vocal_site[1] / got["url"]), dtype="float32", always_2d=True)[0][:, 0]
-    step = len(full) // 16
-    for s_, note in ((1, 60), (5, 64), (9, 57)):   # (the root C nearest the voice is C4, 60: +4 is E4, -3 is A3)
-        hz = f0_near(full, s_ * step + step // 4, 440 * 2 ** ((note - 69) / 12))
-        assert abs(midi(hz) - note) * 100 < 10, (s_, note, midi(hz))
-
-
-def vocal_slicer(page):
-    """A Step Slicer of vocals, its layers rendered, the mixer quiet. -> its id"""
-    page.select_option("#mxaddrole", "skip")
-    page.click("#mxadd")
-    page.wait_for_function(f"(()=>{{const id={SID};const p=id&&CRATE.MX.slots[id];return p&&p.loops&&p.loops.length&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
-    sid = page.evaluate(SID)
-    if page.evaluate("CRATE.MX.on"):
-        page.click("#mxplay")
-    page.select_option(f'[data-skfrom="{sid}"]', "vocals")
-    page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.from==='vocals'&&p.loops.length&&p.loops.every(l=>l._buf&&String(l._bk).startsWith('vocals|'))&&!p._loading}})()", timeout=60000)
-    if page.evaluate("CRATE.MX.on"):
-        page.click("#mxplay")
-    page.wait_for_function("!!window.SLICETUNE")
-    page.wait_for_selector(f'[data-skmel="{sid}"]')
-    import time
-    time.sleep(0.7)   # (saves within 600 ms of each other are one undo step)
-    return sid
-
-
-def strip_xy(page, sid, step, n):
-    """Where step's note n sits in the melody strip (two octaves round the root drawn)."""
-    b = page.locator(f'[data-skmel="{sid}"]').bounding_box()
-    cyc = page.evaluate(f"(CRATE.MX.slots['{sid}'].n||1)*(CRATE.MX.slots['{sid}'].res||16)")
-    return b["x"] + (step + 0.5) * b["width"] / cyc, b["y"] + 4 + (12 - n) / 24 * (b["height"] - 8)
-
-
-def melody(page, sid):
-    return page.evaluate(f"CRATE.MX.slots['{sid}'].pitch||null")
-
-
-def notes(page, sid):
-    m = melody(page, sid) or []
-    return [x and x["n"] for x in m]
-
-
-@pytest.mark.ui
-def test_the_melody_strip_paints_glides_and_survives_chop_edits(vpage, tmp_path):
-    """On a vocals slicer: painting across the melody strip gives each step crossed the key's note under the pointer;
-    the jump between two notes dragged sideways is a glide over that many steps; dragging a chop, shuffling a layer's
-    chops and the density down and up again leave the melody as it was; it is in the mix as saved and comes back
-    after a reload."""
-    import time
-    page = vpage
-    sid = vocal_slicer(page)
-    assert page.locator(f'[data-mxskmel="{sid}"] .mxskml').inner_text().startswith("melody · C")
-    # paint steps 0..3 at E (+4), then 4..7 at G below the root (-5)
-    x0, y0 = strip_xy(page, sid, 0, 4.2)
-    x1, _ = strip_xy(page, sid, 3, 4.2)
-    page.mouse.move(x0, y0)
-    page.mouse.down()
-    page.mouse.move(x1, y0, steps=8)
-    page.mouse.up()
-    assert notes(page, sid)[:5] == [4, 4, 4, 4, None]
-    x0, y0 = strip_xy(page, sid, 4, -4.8)
-    x1, _ = strip_xy(page, sid, 7, -4.8)
-    page.keyboard.down("Alt")                                                  # (⌥: any semitone; -5 is in the key anyway)
-    page.mouse.move(x0, y0)
-    page.mouse.down()
-    page.mouse.move(x1, y0, steps=8)
-    page.mouse.up()
-    page.keyboard.up("Alt")
-    assert notes(page, sid)[:9] == [4, 4, 4, 4, -5, -5, -5, -5, None]
-    # off the key without ⌥: C# snaps to a C or D
-    x, y = strip_xy(page, sid, 10, 1.1)
-    page.mouse.click(x, y)
-    assert notes(page, sid)[10] in (0, 2)
-    # the jump between steps 3 and 4 dragged two steps right: a glide of 2
-    b = page.locator(f'[data-skmel="{sid}"]').bounding_box()
-    sw = b["width"] / 16
-    xb, ymid = b["x"] + 4 * sw, (strip_xy(page, sid, 0, 4)[1] + strip_xy(page, sid, 0, -5)[1]) / 2
-    page.mouse.move(xb, ymid)
-    page.mouse.down()
-    page.mouse.move(xb + 2 * sw, ymid, steps=8)
-    page.mouse.up()
-    assert melody(page, sid)[4] == {"n": -5, "g": 2}
-    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.some(l=>l._ct&&l._ct.hz)", timeout=30000)   # (the voices' own pitch, drawn behind)
-    time.sleep(0.2)
-    page.locator(f'[data-mxrow="{sid}"]').screenshot(path=str(tmp_path / "melody-strip.png"))   # (a look, for whoever runs it)
-    want = melody(page, sid)
-    time.sleep(0.7)
-    # a chop dragged along the bar: the melody stays on its steps
-    seq = page.evaluate(f"CRATE.MX.slots['{sid}'].seq")
-    k = next(s for s in range(15) if seq[s] >= 0 and seq[s + 1] != seq[s])
-    a = page.locator(f'[data-skcell="{sid}:{seq[k]}:{k}"]').bounding_box()
-    c = page.locator(f'[data-skcell="{sid}:{seq[k]}:{k + 1}"]').bounding_box()
-    page.mouse.move(a["x"] + a["width"] / 2, a["y"] + a["height"] / 2)
-    page.mouse.down()
-    page.mouse.move(c["x"] + c["width"] / 2, c["y"] + c["height"] / 2, steps=6)
-    page.mouse.up()
-    assert page.evaluate(f"CRATE.MX.slots['{sid}'].seq") != seq and melody(page, sid) == want
-    # a layer's chops shuffled: the melody stays
-    seq = page.evaluate(f"CRATE.MX.slots['{sid}'].seq")
-    j = max(set(x for x in seq if x >= 0), key=seq.count)                    # (the layer playing most: its chops stay shuffled where it plays)
-    page.click(f'[data-skmenu="{sid}:{j}"]')
-    page.click(f'[data-skshuf="{sid}:{j}"]')
-    assert page.evaluate(f"!!CRATE.MX.slots['{sid}'].loops[{j}].order") and melody(page, sid) == want
-    # density to nothing and back: the rests keep their notes
-    page.locator(f'[data-skdens="{sid}"]').fill("0")
-    page.locator(f'[data-skdens="{sid}"]').dispatch_event("change")
-    assert all(j < 0 for j in page.evaluate(f"CRATE.MX.slots['{sid}'].seq")) and melody(page, sid) == want
-    page.locator(f'[data-skdens="{sid}"]').fill("1")
-    page.locator(f'[data-skdens="{sid}"]').dispatch_event("change")
-    assert melody(page, sid) == want
-    assert "notes" in page.locator(f'[data-mxrow="{sid}"] .trsrc').inner_text()
-    # saved with the mix, and back after a reload
-    assert json.loads(page.evaluate("CRATE.mxSave()"))["slots"][sid]["pitch"] == want
-    time.sleep(0.8)
-    page.reload()
-    page.click("#tabM")
-    page.wait_for_function(f"!!CRATE.MX.slots['{sid}']", timeout=20000)
-    assert melody(page, sid) == want
-
-
-@pytest.mark.ui
-def test_the_pitch_editor_edits_the_selected_notes(vpage):
-    """The Pitch editor of a vocals slicer edits the notes selected in the strip: the note, its glide, another note
-    with a chance, a new draw, the formants; keys move them in the strip, Backspace takes them out."""
-    page = vpage
-    sid = vocal_slicer(page)
-    page.evaluate(f"CRATE.skTune.set('{sid}',[{{n:0}},{{n:0}},{{n:4}},{{n:4}}])")
-    x, y = strip_xy(page, sid, 2, 4)
-    page.mouse.click(x, y)                                                     # a click on a note selects it
-    x, y = strip_xy(page, sid, 3, 4)
-    page.keyboard.down("Shift")
-    page.mouse.click(x, y)
-    page.keyboard.up("Shift")
-    page.click(f'[data-tredit="{sid}:pitch"]')
-    dock = page.locator("#treditor .mdock")
-    assert "2 notes selected" in dock.inner_text()
-    dock.locator('[data-mdalt="0"]').select_option("7")
-    assert notes(page, sid)[:4] == [0, 0, 7, 7]
-    page.locator('#treditor [data-mdglide]').fill("0.5")
-    page.locator('#treditor [data-mdglide]').dispatch_event("change")
-    assert [x.get("g") for x in melody(page, sid)[2:4]] == [0.5, 0.5]
-    page.click('#treditor [data-mdaltadd]')
-    assert [len(x.get("alts", [])) for x in melody(page, sid)[2:4]] == [1, 1]
-    page.locator('#treditor [data-mdw="1"]').fill("30")
-    page.locator('#treditor [data-mdw="1"]').dispatch_event("change")
-    page.locator('#treditor [data-mdw="0"]').fill("60")
-    page.locator('#treditor [data-mdw="0"]').dispatch_event("change")
-    m = melody(page, sid)[2]
-    assert m["w"] == 0.6 and m["alts"][0]["w"] == 0.3 and "sung as it is 10%" in page.locator("#treditor .mdock").inner_text()
-    seed = page.evaluate(f"CRATE.MX.slots['{sid}'].pseed||1")
-    page.click('#treditor [data-mddie]')
-    assert page.evaluate(f"CRATE.MX.slots['{sid}'].pseed") != seed
-    page.click('#treditor [data-mdfmt="move"]')
-    assert page.evaluate(f"CRATE.MX.slots['{sid}'].formant") == "move"
-    page.click('#treditor [data-mdfmt="keep"]')
-    assert page.evaluate(f"CRATE.MX.slots['{sid}'].formant") is None
-    # the strip's keys on the selection: ↑ a degree, → a step, Backspace out
-    page.locator(f'[data-skmel="{sid}"]').focus()
-    page.keyboard.press("ArrowUp")
-    assert notes(page, sid)[:4] == [0, 0, 9, 9]                                # (G to A in C major)
-    page.keyboard.press("ArrowRight")
-    assert notes(page, sid)[:5] == [0, 0, None, 9, 9]
-    page.keyboard.press("Backspace")
-    assert notes(page, sid)[:5] == [0, 0, None, None, None]
+@needs_jsc
+@pytest.mark.parametrize("mode", ["keep", "move"])
+def test_a_contour_heard_an_octave_off_in_places_is_never_pulled_an_octave(tmp_path, mode):
+    """The tracker hears 20 % of the frames an octave off (a halved or doubled period): prep folds each frame into its
+    register (the median around it) and a correction never goes 6 semitones past the step's own, so the voice sits on
+    its notes all through (within 50 cents), on the page and on the server alike."""
+    y, ct, true = sung()
+    rnd = np.random.default_rng(4)
+    bad = ct.copy()
+    on = np.flatnonzero(bad > 0)
+    pick = rnd.choice(on, size=int(0.2 * len(on)), replace=False)
+    bad[pick] = bad[pick] * np.where(rnd.random(len(pick)) < 0.5, 2.0, 0.5)
+    m = T.contour_prep(bad)
+    ref = T.contour_prep(ct)
+    ok = np.isfinite(ref) & np.isfinite(m)
+    assert np.nanmax(np.abs(m[ok] - ref[ok])) < 0.5                                     # (every frame back in its register)
+    res, o = js_bake(tmp_path, y, bad, HARD, mode=mode)
+    N = len(y)
+    worst = 0
+    for s in range(CYC):
+        tgt = res["tgt"][s]
+        if tgt is None:
+            continue
+        for k in range(6):
+            a = int(s * N / CYC) + int(0.03 * SR) + k * int(0.028 * SR)
+            got = midi(f0_near(o.astype(np.float32), a, 440 * 2 ** ((tgt - 69) / 12)))
+            worst = max(worst, abs(got - tgt) * 100)
+    assert worst < 50, worst
+    py = T.tune_bake(np.stack([y, y]), SR, m, HOP, res, mode)[0]
+    assert np.max(np.abs(py - o)) < 1e-3                                                  # (the server's port: the same)

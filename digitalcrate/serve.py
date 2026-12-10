@@ -355,6 +355,109 @@ def bounce(req):
 
 
 
+# the stem each Step Slicer source is, and the library category a bounce of it is kept under
+SLICER_CATEGORY = {"drums": "Percussion", "low": "Percussion", "tops": "Percussion", "bass": "Bass & Sub",
+                   "vocals": "Vocals", "other": "Melodies & Leads"}
+
+
+def _slicer_parent(con, track, frm, key):
+    """What a bounce of a slicer part is stored as a child of: a sample of the first layer's song (one of the song's own
+    samples when the library has any), else the song itself as the library knows it (its stems' meta: key, tempo)."""
+    import json
+    row = con.execute("SELECT s.*, t.artist, t.title FROM samples s JOIN tracks t ON t.id=s.track_id "
+                      "WHERE s.track_id=? AND s.source IS NOT 'edit' ORDER BY s.category=? DESC, s.id LIMIT 1",
+                      (track, SLICER_CATEGORY.get(frm))).fetchone()   # (the song's own samples: not an earlier bounce)
+    if row is not None:
+        return dict(row)
+    from . import stems as SM
+    m = SM.library().get(track) or {}
+    t = con.execute("SELECT * FROM tracks WHERE id=?", (track,)).fetchone()
+    if t is None and not m:
+        raise ValueError("no such song")
+    pc = m.get("pc")
+    scale = m.get("scale") or "major"
+    chroma = [0.0] * 12
+    try:
+        rows = m.get("chroma") or []
+        if rows:
+            chroma = [float(sum(r[i] for r in rows) / len(rows)) for i in range(12)]
+    except (TypeError, IndexError, ValueError):
+        pass
+    from .edit import PITCHES
+    note = PITCHES[pc % 12] if pc is not None else (t["key"] if t is not None and t["key"] in PITCHES else "C")
+    return dict(id=None, root_id=None, track_id=track, path=f"track:{track}", rendered_from=None, category=SLICER_CATEGORY.get(frm),
+                subtype="Loops", kind="loop", start=0.0, dur=float(m.get("bars") and len(m["bars"]) or 8), bpm=m.get("bpm"),
+                bars=None, key=note, scale=scale, camelot=None, key_strength=0.5, key_from="none" if frm in ("drums", "low", "tops") else "track",
+                note=None, chroma=json.dumps(chroma), centroid=None, flatness=None, pratio=None, dominance=None, drum_leak=None,
+                loudness=None, quality=None, type_probs=None, instrument=None, tags=None,
+                artist=(t["artist"] if t is not None else m.get("artist")) or "", title=(t["title"] if t is not None else m.get("title")) or "")
+
+
+def bounce_skip(req):
+    """Bounce to a layer: a Step Slicer part rendered here (stems.skip_render, the render the play strip and the Live set
+    use: its chops, sequence, levels and melody in, none of the track's effects), at the mixer's tempo and key, then kept
+    twice. (a) In the library, as a new loop sample (tag bounce: its bpm, bars, key, and the songs it came from in its
+    provenance), favorited, as bounce() does. (b) In Layers under the slicer's stem (vocals for a vocal slicer): an audio
+    layer, a stem part whose source is that file ("bounce"). -> {row, layer, layers, tags}"""
+    import numpy as np
+    import soundfile as sf
+    from . import layers as LY, stems as SM
+    from .edit import store
+    skip = dict(req.get("skip") or {})
+    loops = [x for x in skip.get("loops") or [] if x and (x.get("bounce") or x.get("track") is not None)]
+    if not loops or not (skip.get("seq") or []):
+        raise ValueError("nothing to bounce: the slicer has no layers or no steps")
+    bpm = float(req.get("bpm") or 100)
+    key = req.get("key") or skip.get("key") or None
+    frm = str(skip.get("from") or "drums")
+    if frm not in SLICER_CATEGORY:
+        frm = "drums"
+    n = max(1, int(skip.get("n") or 1))
+    f = SM.skip_render(skip, bpm, groove=skip.get("groove"), key=key)
+    y, sr = sf.read(str(f), dtype="float32", always_2d=True)
+    y = np.ascontiguousarray(y.T)
+    if y.shape[0] == 1:
+        y = np.repeat(y, 2, 0)
+    if sr != C.SR:
+        from scipy.signal import resample_poly
+        y = resample_poly(y, C.SR, sr, axis=1).astype(np.float32)
+    peak = float(np.abs(y).max())
+    if peak < 1e-4:
+        raise ValueError("it renders silent: nothing to bounce")
+    y = y * min(1.0, 0.891 / peak)   # (a loud bounce is brought down to the library's level; a quiet one stays as it plays)
+    con = connect()
+    songs, seen = [], set()
+    for x in loops:
+        t = x.get("track")
+        if t is None or t in seen:
+            continue
+        seen.add(t)
+        r = con.execute("SELECT artist, title FROM tracks WHERE id=?", (t,)).fetchone()
+        songs.append(dict(track=t, artist=r["artist"] if r else "", title=r["title"] if r else ""))
+    if not songs:
+        raise ValueError("a bounce of bounces: put a song's layer in first")
+    first = next(x for x in loops if x.get("track") == songs[0]["track"])
+    parent = _slicer_parent(con, songs[0]["track"], frm, key)
+    p = dict(semis=0.0)
+    if key:
+        p["tune_key"] = key
+    keep = {k: skip[k] for k in ("from", "n", "res", "seq", "pitch", "pseed", "formant", "chops", "wauto", "wheel", "autotune")
+            if skip.get(k) is not None}
+    keep["loops"] = [{k: x[k] for k in ("track", "bar0", "k", "semis", "order", "bounce") if x.get(k) is not None} for x in loops]
+    ov = dict(kind="loop", bpm=bpm, bars=n, tag="bounce", category=SLICER_CATEGORY[frm],
+              ops=dict(bounce=dict(source="vocal chopper" if frm == "vocals" else "step slicer", **keep, key=key, songs=songs)))
+    row = store(parent, parent["path"], y, p, None, override=ov, prefix="Slicer")
+    from .taste import log_event
+    log_event(row["path"], "star", 1, row["id"])
+    who = f"{songs[0]['artist']} — {songs[0]['title']}" + (f" + {len(songs) - 1} more" if len(songs) > 1 else "")
+    set_fav(row["path"], True, row["id"], f"bounce from {who}")
+    role = "drums" if frm == "low" else frm
+    part = dict(track=songs[0]["track"], bar0=first.get("bar0") or 0, n=n, k=1, bounce=row["path"], artist=songs[0]["artist"],
+                title=songs[0]["title"] if len(songs) == 1 else f"{songs[0]['title']} + {len(songs) - 1} more", sub="bounce")
+    layer = LY.save(role, part, req.get("name") or "", f"Slicer bounce: {who}", bpm, key or "", ["bounce"])
+    return dict(row=_with_partners(row), layer=layer, layers=LY.layers(), tags=LY.all_tags())
+
+
 def _with_partners(row):
     """Attach fresh 'goes well with' picks to a newly saved sample. If scoring fails, the browser
     falls back to the source clip's picks, so the save itself still succeeds."""
@@ -534,8 +637,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(new_rows(int((q.get("since") or ["0"])[0])))
         if self.path.startswith("/api/slices?"):
             from urllib.parse import parse_qs, urlparse
-            from .ableton import segments
+            from .ableton import segments, vocal_slices
             q = parse_qs(urlparse(self.path).query)
+            one = lambda k, d=None: (q.get(k) or [d])[0]
+            if one("track") is not None:  # a song's bars of its Vocals stem, chopped at its syllables (ableton.vocal_slices)
+                return self._json(vocal_slices(track=int(one("track")), bar0=float(one("bar0", "0")),
+                                               bars=int(one("bars", "1")), n=int(one("n", "16")), key=one("key")))
+            if one("vocal"):  # a library vocal (a sample, a bounce), chopped at its syllables
+                return self._json(vocal_slices(unquote(q["path"][0]), n=int(one("n", "16")), key=one("key")))
             return self._json({"slices": segments(unquote(q["path"][0]), int((q.get("n") or ["16"])[0]), 0.05)})
         if self.path == "/api/libroot":
             return self._json({"root": str(C.LIB_ROOT)})
@@ -785,7 +894,8 @@ class Handler(SimpleHTTPRequestHandler):
                     rec = {} if deal else None
                     fav = req.get("fav") is True and req.get("track") is None  # (favorites only: the dice's, not a song you chose)
                     part = SM.pick(req["stem"], state, avoid=list(dict.fromkeys(req.get("avoid") or [])), n=req.get("n"),
-                                   track=req.get("track"), slot=req.get("slot"), rec=rec, fav=fav)
+                                   track=req.get("track"), slot=req.get("slot"), rec=rec, fav=fav,
+                                   free_tempo=bool(req.get("free_tempo")))   # (a Vocal Chopper's deal: any tempo)
                     if part and rec:
                         surface = "mashup.best" if deal == "best" else "mashup.find" if req.get("track") is not None \
                             else "mashup.dice"
@@ -796,6 +906,9 @@ class Handler(SimpleHTTPRequestHandler):
                     return self._json(dict(imp=SM.dealt(str(req.get("pre") or ""), req.get("via"))))
                 if what == "outcome":
                     return self._json(dict(logged=SM.outcomes(req.get("out") or [])))
+                if what == "render" and req.get("bounce"):  # a bounced layer (a library loop), at the tempo and in the key
+                    f = SM.bounce_render(req["bounce"], float(req["bpm"]), req.get("key") or None, req.get("semis") or 0)
+                    return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f), whole=False))
                 if what == "render":
                     with_tops = req["stem"] in SM.DRUM_ROLES and SM.tops_prepared(req["track"]) and req.get("whole") is not True
                     cut, xf = req.get("cut"), req.get("xf") or 0
@@ -803,14 +916,19 @@ class Handler(SimpleHTTPRequestHandler):
                         text, _, x = cut.partition("~")
                         cut, xf = SM.parse_cut(text), int(x or 0)
                     pr = req.get("pr")  # pitch areas: [[a, b, semis], ...], or as text (stems.pr_key)
+                    # a Tune whose contour isn't tracked yet never holds the deal: the part is rendered untuned now, the
+                    # contour tracked in the background, and tune_pending asks the page to come back for it
+                    tune, tune_pending = SM.defer_tune(req["track"], req["stem"], SM.parse_tune(tune) if isinstance(tune := req.get("tune"), str) else SM.clean_tune(tune))
                     f = SM.render(req["track"], req["stem"], req["bar0"], req["n"], req["bpm"], req.get("semis") or 0,
                                   req.get("k") or 1, legacy=req.get("legacy") is True, with_tops=with_tops, cond=req.get("cond"),
                                   cut=cut, xf=xf, pr=SM.parse_pr(pr) if isinstance(pr, str) else pr, back=req.get("back") is True,
                                   groove=SM.clean_groove(req.get("groove")),
-                                  tune=SM.parse_tune(tune) if isinstance(tune := req.get("tune"), str) else tune)
+                                  tune=tune)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT)), sub=SM.sub_share(f),
-                                           whole=req["stem"] == "drums" and not with_tops))
+                                           whole=req["stem"] == "drums" and not with_tops, **({"tune_pending": True} if tune_pending else {})))
                 if what == "contour":  # a Step Slicer vocal layer's pitch on its own loop, as render cuts it (the drawn Tune)
+                    if not SM.contour_ready(req["track"], "vocals"):  # (never late: the melody waits for the contour, the sound doesn't)
+                        return self._json(dict(pending=SM.contour_start(req["track"], "vocals"), hop=0, hz=[]))
                     hop, hz = SM.layer_contour(req["track"], "vocals", req["bar0"], req.get("n") or 1, req["bpm"],
                                                req.get("semis") or 0, req.get("k") or 1, groove=SM.clean_groove(req.get("groove")))
                     return self._json(dict(hop=hop, hz=[float(v) for v in hz]))
@@ -844,6 +962,7 @@ class Handler(SimpleHTTPRequestHandler):
                                                 to=req.get("to") or None, extras=req.get("extras"),
                                                 glue=req.get("glue", True) is not False, master=req.get("master", True) is not False,
                                                 racks=req.get("racks") if req.get("racks") in ("audio", "groove") else "midi",
+                                                slicers="chops" if req.get("slicers") == "chops" else "audio",
                                                 hold=req.get("hold"), trans=req.get("trans") if isinstance(req.get("trans"), list) else None,
                                                 breath=req.get("breath") if isinstance(req.get("breath"), dict) else None,
                                                 nums=req.get("nums") if isinstance(req.get("nums"), dict) else None,
@@ -857,6 +976,16 @@ class Handler(SimpleHTTPRequestHandler):
                     skip = req.get("skip") or {}
                     f = SM.skip_render(skip, float(req.get("bpm") or 100), groove=skip.get("groove"))
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
+                if what == "vchop":  # a Vocal Chopper's material: its vocal loops' sounding bits joined, chops proposed on it
+                    m = SM.material(req.get("loops") or [], req.get("n") or 1, req.get("res") or 16, float(req.get("bpm") or 100),
+                                    key=req.get("key") or None, groove=req.get("groove") if isinstance(req.get("groove"), list) else None,
+                                    tenv=req.get("tenv") if req.get("tenv") is not None else 100, clean=req.get("clean") is not False)
+                    # a song whose clean vocals (lead only, reverb off) aren't made yet plays as it is now; they are made in
+                    # the background, and clean_pending asks the page to come back for the material made from them
+                    pend = SM.vclean_pending(req.get("loops") or [], req.get("clean") is not False)
+                    return self._json(dict({k: v for k, v in m.items() if k != "file"}, **({"clean_pending": True} if pend else {})))
+                if what == "skipbounce":  # Bounce to a layer: a step slicer's cycle kept as a library loop and a Layers item
+                    return self._json(bounce_skip(req))
                 if what == "shotloop":  # a one-shot, vocal one-shot or pad slot's pattern as one loop (the play strip)
                     f = SM.shot_render(req.get("slot") or {}, float(req.get("bpm") or 100), req.get("key") or None)
                     return self._json(dict(url=str(f.relative_to(C.LIB_ROOT))))
@@ -912,6 +1041,16 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "event":
                     n = SM.log(req["kind"], state, req.get("stem"))
                     return self._json(dict(logged=n, rated=SM.rated()))
+                if what == "skip_defaults":  # every stem's saved start for a new Step Slicer (layers.py)
+                    from . import layers as LY
+                    return self._json(dict(defaults=LY.skip_defaults()))
+                if what == "skip_default_save":
+                    from . import layers as LY
+                    try:
+                        LY.save_skip_default(req.get("stem"), req.get("data"))
+                    except ValueError as e:
+                        return self._json({"error": str(e)}, 400)
+                    return self._json(dict(defaults=LY.skip_defaults()))
                 if what.startswith("layer"):  # the layer library (layers.py): favorite track parts, with tags
                     from . import layers as LY
                     if what == "layer_save":

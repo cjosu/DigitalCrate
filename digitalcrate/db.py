@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS drum_review (sample_id TEXT PRIMARY KEY, kind TEXT, f
 CREATE TABLE IF NOT EXISTS rack_beats (name TEXT PRIMARY KEY, kit TEXT, kit_name TEXT, state TEXT, bpm REAL, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS mash_layers (id INTEGER PRIMARY KEY, created_at TEXT, updated_at TEXT, role TEXT, kind TEXT,
     name TEXT, key TEXT UNIQUE, part TEXT, bpm REAL, song_key TEXT, source TEXT, tags TEXT, fav INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS mash_defaults (key TEXT PRIMARY KEY, data TEXT, updated_at TEXT);  -- 'skip:<stem>': a new Step Slicer's start
 """
 
 

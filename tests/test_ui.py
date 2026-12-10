@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from conftest import SR, tone
+from conftest import SR, add_track, tone, set_sknum
 
 pytestmark = pytest.mark.ui
 
@@ -1392,8 +1392,7 @@ def test_stem_mixer_deals_plays_and_learns(site, page):
     assert ex["bpm"] == 100 and len(ex["sections"]) == 1 and ex["bars"] == 8
     assert ex["sections"][0]["slots"][stem]["track"] == saved_track and ex["sections"][0]["slots"][stem]["db"] == -5
     # another slot (a second "other"), then its role changed to vocals: a part of the new kind comes in
-    page.select_option("#mxaddrole", "other")
-    page.click("#mxadd")
+    add_track(page, "other")
     page.wait_for_function("CRATE.MX.order.length===6&&CRATE.MX.slots[CRATE.MX.order[5]]&&CRATE.MX.slots[CRATE.MX.order[5]].buf", timeout=120000)
     new = page.evaluate("CRATE.MX.order[5]")
     assert page.evaluate(f"CRATE.MX.slots['{new}'].stem") == "other"
@@ -2110,7 +2109,7 @@ def test_tracks_keep_their_numbers(site, page):
     page.click('[data-sn="2"]')
     page.wait_for_function("CRATE.MX.snapSel===2&&CRATE.MX.order[0]==='pd'")
     assert badges() == [1, 2, 3] and page.evaluate("CRATE.MX.order") == ["pd", "os", nid]
-    page.click("#mxadd")                                                                   # a new track: the next number
+    add_track(page)                                                                        # a new track: the next number
     page.wait_for_function("CRATE.MX.order.length===4")
     page.evaluate("CRATE.mxPlay(false)")
     assert badges() == [1, 2, 3, 4]
@@ -4933,7 +4932,7 @@ def test_new_starts_a_fresh_mashup(site, page):
 def test_the_mashup_bar_is_one_row_and_the_mix_bus_closes_the_tracks(site, page):
     """The bar, one row: Layers · ▶ play, tempo, key, groove · 🎲 all, ♥ favorites, 👍, 👎, the harmony fit · the mix's
     name menu · ⇩ Ableton…, and nothing else. Whole song / Loops sit on the line above the first track, and the Mix bus
-    row (FX on / off where a track has S and M, a line saying how it is set) is the last row, before ＋ add slot."""
+    row (FX on / off where a track has S and M, a line saying how it is set) is the last row, before the ＋."""
     _mixer(site, page)
     shown = page.evaluate("""[...document.querySelectorAll('.mxtop button,.mxtop input,.mxtop select')]
         .filter(e=>e.getClientRects().length).map(e=>e.id)""")
@@ -4953,7 +4952,7 @@ def test_the_mashup_bar_is_one_row_and_the_mix_bus_closes_the_tracks(site, page)
     assert page.get_attribute('.mxlisthead [data-trview="song"]', "aria-pressed") == "true"
     page.click('.mxlisthead [data-trview="loop"]')
     assert page.get_attribute('.mxlisthead [data-trview="loop"]', "aria-pressed") == "true"
-    # the Mix bus: the last row, before ＋ add slot; FX on / off in its header, its settings in a line
+    # the Mix bus: the last row, before the ＋; FX on / off in its header, its settings in a line
     assert page.evaluate("(()=>{const R=[...document.querySelectorAll('#list .trk')];return R[R.length-1].classList.contains('mxbus')&&!R[R.length-1].dataset.mxrow})()")
     assert page.evaluate("!!(document.querySelector('.mxbus').compareDocumentPosition(document.querySelector('.mxadd'))&Node.DOCUMENT_POSITION_FOLLOWING)")
     assert page.locator(".mxbus .trh #mxfx").count() == 1 and page.inner_text(".mxbus #mxfx") == "FX on"
@@ -5601,7 +5600,7 @@ def test_a_pad_track_holds_a_library_pad(site, page):
     if not n_pads:
         pytest.skip("the test library has no pads")
     _calls(page)
-    page.select_option("#mxaddrole", "pad"); page.click("#mxadd")
+    add_track(page, "pad")
     page.wait_for_function("CRATE.MX.order.some(id=>CRATE.MX.roles[id]==='pad'&&CRATE.MX.slots[id]&&CRATE.MX.slots[id].buf)", timeout=120000)
     sid = page.evaluate("CRATE.MX.order.find(id=>CRATE.MX.roles[id]==='pad')")
     p = page.evaluate(f"(p=>({{hold:p.hold,steps:p.steps,n:p.n,cat:p.cat,fout:p.fout}}))(CRATE.MX.slots['{sid}'])")
@@ -5697,12 +5696,11 @@ def test_a_mashup_left_playing_can_be_stopped_from_another_tab(site, page):
 
 
 def test_a_vocal_one_shot_track_is_dealt_voices_only(site, page):
-    """＋ add slot → vocal one-shot: a one-shot track whose dice and best fits are asked for voices only."""
+    """＋ → Vocal one-shot: a one-shot track whose dice and best fits are asked for voices only."""
     _mixer(site, page)
     asked = []
     page.route("**/api/stems/oneshot", lambda route: (asked.append(json.loads(route.request.post_data)), route.continue_()))
-    page.select_option("#mxaddrole", "vox")
-    page.click("#mxadd")
+    add_track(page, "vox")
     for _ in range(300):
         if asked:
             break
@@ -6261,7 +6259,7 @@ def test_a_drum_rack_track(site, page):
     _mixer(site, page)
     page.set_viewport_size({"width": 1280, "height": 800})
     n0 = page.evaluate("CRATE.MX.order.length")
-    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    add_track(page, "rack")
     ready = "(p=>p&&p.pads&&p.pads.length&&p._ready&&!p._loading&&p.pads.every(x=>x._buf))"
     page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&{ready}(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
     rid = page.evaluate("CRATE.MX.order.at(-1)")
@@ -6328,9 +6326,9 @@ def test_a_drum_rack_track(site, page):
     assert page.evaluate(f"{slot}.pads[0].tune") == -0.25
     page.evaluate(f"delete {slot}.pads[0].tune"); page.click(f'[data-rkpe="{rid}:0"]')
     before = page.evaluate(f"{slot}.pads[0].steps")
-    page.select_option(f'[data-rklen="{rid}"]', "2")                                  # twice as long: the pattern comes round again
+    set_sknum(page, "rklen", rid, 2)                                  # twice as long: the pattern comes round again
     assert page.evaluate(f"{slot}.pads[0].steps") == before + [s + 16 for s in before] and page.evaluate(f"{slot}.n") == 2
-    page.select_option(f'[data-rklen="{rid}"]', "1")
+    set_sknum(page, "rklen", rid, 1)
     assert page.evaluate(f"{slot}.pads[0].steps") == before
     # snapshots, undo
     page.click("#sncap"); page.wait_for_function("CRATE.MX.snaps.length===1&&CRATE.MX.snapSel===0")
@@ -6388,7 +6386,7 @@ def test_a_drum_rack_takes_a_sketchs_drum_lane(site, page):
     page.evaluate("l=>CRATE.api('api/sketch/save',{name:'Unit beat',state:{key:null,bpm:100,lanes:[l,{path:'x.wav'}]}})", lane)
     page.evaluate("l=>CRATE.api('api/sketch/save',{name:'Unit no drums',state:{key:null,bpm:100,lanes:[{path:'x.wav'}]}})", lane)
     n0 = page.evaluate("CRATE.MX.order.length")
-    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    add_track(page, "rack")
     page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&(p=>p&&p.pads&&p._ready)(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
     rid = page.evaluate("CRATE.MX.order.at(-1)")
     slot = f"CRATE.MX.slots['{rid}']"
@@ -6414,7 +6412,7 @@ def _rack(page, beats=True):
     """A drum rack track added to the mixer, dealt and loaded; beats: with the starter pattern (as ✨ starter writes
     it), since a dealt rack comes without steps. -> (its slot id, row selector, slot expression)"""
     n0 = page.evaluate("CRATE.MX.order.length")
-    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    add_track(page, "rack")
     page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&{RACK_READY}(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
     rid = page.evaluate("CRATE.MX.order.at(-1)")
     if beats:
@@ -6765,7 +6763,7 @@ def test_a_drum_rack_saves_beats_and_plays_them_again(site, page):
     """Edit's Beats: save the rack's kit and pattern under a name (the same name again asks first), listed under its
     kit, marked as this rack's kit whatever the pads' order. Another rack uses a beat's pattern on its own pads (by
     sample, else by kind, saying what did not map) or the whole beat; ▶ tries one (back to your rack after);
-    ↶ undoes; ＋ add slot starts a rack from a saved beat; rename and delete ask."""
+    ↶ undoes; the saved-beat select beside ＋ starts a rack; rename and delete ask."""
     _mixer(site, page)
     page.evaluate("CRATE.mxPlay(false)")
     P = page.evaluate("S.filter(s=>s[F.cat]==='Percussion'&&s[F.kind]==='oneshot').slice(0,5).map(s=>s[F.path])")
@@ -7470,7 +7468,7 @@ def test_breath_never_mutes_the_mix(site, page):
     _mixer(site, page)
     _one_shot(page)
     n0 = page.evaluate("CRATE.MX.order.length")
-    page.select_option("#mxaddrole", "rack"); page.click("#mxadd")
+    add_track(page, "rack")
     page.wait_for_function(f"CRATE.MX.order.length==={n0 + 1}&&(p=>p&&p.pads&&p.pads.length&&p._ready&&p.pads.every(x=>x._buf))(CRATE.MX.slots[CRATE.MX.order.at(-1)])", timeout=60000)
     rid = page.evaluate("CRATE.MX.order.at(-1)")
     page.evaluate(f"CRATE.MX.slots['{rid}'].pads.forEach((x,j)=>x.steps=[2*j,8+j])")

@@ -105,7 +105,11 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;
 input[type=range]:disabled{opacity:.4;cursor:default}
 input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2a2f37}input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#d9dde3;border:0}
 .mxlab{font-size:10px;color:var(--mute);margin-right:3px}
-.mxname{width:104px}.mxadd{display:flex;gap:6px;align-items:center;margin:2px 0 6px}
+.mxname{width:104px}.mxadd{display:flex;gap:8px;align-items:center;justify-content:center;margin:18px 0 20px}
+#mxadd{width:44px;height:44px;padding:0;border-radius:50%;display:grid;place-items:center;background:transparent;border:1px solid #ffffff26;color:#ffffffa6;transition:background .12s,color .12s,border-color .12s}
+#mxadd svg{width:20px;height:20px}
+#mxadd:hover{background:#ffffff12;color:#fff;border-color:#ffffff4d}
+#mxadd:focus-visible{outline:2px solid var(--acc,#e0a060);outline-offset:2px}
 .mxsongs{margin-top:12px}.mxsongs summary{cursor:pointer;color:var(--mute);font-size:12px}.mxsl2{margin-top:8px;display:grid;gap:4px}.mxsong{display:grid;grid-template-columns:minmax(0,1fr) 190px auto;gap:10px;align-items:center;padding:3px 6px;border-radius:6px}.mxsong:hover{background:#171a20}.mxsn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mxsong .tbtn{padding:1px 5px}
 /* stem mixer snapshots: the strip above the slots (docs/plans/blend.md) */
 .snbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;background:#11141a}
@@ -157,6 +161,12 @@ body.mash .projbar{display:none}
 .mxbusf{display:flex;align-items:center;gap:5px;font-size:12px}.mxbusf input[type=range]{width:84px}.mxbusf output{font:11px ui-monospace,Menlo,monospace;color:var(--mute)}
 .mxbus .mxbr{display:flex;flex-wrap:wrap;gap:5px}
 /* ⇩ Ableton…: the export's options in the modal */
+.mxaddgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}.mxaddm .edrow{justify-content:flex-end}
+.mxaddpick{display:grid;grid-template-columns:auto 1fr;column-gap:10px;align-items:center;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;cursor:pointer;user-select:none}
+.mxaddpick .mxaddic{font-size:18px;line-height:1;width:22px;text-align:center}.mxaddpick b{font-weight:600}
+.mxaddpick{grid-template-columns:auto 1fr auto}.mxaddplus{font-size:18px;line-height:1;color:var(--mute)}.mxaddpick:hover .mxaddplus,.mxaddpick:focus-visible .mxaddplus{color:var(--acc)}
+.mxaddgrp{margin:10px 0 4px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+.mxaddpick:hover{border-color:#3a414d}.mxaddpick[aria-selected="true"]{border-color:var(--acc);background:rgba(224,164,88,.08)}
 .mxexgrid{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;align-items:center}.mxexgrid>span{display:inline-flex;gap:6px;align-items:center}.mxexgrid>[hidden]{display:none}.mxexm .edrow{justify-content:flex-end}
 /* 🎹 MIDI controller and audio: the audio buffer */
 .midibuf{display:flex;gap:8px;align-items:center;margin:4px 0}.midibuf .seg{display:inline-flex;gap:2px}.midibuf button.on{color:var(--acc);border-color:var(--acc)}
@@ -393,7 +403,7 @@ span.lychip{border:1px solid var(--line);display:inline-flex;align-items:center;
 .mcchain{border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12.5px}.mcchain h4{margin:0;font-size:12px}.mcchain .sub{margin-top:6px}
 .mctabw{overflow-x:auto}.mctab{border-collapse:collapse;font-size:12px;width:100%}.mctab th,.mctab td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.mctab th:first-child{text-align:left;color:var(--mute);font-weight:400}.mctab thead th{color:var(--ink);font-weight:600}
 @media (max-width:760px){.mcin,.mccharts{grid-template-columns:1fr}.mcstats{grid-template-columns:1fr 1fr}}
-body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of the top bar) */
+body.mash .top>#mcbtn,body.mash .top>#midibtn{display:inline-block}  /* (the Mashup hides the rest of the top bar; the 🎹 stays: the audio buffer is set there) */
 
 
 /* Selected-track editor: normal flow, readable cards, stable entry points. */
@@ -403,8 +413,8 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .trdock{height:auto;position:relative;box-sizing:border-box;min-width:0;border-top:1px solid var(--line);padding:6px 0 8px;margin:0}
 .trfxstatus{position:absolute;right:8px;top:5px;font-size:12px;color:var(--mute)}.trfxrail{display:flex;gap:14px;overflow-x:auto;height:auto;align-items:flex-start;padding-bottom:4px;box-sizing:border-box}
 .trfxgroup{flex:none;min-width:0}.trgrouplabel{height:18px;font-size:12px;color:var(--mute)}.trcards{display:flex;gap:6px;align-items:flex-start}
-.trdock .trdev{box-sizing:border-box;flex:none;width:144px;display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:6px;background:#191e27;border:1px solid var(--line);border-radius:4px;color:var(--fg);opacity:1;min-width:0}
-.trdock .trdev[data-dev=eq],.trdock .trdev[data-dev=duck]{width:152px}.trdock .trdev[data-dev=dly]{width:176px}.trdock .trdev[data-dev=breath]{width:312px}.trdock .trdev[data-dev=even],.trdock .trdev[data-dev=clean]{width:104px}
+.trdock .trdev{box-sizing:border-box;flex:none;width:auto;min-width:144px;display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:6px;background:#191e27;border:1px solid var(--line);border-radius:4px;color:var(--fg);opacity:1}
+.trdock .trdev[data-dev=eq]{width:152px}.trdock .trdev[data-dev=breath]{width:312px}   /* (graph cards: their own width; every other card fits its longest row) */
 .trdock .trdev>.trtoggle,.trdock .trdev>b,.trdock .trfxlabel{font-size:13px;text-align:left;min-height:20px;flex:none}.trdock .trdev.mxoff>.trtoggle{color:var(--mute)}
 .trdock .trnum{min-height:28px;min-width:60px;display:flex;align-items:center;justify-content:space-between;font-size:14px;box-sizing:border-box}.trdock .trnum>span{font-size:12px}.trdock .trnum output{font-size:14px;white-space:nowrap}
 .trdock .brcontrols{display:flex;flex-direction:column;gap:5px;min-height:0}.trdock .brcontrols>.trdev{width:auto;padding:0;border:0;min-width:0;background:none}
@@ -437,6 +447,10 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxskc:hover{box-shadow:inset 0 0 0 1px var(--mute)}
 .mxskc.on{background:#ffffff3a;box-shadow:inset 0 0 0 1px #ffffff8c}
 .mxskc.on.mv::after{content:"";position:absolute;right:2px;top:2px;width:4px;height:4px;border-radius:50%;background:#ffffffc0;pointer-events:none}
+.mxskc.on.mt:not(.sel){background:none;box-shadow:inset 0 0 0 1px #ffffff8c}  /* a step on an empty chop, put there by hand: hollow, nothing sounds */
+/* a slicer playing: the cell sounding now, and in its row the read head at the place in that song its chop comes from */
+.mxskc.on.now{background:#ffffffa8;box-shadow:inset 0 0 0 1px #fff}
+.skrh{position:absolute;top:0;bottom:0;left:calc(var(--x,0) * 100%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 4px #ffffffc0;pointer-events:none;z-index:3;display:none}
 .mxskc.ghost{background:#ffffff1f;box-shadow:inset 0 0 0 1px #ffffff4d}
 .mxskc.sel{background:#7fb0c936;box-shadow:inset 0 0 0 1.5px var(--acc2)}
 .mxskc.on.moving{opacity:.35}
@@ -447,11 +461,96 @@ body.mash .top>#mcbtn{display:inline-block}  /* (the Mashup hides the rest of th
 .mxskl .skname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;background:none;border:0;padding:0;margin:0;color:inherit;font:inherit;text-align:left;cursor:pointer}.mxskl button.skname:hover{text-decoration:underline}.mxskl .skname.on{color:var(--ink)}
 .mxsklane .skmenu{display:grid;gap:2px;left:4px;right:auto;width:150px}
 /* the melody strip of a vocals slicer (mdStripHTML): the lane's columns, about three rows tall, under the layer rows */
-.mxskmel{position:relative;display:grid;grid-template-columns:112px minmax(0,1fr);gap:1px;height:67px;padding:0 0 4px;box-sizing:border-box;background:#0e1013}
-.mxskml{align-items:flex-start;padding-top:5px;white-space:normal;line-height:1.25}
-.mxskm{position:relative;min-width:0;background:#11141a;border-radius:2px;overflow:hidden;outline:none;cursor:crosshair;touch-action:none}
-.mxskm:focus-visible{box-shadow:inset 0 0 0 1px var(--acc)}
-.mxskm canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* a lit step's Variations at rest (as .mv's dot): dimmed by its chance; its marks (passes a/b, F, ¬F; stutter ⁞, reverse ◂; ♯ a note with others) and its note's name, small, in the cell's corners */
+.mxskc.on.cw:not(.sel){background:rgb(255 255 255 / calc(6% + 17% * var(--cw,1)))}
+.mxskc>b{position:absolute;pointer-events:none;font:600 8px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:#ffffffc0;white-space:nowrap;overflow:hidden;max-width:calc(100% - 2px)}
+.mxskc>.skm{left:2px;top:2px}.mxskc>.skn{left:2px;bottom:2px;color:#ffffff8c}
+.mxrkr>i{position:relative}.mxrkr>i>.skm{position:absolute;left:1px;top:1px;pointer-events:none;font:600 8px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:#ffffffc0;white-space:nowrap;overflow:hidden;max-width:calc(100% - 2px)}.mxrkr>i.cw{opacity:.55}
+/* a melody longer than the cycle: the cycle again, ghosted, under the melody's own steps */
+.mxskc.rep{cursor:pointer;opacity:.45}.mxskc.rep.on{background:#ffffff26;box-shadow:inset 0 0 0 1px #ffffff40}.mxskc.rep.sel{opacity:1}
+.mxsks>.mxskw{right:auto}
+/* the Pitch editor's Record armed: its dot red, as an arm; the docks' cards' titles with a die beside them */
+.trtoggle.mdrec[aria-pressed=true]::before{background:#ff5b5b;border-color:#ff5b5b}
+.trdock .trdev>.trfxlabel{display:flex;align-items:center;justify-content:space-between;gap:4px}.trdock .trdev .trdie{min-height:0;padding:0 2px}
+.trdock .mdalts{display:flex;flex-wrap:wrap;gap:3px}
 .mdock .mdchip{display:inline-flex;align-items:center;gap:3px}.mdock .mdchip input{width:46px}.mdock .mdalts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px}
 .mxskl .skx{flex:none;margin-left:auto;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--mute);font-size:12px;line-height:14px;cursor:pointer;opacity:.6}.mxskl .skx:hover{opacity:1;color:var(--ink)}.mxskl .skx:disabled{opacity:.2;cursor:default}
 .rvtype{display:flex;flex-direction:column;font-size:12px;gap:0}.rvtype select{font-size:12px;height:24px;padding:0 2px}
+.trdock .rvtype{flex-direction:row;align-items:center;justify-content:space-between;gap:6px;min-height:28px;font-size:12px;box-sizing:border-box}.trdock .rvtype select{font-size:14px;height:24px}   /* (a worded value in a card: the drag numbers' row) */
+input[type=range]{touch-action:none}body.vdragging,body.vdragging *{cursor:ns-resize!important;user-select:none}
+.sknum{min-width:48px;justify-content:center;cursor:ns-resize}.sknum::after{display:none}
+/* the Vocal Chopper (vcRow): its loops as chips, the joined vocal with its chops as highlighted sections, a piano roll
+   of a row a chop under it, and the pitch wheel beside them */
+.vcbox{display:flex;flex-direction:column;gap:4px;padding:4px 6px 6px;background:#0e1013}
+.vcloops{display:flex;flex-wrap:wrap;gap:4px}
+.vcloop{position:relative;display:inline-flex;align-items:center;gap:3px;max-width:320px;padding:1px 5px 1px 3px;border-left:3px solid var(--lc);border-radius:3px;background:#161a20;font:600 10px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink)}
+.vcloop .skdie{flex:none;width:15px;height:15px;min-width:0;padding:0;border:0;background:none;color:var(--trcol,var(--VOX));opacity:.75;cursor:pointer}.vcloop .skdie:hover{opacity:1}.vcloop .skdie .die{width:13px;height:13px}
+.vcloop .skname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}.vcloop .skname:hover,.vcloop .skname.on{text-decoration:underline}
+.vcloop .skx{flex:none;width:14px;height:14px;min-width:0;padding:0;border:0;background:none;color:var(--mute);font-size:12px;line-height:14px;cursor:pointer}.vcloop .skx:disabled{opacity:.25;cursor:default}
+.vcloop .skmenu{display:grid;gap:2px;left:0;right:auto;top:100%;width:300px;max-height:240px;overflow:auto}
+.vcmain{display:flex;gap:8px;align-items:stretch}
+.vcleft{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.vcwrow{display:flex;align-items:stretch}.vcgut{width:113px;flex:none;display:flex;align-items:center;justify-content:center}.vcgut .sknum{flex-direction:column;gap:1px;font-size:10px}
+.vcwrow .vcwave{flex:1;min-width:0;margin-left:0}
+.vcwave{position:relative;height:64px;margin-left:113px;border-radius:3px;background:#11141a;overflow:hidden;outline:none;cursor:crosshair}
+.vcwave:focus-visible{outline:1px solid var(--acc);outline-offset:-1px}
+.vcbit{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--lc) 34%,transparent);box-shadow:inset 1px 0 0 #ffffff30;pointer-events:none}
+.vcwc{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.9}
+.vcsec{position:absolute;top:3px;bottom:3px;z-index:2;box-sizing:border-box;border:1.5px solid color-mix(in srgb,var(--vc) 80%,transparent);border-radius:3px;background:color-mix(in srgb,var(--vc) 14%,transparent);cursor:grab;min-width:4px}
+.vcsec>b{position:absolute;left:3px;top:2px;font:600 9px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--vc);pointer-events:none;white-space:nowrap;text-shadow:0 1px 2px #000}
+.vcsec.sel{box-shadow:0 0 0 1.5px #fff}
+.vcsec.now{background:color-mix(in srgb,var(--vc) 70%,transparent);border-color:#fff}.vcsec.now>b{color:#fff}
+.vced{position:absolute;top:0;bottom:0;width:5px;max-width:30%;cursor:ew-resize}.vced.l{left:0}.vced.r{right:0}
+.vcrh{position:absolute;top:0;bottom:0;left:calc(var(--x,0) * 100%);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 4px #ffffffc0;pointer-events:none;z-index:3;display:none}
+.vcwave .vcload{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:4;font:600 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink);background:#0e1013b0;letter-spacing:.04em}
+.vcwave.loading .vcsec{opacity:.35}
+.vcroll{grid-auto-rows:16px;padding:2px 0}
+.vcr .vcl{border-left-color:var(--vc);color:var(--vc)}
+.vcr .vcplay{display:flex;align-items:center;gap:4px;min-width:0;width:100%;height:100%;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.vcr .vcplay kbd{flex:none;min-width:11px;padding:0 2px;border-radius:2px;background:#ffffff14;color:var(--mute);font:600 8px/12px ui-monospace,monospace;text-align:center}
+.vcr.now .vcl,.vcr.sel .vcl{background:color-mix(in srgb,var(--vc) 22%,transparent)}
+.vcr .mxskc.on{background:color-mix(in srgb,var(--vc) 32%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--vc) 70%,transparent)}
+.vcr .mxskc.on.acc{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--vc) 70%,transparent),inset 0 3px 0 var(--vc)}   /* an accented hit: a bright top edge */
+.vcr .mxskc.on.now{background:var(--vc);box-shadow:inset 0 0 0 1px #fff}
+/* the pitch wheel: a hardware mod wheel in its recessed slot, ridges that roll as it turns, a centre mark */
+.vcwbox{flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:2px 2px 0}
+.vcwh{display:flex;flex-direction:column;align-items:center;gap:4px;outline:none;cursor:ns-resize;touch-action:none;user-select:none}
+.vcwh:focus-visible .vcwslot{box-shadow:inset 0 2px 7px #000d,0 0 0 1px var(--acc)}
+.vcwslot{position:relative;width:34px;height:116px;border-radius:9px;background:linear-gradient(#060708,#121418);box-shadow:inset 0 2px 7px #000d,inset 0 -1px 0 #ffffff12;overflow:hidden}
+.vcwdrum{position:absolute;left:6px;right:6px;top:5px;bottom:5px;border-radius:7px;
+ background:linear-gradient(#000c,#0000 28%,#0000 72%,#000c),linear-gradient(90deg,#0007,#fff1 45%,#0006),repeating-linear-gradient(#3b4048 0 2px,#1b1e23 2px 5px);
+ background-position:0 0,0 0,0 calc(var(--w,0) * -5px);box-shadow:0 0 0 1px #000}
+.vcwdrum::after{content:"";position:absolute;left:-1px;right:-1px;height:3px;border-radius:2px;top:calc(50% - 1.5px - var(--w,0) * 3.6px);background:#f2f2f2;box-shadow:0 0 4px #fff8}
+.vcwdet{position:absolute;left:0;width:4px;top:calc(50% - 1px);height:2px;background:var(--mute)}
+.vcwh output{font:600 10px/1 ui-monospace,monospace;color:var(--ink);min-width:44px;text-align:center}
+/* the chopper's keys: a row a chop, on C3, C#3, … as a piano roll (black keys' rows shaded), its computer key, its key's
+   name and, small, the note it sings; its ✕ on hover */
+.vcr .vcplay .vckey{font-weight:700}.vcr .vcplay .vcn{margin-left:auto;font-weight:500;font-size:9px;color:var(--mute);padding-right:12px}
+.vcr.bk .mxsks{background:#0b0d11}.vcr.bk .vcl{background:#0b0d11}
+.vcr .vcl{position:relative;cursor:ns-resize}
+.vcr .vcx{position:absolute;right:1px;top:50%;margin-top:-7px;width:12px;height:14px;line-height:14px;text-align:center;font-style:normal;color:var(--mute);cursor:pointer;opacity:0}
+.vcr .vcl:hover .vcx,.vcr.sel .vcx{opacity:1}.vcr .vcx:hover{color:var(--ink)}
+/* a chopper loop's bars picked on its song (the stem tracks' waveform) */
+.vcpick{display:flex;flex-direction:column;gap:3px;margin-left:113px}
+.vcpickh{display:flex;align-items:center;gap:6px;font-size:11px}.vcpickh .trbars{font:600 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink)}
+.vcpick .trwave{height:48px}
+.skband{position:absolute;z-index:4;pointer-events:none;box-sizing:border-box;border:1px solid var(--acc);background:color-mix(in srgb,var(--acc) 12%,transparent)}   /* the lane's marquee while it is dragged */
+/* a chop's own pitch: a line across its section, up or down with its offset (shown on hover, and while it is not 0) */
+.vcoff{position:absolute;left:0;right:0;height:7px;margin-top:-3px;top:calc(76% - var(--o,0) * 1.8px);cursor:ns-resize;opacity:0;pointer-events:none;z-index:3}   /* (low in the section: a click in its middle still hears and drags the chop) */
+.vcoff::before{content:"";position:absolute;left:2px;right:2px;top:3px;height:1.5px;background:#fff;box-shadow:0 0 2px #000}
+.vcoff>b{position:absolute;right:3px;top:-9px;font:600 9px/1 ui-monospace,monospace;color:#fff;text-shadow:0 1px 2px #000}
+.vcsec:hover .vcoff,.vcoff.on{opacity:1;pointer-events:auto}
+.vcr .mxskc.tsel{background-color:color-mix(in srgb,var(--acc) 10%,transparent)}.vcr .mxskc.on.sel{box-shadow:inset 0 0 0 1.5px #fff}   /* a chopper roll's selection: its steps a band, its notes outlined */
+.vcloop .sknum{min-width:44px;font-size:10px;padding:0 3px}.vcloop .sknum output{font-size:10px}   /* a loop's song pitch */
+.vcr .vcl.lit{background:var(--vc);color:#0b0d10}.vcr .vcl.lit .vcn,.vcr .vcl.lit .vcplay kbd{color:#0b0d10}.vcr .vcl.lit .vcplay kbd{background:#0000001f}   /* a key held or its chop sounding: lit as a pressed key */
+.vcin{position:absolute;top:0;bottom:0}.vcin.vctop{z-index:2}   /* the waveform's frame, zoomed and scrolled */
+.vcsb{position:relative;height:6px;margin:3px 0 0 113px;border-radius:3px;background:#ffffff10;cursor:pointer}.vcsb>i{position:absolute;top:0;bottom:0;border-radius:3px;background:#ffffff4d;cursor:grab}   /* where the view is in the whole vocal */
+.vcroll .mxskc.on.st{box-shadow:inset 2px 0 0 #ffffffd0}   /* a note's start: two notes side by side on one chop read as two */
+.skfx{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:center}.skfxchip{display:inline-flex;align-items:center;gap:4px;padding:1px 2px 1px 6px;border-radius:10px;background:#ffffff12}.skfxchip>b{font-weight:600;font-size:11px}   /* an effect in force: its numbers, its × */
+.vcr .vcplay .vccm{position:static;margin-left:auto;padding-right:12px;font:600 8px/1 -apple-system,BlinkMacSystemFont,sans-serif;color:#ffffffc0}   /* a chop's own condition on its key */
+.skfx{display:grid;grid-template-columns:max-content max-content max-content max-content;column-gap:8px;row-gap:3px;align-items:center}.skfxrow{display:contents}.skfxrow>b{font-weight:600;font-size:12px;white-space:nowrap;text-align:left}.skfxrow.off>*{opacity:.5}   /* one grid: name, chance, loops, amount */
+.skfxloop{font-size:12px;color:var(--mute)}   /* every effect a row: off at 0 %, its columns lined up */
+.trh .skrun .trnum{padding:2px 4px;min-width:0}.skrun{display:inline-flex;align-items:center;gap:2px}   /* run a–b: two numbers, as wide as their digits */
+.trdock .skfxrow .trnum{min-width:0;min-height:22px;display:inline-flex;padding:1px 4px;font-size:12px}.trdock .skfxrow .trnum output{font-size:12px}   /* a row's numbers: as wide as their digits */
+.skfxloop{display:inline-flex;align-items:center;gap:3px}
+.trdock .skfx .trnum::after{display:none}.skfxloop{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--mute)}.skfxamt{display:inline-flex}.skvold{margin-left:6px;font-size:11px;padding:0 4px;min-height:18px}   /* the grid's numbers: the % is enough, no bar */

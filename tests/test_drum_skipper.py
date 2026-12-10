@@ -8,6 +8,8 @@ import time
 import urllib.request
 import pytest
 
+from conftest import set_dens, dens_val, set_run, run_val, add_track, set_sknum, sknum_val
+
 pytestmark = pytest.mark.ui
 
 
@@ -77,7 +79,7 @@ def page(skipper_site):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(skipper_site)
         page.click("#tabM")
-        page.wait_for_selector("#mxaddrole")
+        page.wait_for_selector("#mxadd")
         yield page
         browser.close()
         assert not errors, errors
@@ -87,8 +89,7 @@ SKIP_ID = "Object.keys(CRATE.MX.slots).find(k=>CRATE.MX.roles[k]==='skip')"
 
 
 def add_skipper(page):
-    page.select_option("#mxaddrole", "skip")
-    page.click("#mxadd")
+    add_track(page, "skip")
     page.wait_for_function(f"(()=>{{const id={SKIP_ID};const p=id&&CRATE.MX.slots[id];"
                            "return p&&p.loops&&p.loops.length===4&&p.loops.every(l=>l._buf)&&!p._loading})()", timeout=60000)
     sid = page.evaluate(SKIP_ID)
@@ -138,18 +139,18 @@ def test_a_skipper_is_dealt_with_defaults_and_its_lane_shows_one_loop_a_step(pag
         on = [j for j in range(4) if "on" in cell(page, sid, j, k).get_attribute("class").split()]
         assert on == ([p["seq"][k]] if p["seq"][k] >= 0 else [])
     # the header: the loop count, the step size, the run range and randomize; no cycle, no dialog
-    assert page.locator(f'[data-skcount="{sid}"]').input_value() == "4"
-    assert page.locator(f'[data-skres="{sid}"]').input_value() == "16"
-    assert page.locator(f'[data-skrun="{sid}:0"]').input_value() == "1"
-    assert page.locator(f'[data-skrun="{sid}:1"]').input_value() == "3"
+    assert sknum_val(page, "skcount", sid) == "4"
+    assert sknum_val(page, "skres", sid) == "16"
+    assert run_val(page, sid, 0) == 1
+    assert run_val(page, sid, 1) == 3
     assert page.locator(f'[data-skfrom="{sid}"]').input_value() == "drums"
-    assert abs(float(page.locator(f'[data-skdens="{sid}"]').input_value()) - 0.85) < 1e-6
+    assert abs(dens_val(page, sid) - 0.875) < 1e-6   # (a new slicer: 14 of 16 steps)
     assert page.locator(f'[data-sklane="{sid}"] [data-skdie]').count() == 4                # a die a row
     page.click(f'[data-tredit="{sid}:fx"]')                                                   # the track's effects editor, as on every track
     assert page.locator(f'[data-mxrow="{sid}"] #treditor .trfxrail').count() == 1
-    assert page.locator(f'[data-sklen="{sid}"]').input_value() == "1" and page.locator('dialog').count() == 0   # (its length, as a stem track's)
+    assert sknum_val(page, "sklen", sid) == "1" and page.locator('dialog').count() == 0   # (its length, as a stem track's)
     assert "Step Slicer" in page.locator(f'[data-mxrow="{sid}"] .trname').inner_text()
-    assert "4 layers" in page.locator(f'[data-skcount="{sid}"] option:checked').inner_text() and "layer" in page.locator(f'[data-skdie="{sid}:0"]').get_attribute("title")
+    assert "4 layers" in page.locator(f'[data-skcount="{sid}"] output').inner_text() and "layer" in page.locator(f'[data-skdie="{sid}:0"]').get_attribute("title")
     assert "drum skipper" not in page.locator(f'[data-mxrow="{sid}"]').inner_html().lower()
     page.locator(f'[data-mxrow="{sid}"]').screenshot(path=str(tmp_path / "drum-skipper-row.png"))   # (a look, for whoever runs it)
 
@@ -203,32 +204,30 @@ def test_steps_add_select_remove_and_move_like_a_step_sequencer(page):
 
 def test_randomize_follows_the_run_range_and_the_settings_reshape_the_sequence(page):
     sid = add_skipper(page)
-    page.locator(f'[data-skdens="{sid}"]').fill("1")                                              # (every step plays: the runs show whole)
+    set_dens(page, sid, "1")                                              # (every step plays: the runs show whole)
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].density===1")
-    page.fill(f'[data-skrun="{sid}:0"]', "4")
-    page.locator(f'[data-skrun="{sid}:0"]').press("Tab")
+    set_run(page, sid, 0, 4)
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].run[0]===4 && CRATE.MX.slots['{sid}'].run[1]===4")   # (the longest run rises with the shortest)
     page.click(f'[data-skrand="{sid}"]')
     s = seq(page, sid)
     assert len(s) == 16 and all(r % 4 == 0 for r in runs(s)), s                  # (runs of 4; two of one layer may touch)
-    page.fill(f'[data-skrun="{sid}:1"]', "2")
-    page.locator(f'[data-skrun="{sid}:1"]').press("Tab")
+    set_run(page, sid, 1, 2)
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].run[0]===2 && CRATE.MX.slots['{sid}'].run[1]===2")   # (the shortest falls with the longest)
     page.click(f'[data-skrand="{sid}"]')
     assert all(r % 2 == 0 for r in runs(seq(page, sid)))
-    page.select_option(f'[data-skres="{sid}"]', "8")                            # coarser: the first of each pair
+    set_sknum(page, "skres", sid, 8)                            # coarser: the first of each pair
     s8 = seq(page, sid)
     assert len(s8) == 8 and s8 == [seq_ for seq_ in seq(page, sid)]
-    page.select_option(f'[data-skres="{sid}"]', "32")                           # finer: each step repeated
+    set_sknum(page, "skres", sid, 32)                           # finer: each step repeated
     s32 = seq(page, sid)
     assert len(s32) == 32 and all(s32[2 * i] == s32[2 * i + 1] == s8[i // 2] for i in range(0, 8, 2))
-    page.locator(f'[data-skdens="{sid}"]').fill("0.75")
+    set_dens(page, sid, "0.75")
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].density===0.75")
-    page.select_option(f'[data-skcount="{sid}"]', "2")                          # fewer loops: the last go, their steps to the rest, the density held
+    set_sknum(page, "skcount", sid, 2)                          # fewer loops: the last go, their steps to the rest, the density held
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.length===2")
     s2 = seq(page, sid)
     assert all(j < 2 for j in s2) and sum(1 for j in s2 if j >= 0) == round(0.75 * len(s2))
-    page.select_option(f'[data-skcount="{sid}"]', "3")                          # more: dealt now
+    set_sknum(page, "skcount", sid, 3)                          # more: dealt now
     page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p.loops.length===3&&p.loops.every(l=>l._buf)&&!p._loading}})()", timeout=60000)
     assert page.locator(f'[data-sklane="{sid}"] .mxskr').count() == 3
 
@@ -249,7 +248,7 @@ def test_it_plays_by_gating_one_voice_a_loop_and_is_saved_and_restored(page):
     q = saved["slots"][sid]
     assert q["stem"] == "skip" and q["seq"] == [0, 0, 1, 1, 2, 2, 3, 3, -1, -1, 0, 1, 2, 3, 0, 1] and q["res"] == 16 and len(q["loops"]) == 4
     assert all(set(l) == {"track", "bar0", "n", "k", "semis", "artist", "title"} for l in q["loops"]) and "_sk" not in q and "_buf" not in json.dumps(q)
-    assert q["from"] == "drums" and q["density"] == 0.85 and q["run"] == [1, 3]
+    assert q["from"] == "drums" and q["density"] == 0.875 and q["run"] == [1, 3]
     page.reload()
     page.click("#tabM")
     page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.loops&&p.loops.length===4&&p.loops.every(l=>l._buf)}})()", timeout=60000)
@@ -260,15 +259,15 @@ def test_it_plays_by_gating_one_voice_a_loop_and_is_saved_and_restored(page):
 def test_density_thins_and_fills_in_whole_runs_and_randomize_keeps_it(page):
     sid = add_skipper(page)
     page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.seq=[0,0,1,1,2,2,3,3,0,0,1,1,2,2,3,3];CRATE.mxSave()}})()")
-    page.locator(f'[data-skdens="{sid}"]').fill("0.5")                                            # (a range input: value set, input and change fired)
+    set_dens(page, sid, "0.5")                                            # (a range input: value set, input and change fired)
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].density===0.5")
     s = seq(page, sid)
     assert s.count(-1) == 8 and all(len_ == 2 for _, len_, loop in runs2(s) if loop >= 0)                 # whole runs went, the rest stayed whole
-    page.locator(f'[data-skdens="{sid}"]').fill("1")
+    set_dens(page, sid, "1")
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].density===1")
     s = seq(page, sid)
     assert s.count(-1) == 0 and all(j >= 0 for j in s)
-    page.locator(f'[data-skdens="{sid}"]').fill("0.25")
+    set_dens(page, sid, "0.25")
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].density===0.25")
     assert sum(1 for j in seq(page, sid) if j >= 0) == 4
     page.click(f'[data-skrand="{sid}"]')
@@ -290,7 +289,7 @@ def test_a_row_die_deals_that_loop_alone_and_the_stem_select_deals_them_all(page
     assert seq(page, sid) == s0                                                                    # the sequence stays
     assert page.locator(f'[data-mxrow="{sid}"]').get_attribute("style").endswith("--BASS)")        # the row in the stem's colour
     saved = json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]
-    assert saved["from"] == "bass" and saved["density"] == 0.85 and all("semis" in l for l in saved["loops"])
+    assert saved["from"] == "bass" and saved["density"] == 0.875 and all("semis" in l for l in saved["loops"])
 
 
 def test_the_die_while_playing_leaves_no_voice_behind_at_stop(page):
@@ -319,7 +318,7 @@ def test_a_row_can_be_taken_out_and_the_density_holds(page):
     assert s[0:2] == [0, 0] and s[4:6] == [1, 1] and s[6:8] == [2, 2] and s[8:10] == [0, 0]   # the loops after it moved up
     assert sum(1 for j in s if j >= 0) == 12 and all(j < 3 for j in s)                       # its steps went to the others
     assert page.locator(f'[data-sklane="{sid}"] .mxskr').count() == 3
-    assert page.locator(f'[data-skcount="{sid}"]').input_value() == "3"
+    assert sknum_val(page, "skcount", sid) == "3"
     for _ in range(2):
         page.click(f'[data-skx="{sid}:0"]')
         page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.length<4")
@@ -334,22 +333,22 @@ def settled(page, sid, n, count=4):
 def test_the_length_cuts_every_layer_and_repeats_or_cuts_the_sequence(page):
     sid = add_skipper(page)
     s0 = seq(page, sid)
-    page.select_option(f'[data-sklen="{sid}"]', "2")
+    set_sknum(page, "sklen", sid, 2)
     settled(page, sid, 2)
     assert seq(page, sid) == s0 + s0                                                            # repeated to 2 × 16 steps
     assert page.locator(f'[data-sklane="{sid}"] .mxskc').count() == 4 * 32
-    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.every(l=>l.n===2)") and page.evaluate(f"CRATE.MX.slots['{sid}'].density") == 0.85
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].loops.every(l=>l.n===2)") and page.evaluate(f"CRATE.MX.slots['{sid}'].density") == 0.875
     assert json.loads(page.evaluate("localStorage.getItem('dcStems')"))["slots"][sid]["n"] == 2   # saved
     time.sleep(0.7)
     page.click(f'[data-mxroll="{sid}"]')                                                        # the die keeps the length
     page.wait_for_function(f"(()=>{{const p=CRATE.MX.slots['{sid}'];return p&&p.n===2&&p.loops.length===4&&p.loops.every(l=>l._buf)&&!p._loading&&p.seq.length===32}})()", timeout=60000)
     time.sleep(0.7)
-    page.select_option(f'[data-sklen="{sid}"]', "1")                                            # shorter: the first bar stays
+    set_sknum(page, "sklen", sid, 1)                                            # shorter: the first bar stays
     settled(page, sid, 1)
     assert len(seq(page, sid)) == 16
     page.keyboard.press("Meta+z")                                                               # ⌘Z: the length back
     page.wait_for_function(f"CRATE.MX.slots['{sid}'].n===2 && CRATE.MX.slots['{sid}'].seq.length===32")
-    page.wait_for_function(f"document.querySelector('[data-sklen=\"{sid}\"]')?.value==='2'")
+    page.wait_for_function(f"document.querySelector('[data-sklen=\"{sid}\"]')?.dataset.skix==='1'")
 
 
 def test_speed_doubles_or_halves_every_layer_and_the_die_keeps_it(page):
@@ -444,3 +443,58 @@ def test_an_empty_slicer_deals_four_loops_again(page):
     settled(page, sid, 1)
     assert any(j >= 0 for j in seq(page, sid))                                     # an empty sequence gets a new one
     assert page.evaluate("document.getElementById('toast').hidden||!/fits this tempo/.test(document.getElementById('toast').innerText)")
+
+
+def _centre(page, sel):
+    b = page.locator(sel).bounding_box()
+    return b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+
+
+def test_the_header_layers_length_and_step_are_drag_numbers_not_selects(page):
+    sid = add_skipper(page)
+    for kind in ("sklen", "skcount", "skres"):
+        el = page.locator(f'[data-{kind}="{sid}"]')
+        assert el.evaluate("e=>e.tagName") == "SPAN" and "trnum" in el.get_attribute("class") and el.get_attribute("aria-label") and el.get_attribute("title")
+    assert page.locator(f'[data-skfrom="{sid}"]').evaluate("e=>e.tagName") == "SELECT"          # (the stem stays a menu)
+    if os.environ.get("SHOT_DIR"):
+        page.locator(f'[data-mxrow="{sid}"]').screenshot(path=os.environ["SHOT_DIR"] + "/slicer-header.png")
+    # keyboard: ↓ one layer fewer, as the select did
+    page.locator(f'[data-skcount="{sid}"]').focus()
+    page.keyboard.press("ArrowDown")
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].loops.length===3")
+    assert sknum_val(page, "skcount", sid) == "3"
+    # a drag up on the step: 1/16 to 1/32 (24 px a step)
+    x, y = _centre(page, f'[data-skres="{sid}"]')
+    page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y - 30, steps=6); page.mouse.up()
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].res===32")
+    assert len(seq(page, sid)) == 32
+    # a double-click resets it
+    page.dblclick(f'[data-skres="{sid}"]')
+    page.wait_for_function(f"CRATE.MX.slots['{sid}'].res===16")
+    # typed: length 2 bars
+    set_sknum(page, "sklen", sid, 2)
+    settled(page, sid, 2, 3)
+    assert sknum_val(page, "sklen", sid) == "2"
+
+
+def test_range_sliders_follow_vertical_drag_and_the_keys_still_work(page):
+    sid = add_skipper(page)
+    sel = f'[data-mxdb="{sid}"]'
+    v0 = float(page.locator(sel).input_value())
+    x, y = _centre(page, sel)
+    page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y - 20, steps=8); page.mouse.up()
+    up = float(page.locator(sel).input_value())
+    assert up > v0                                                                                # up: more (200 px is the whole 30 dB range)
+    assert abs((up - v0) - 20 / 200 * 30) < 1.0
+    x, y = _centre(page, sel)
+    page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y + 100, steps=8); page.mouse.up()
+    assert float(page.locator(sel).input_value()) < up                                            # down: less
+    dens = f'[data-v="{sid}:skdens"]'                                                               # (density: the header's drag number, down for less)
+    d0 = dens_val(page, sid)
+    x, y = _centre(page, dens)
+    page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x, y + 40, steps=5); page.mouse.up()
+    assert dens_val(page, sid) < d0
+    page.locator(sel).focus()
+    before = float(page.locator(sel).input_value())
+    page.keyboard.press("ArrowRight")
+    assert float(page.locator(sel).input_value()) > before

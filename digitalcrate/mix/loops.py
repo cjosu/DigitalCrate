@@ -8,8 +8,8 @@ import numpy as np
 from .. import config as C
 from . import core
 from .core import _cache_output
-from .render import clean_pr, half_bar, parse_cut, parse_tune, _pr_at, render
-from .slicetune import SLICE_TUNE_V, pitch_clean, skip_tuned
+from .render import clean_pr, clean_tenv, half_bar, parse_cut, parse_tune, _pr_at, render, transients_loop
+from .slicetune import SLICE_TUNE_V, pitch_clean, rack_pass, skip_conds, skip_cut, skip_feel_on, skip_feel_runs, skip_passes, skip_repeats, skip_track, skip_tuned, skip_vary
 
 
 def _loop_points(path):
@@ -99,6 +99,43 @@ def oneshot_warp(path, key, trim, beats, bpm, semis=0):
     return out
 
 
+def bounce_render(path, bpm, key=None, semis=0.0):
+    """A bounced loop (a library sample the Step Slicer's Bounce to a layer made: kind loop, its bars and key in the
+    library) conformed to the mixer like any stem loop: its bars (4 beats each) exactly at bpm, shifted to the mixer's
+    key by the library's own plan (conform.plan: not a percussion bounce, which has no key) plus semis (your own offset).
+    Its level is the bounce's. A file that is gone, or a sample with no bars: ValueError. -> cached WAV"""
+    import soundfile as sf
+    from ..conform import lookup, plan
+    from ..stretch import signalsmith
+    rel = str(path).lstrip("/")
+    src = C.LIB_ROOT / rel
+    row, shift = lookup(rel)
+    if row is None or not src.is_file() or C.LIB_ROOT.resolve() not in src.resolve().parents:
+        raise ValueError("that bounce is not in the library any more")
+    bars = row.get("bars")
+    if not bars:
+        raise ValueError("that sample is not a bounced loop (it has no bars)")
+    shift_to_key = plan(row, shift, key or None)[0]
+    semis = round(float(semis or 0) + shift_to_key, 2) or 0.0
+    h = hashlib.sha1(f"{rel}|{src.stat().st_mtime}|{bars}|{float(bpm):.3f}|{semis}".encode()).hexdigest()[:16]
+    out = core.CACHE / f"bn-{h}.wav"
+    if out.exists():
+        return out
+    core.CACHE.mkdir(parents=True, exist_ok=True)
+    y, sr = sf.read(str(src), dtype="float32", always_2d=True)
+    y = np.ascontiguousarray(y.T)
+    if y.shape[0] == 1:
+        y = np.repeat(y, 2, 0)
+    y = y[:2]
+    N = int(round(float(bars) * 4 * 60.0 / float(bpm) * sr))
+    if semis or abs(N / max(1, y.shape[1]) - 1) > 1e-4:
+        y = signalsmith(y, float(semis), N / max(1, y.shape[1]))
+    y = y[:, :N] if y.shape[1] >= N else np.pad(y, ((0, 0), (0, N - y.shape[1])))
+    with _cache_output(out) as tmp:
+        sf.write(str(tmp), y.T, sr, subtype="PCM_24")
+    return out
+
+
 def _rk_rand(seed, ps, j, s, salt):
     """A number in [0, 1) fixed by the rack's seed, the pass, the pad and the step (rkRand in studio.js): humanize
     that sounds the same every time round and in the export."""
@@ -123,7 +160,38 @@ def rack_passes(p):
         P = P * m // gcd(P, m)
         if x.get("order") == "shuffle":
             P = P * 4 // gcd(P, 4)
-    return min(P, 6)
+    P = min(P, 6)
+    R = _rack_var(p)
+    if R:   # (Variations: their passes too, slicetune.skip_passes; at most 24 with the takes')
+        vp = skip_passes([c for x in R["pads"] for c in (x["cond"] or [])], R, cyc)
+        P = min(24, P * vp // gcd(P, vp))
+    return P
+
+
+def _rack_var(p):
+    """A rack's Variations as slicetune.rack_pass takes them (rkVar in studio.js): None when it has none (no pad step
+    with a condition, no vary or drift), so a rack without them plays and hashes as before. A step's condition is its
+    pad's (x["cond"][step])."""
+    cyc = 16 * max(1, int(p.get("n") or 1))
+    pads = [{"steps": [int(q) for q in (x or {}).get("steps") or []], "cond": skip_conds((x or {}).get("cond"), cyc),
+             "ok": bool((x or {}).get("sample")) and not (x or {}).get("mute")} for x in p.get("pads") or ()]
+    t = skip_track(p)
+    if not (t["vary"] or t["drift"] or any(x["cond"] for x in pads)):
+        return None
+    return dict(t, cyc=cyc, pads=pads)
+
+
+_RV = {}
+
+
+def _rack_var_hits(R, k):
+    """rack_pass(R, k), kept for the next calls of the same rack and pass (rack_hits asks a step at a time)."""
+    key = (json.dumps(R, sort_keys=True), k)
+    if key not in _RV:
+        if len(_RV) > 256:
+            _RV.clear()
+        _RV[key] = rack_pass(R, k)
+    return _RV[key]
 
 
 def rack_hits(p, k, step, straight=False, groove=None):
@@ -144,16 +212,21 @@ def rack_hits(p, k, step, straight=False, groove=None):
     ps = (c // every) % rack_passes(p)
     swing, human, seed = float(p.get("swing") or 0), float(p.get("human") or 0), int(p.get("seed") or 1)
     out = []
-    for j, x in enumerate(p.get("pads") or ()):
+    pads, R = p.get("pads") or [], _rack_var(p)
+    # with Variations, what this pass plays at s (slicetune.rack_pass): the pad, the pad placed there (-1: a drift's
+    # fill), a stutter; a pad that is not the one placed plays its own sample at the placed hit's strength
+    plan = [(h["j"], h["from"], h["fx"]) for h in _rack_var_hits(R, c // every)[s]] if R else [(j, j, None) for j in range(len(pads))]
+    for j, src, fx in plan:
+        x = pads[j]
         if x.get("mute"):
             continue
         steps = _rk_steps(x, cyc)
-        if s not in steps:
+        if R is None and s not in steps:
             continue
-        vel = {int(a): float(b) for a, b in (x.get("vel") or {}).items()}
+        vel = {int(a): float(b) for a, b in ((pads[src] if src >= 0 else x).get("vel") or {}).items()}
         v = vel.get(s, 1.0)
         nt, w = 1 + len(x.get("takes") or []), 0
-        if nt > 1:
+        if nt > 1 and s in steps:
             pins = [0] * cyc
             for a, b in (x.get("pins") or {}).items():
                 if 0 <= int(a) < cyc:
@@ -166,9 +239,12 @@ def rack_hits(p, k, step, straight=False, groove=None):
             if not straight:
                 dt += (2 * _rk_rand(seed, ps, j, s, 1) - 1) * 0.012 * human
             v = max(0.05, min(1.0, v * (1 + (2 * _rk_rand(seed, ps, j, s, 2) - 1) * 0.15 * human)))
-        if s in {int(q) for q in x.get("flam") or []}:
+        if src == j and s in {int(q) for q in x.get("flam") or []}:
             out.append((j, dt - 0.02, v * 0.45, w, True))
         out.append((j, dt, v, w, False))
+        if fx:   # (a stutter: its repeats through the step, each 0.8 of the one before)
+            for r in range(1, fx["n"]):
+                out.append((j, dt + r * step / fx["n"], v * 0.8 ** r, w, False))
     return out
 
 
@@ -279,6 +355,7 @@ def rack_loop(p, bpm, out, root=None, groove=None):
 
 
 RACK_KEYS = ("n", "every", "swing", "human", "seed", "pads")
+RACK_VARS = ("fill", "vary", "drift", "pseed")   # (the Variations: in a render's key only when set, so a rack without them hashes as before)
 
 
 def _groove_arg(groove):
@@ -293,6 +370,7 @@ def rack_render(p, bpm, groove=None):
     plays the other parts' rendered loops. groove: the mixer's groove (rack_hits). -> the WAV"""
     groove = _groove_arg(groove)
     q = {k: p.get(k) for k in RACK_KEYS}
+    q.update({k: p[k] for k in RACK_VARS if p.get(k)})
     files = sorted({str(x.get("sample")) for x in q.get("pads") or ()} | {str(t) for x in q.get("pads") or () for t in x.get("takes") or ()})
     when = [(_rack_file(f).stat().st_mtime if _rack_file(f) else 0) for f in files]
     h = hashlib.sha1(json.dumps([q, float(bpm), files, when] + ([groove] if groove else []), sort_keys=True,
@@ -372,6 +450,9 @@ def _skip_shape(p):
     n = max(1, int(p.get("n") or 1))
     res = max(1, int(p.get("res") or 16))
     loops = [{k: (x or {}).get(k) for k in ("track", "bar0", "n", "k", "semis", "order")} for x in p.get("loops") or ()]
+    for l, x in zip(loops, p.get("loops") or ()):   # (a bounced layer: its file in the library, in place of the song's bars)
+        if (x or {}).get("bounce"):
+            l["bounce"] = str(x["bounce"])
     for l in loops:   # (the order only when it is one and not the loop's own, so an older part hashes and compares the same)
         o = _skip_order(l.pop("order"), n * res)
         if o:
@@ -379,19 +460,225 @@ def _skip_shape(p):
     return n, res, loops, list(p.get("seq") or ()), str(p.get("from") or "drums")
 
 
+PLENS = (1, 2, 4, 8, 16)   # bars: a melody's own lengths (p.plen)
+
+
+def _skip_plen(p, steps):
+    """The melody's length in steps: p.plen bars (1, 2, 4, 8 or 16) of p's res, else the cycle's (steps)."""
+    try:
+        plen = int(p.get("plen") or 0)
+    except (TypeError, ValueError):
+        plen = 0
+    return plen * max(1, int(p.get("res") or 16)) if plen in PLENS else steps
+
+
 def _skip_melody(p, steps):
-    """A vocals slicer's drawn melody (slicetune): {pitch, pseed, formant} as the part keeps them, cleaned; {} when it
-    has none (another stem, or no step with a note), so a slicer without one hashes and plays as before."""
+    """A vocals slicer's drawn melody (slicetune): {pitch, pseed, formant, plen} as the part keeps them, cleaned; {}
+    when it has none (another stem, or no step with a note), so a slicer without one hashes and plays as before. Its
+    own length (plen bars, the melody running round it while the chops cycle) only when it is not the cycle's."""
     if str(p.get("from") or "drums") != "vocals":
         return {}
-    pitch = pitch_clean(p.get("pitch"), steps)
+    ps = _skip_plen(p, steps)
+    pitch = pitch_clean(p.get("pitch"), ps)
     if not pitch:
         return {}
     try:
         seed = max(1, int(p.get("pseed") or 1))
     except (TypeError, ValueError):
         seed = 1
-    return {"pitch": pitch, "pseed": seed, **({"formant": "move"} if p.get("formant") == "move" else {})}
+    return {"pitch": pitch, "pseed": seed, **({"formant": "move"} if p.get("formant") == "move" else {}),
+            **({"plen": ps // max(1, int(p.get("res") or 16))} if ps != steps else {})}
+
+
+def _skip_vars(p, steps):
+    """A slicer's Variations as the part keeps them, cleaned (slicetune.skip_conds, skip_track): {cond, fill, vary,
+    drift, pseed}, each only when set; {} when none is, so a slicer without them hashes and plays as before."""
+    out = {}
+    cond = skip_conds(p.get("cond"), steps)
+    if cond:
+        out["cond"] = cond
+    t = skip_track(p)
+    out.update({k: t[k] for k in ("fill", "vary", "drift") if t[k]})
+    if out and t["seed"] > 1:
+        out["pseed"] = t["seed"]
+    return out
+
+
+SK_EMPTY_ANY = (-16, 1)   # (the page's SK_EMPTY_ANY: keep them together; vocals have their own rule, below)
+
+
+def skip_empty(y, frm, cyc):
+    """Which of a layer's chops are empty (silent) in its loop y (C, N) as rendered (before its level gain), cyc chops:
+    the page's skEmpty (studio.js), the same arithmetic. 5 ms frames. Vocals: a chop sounds when at least a quarter of
+    its frames are within 16 dB of the loop's loud level (the larger of the level 10% of its frames above -60 dBFS reach
+    and 10 dB under the loudest 1%) and above -60 dBFS. Any other stem: the loop's own level from the samples above
+    -50 dBFS (every 8th), and a chop sounds when at least one frame before its last 4 ms carries more than -16 dB of
+    it. -> [bool] * cyc (True: empty)"""
+    y = np.asarray(y, np.float64)
+    if y.ndim == 1:
+        y = y[None, :]
+    Cn, N = y.shape
+    fl = max(1, int(0.005 * C.SR))        # (220 at 44.1 kHz: the page's Math.floor)
+    if frm == "vocals":
+        nf = N // fl
+        if not nf:
+            return [True] * cyc
+        p = (y[:, :nf * fl] ** 2).mean(0).reshape(nf, fl).mean(1)
+        db = 10 * np.log10(p + 1e-20)
+        live = np.sort(db[db > -60])
+        if not len(live):
+            return [True] * cyc
+        q = lambda r: live[min(len(live) - 1, int(r * len(live)))]
+        thr = max(max(q(0.9), q(0.99) - 10) - 16, -60)
+        out = []
+        for c in range(cyc):
+            f0 = int(np.floor(c * N / cyc + 0.5)) // fl          # (Math.round's half up, as the page)
+            f1 = min(nf, max(f0 + 1, int(np.floor((c + 1) * N / cyc + 0.5)) // fl))
+            out.append(int((db[f0:f1] > thr).sum()) < 0.25 * max(1, f1 - f0))
+        return out
+    a = y[:, ::8]
+    m = np.abs(a) > 10 ** (-50 / 20)
+    if not m.any():
+        return [True] * cyc
+    T, D = SK_EMPTY_ANY
+    thr = max(float((a[m] ** 2).mean()) * 10 ** (T / 10), 1e-6) * fl * Cn
+    e2 = np.concatenate([[0.0], np.cumsum((y ** 2).sum(0))])
+    tail = int(np.floor(0.004 * C.SR + 0.5))
+    out = []
+    for c in range(cyc):
+        a0 = int(np.floor(c * N / cyc + 0.5))
+        e = int(np.floor((c + 1) * N / cyc + 0.5)) - tail     # (not its last 4 ms: faded out at the line)
+        i = np.arange(a0, e - fl + 1, fl)
+        out.append(int(((e2[i + fl] - e2[i]) > thr).sum()) < D if len(i) else True)
+    return out
+
+
+def _feel_arr(v, cyc, ok):
+    if isinstance(v, dict):   # (an array the page's state spread into an object: {"0": .., "1": ..})
+        try:
+            v = [v.get(str(s), v.get(s)) for s in range(cyc)] if all(str(k).isdigit() for k in v) else None
+        except (TypeError, ValueError):
+            v = None
+    if not isinstance(v, (list, tuple)):
+        return None
+    out = []
+    for x in list(v)[:cyc]:
+        try:
+            x = int(x) if x is not None and not isinstance(x, bool) and float(x) == int(x) else None
+        except (TypeError, ValueError):
+            x = None
+        out.append(x if x in ok else None)
+    return out if any(x is not None for x in out) else None
+
+
+def _amt(p, k, lo, hi, d):
+    try:
+        v = float(p.get(k))
+        return max(lo, min(hi, v)) if v == v else d
+    except (TypeError, ValueError):
+        return d
+
+
+def feel_fields(p, cyc):
+    """A chopper's or a slicer's feel (Generate's, the page's STEPGEN.feel) as a render keeps it: acc (accented or not, a
+    value a step of the cycle, or left out) and accAmt (left out at its default, 50). A gate or an octave a part saved
+    before is not read: a hit sounds as long as its note, on its chop's note."""
+    out = {}
+    a = _feel_arr(p.get("acc"), cyc, (0, 1))
+    if a:
+        out["acc"] = a
+    v = _amt(p, "accAmt", 0, 100, 50)
+    if v != 50:
+        out["accAmt"] = v
+    return out
+
+
+# a Vocal Chopper's render, its fields and its clean vocals: filled in by vchop and vclean (after this module in
+# MODULES) as they are imported; stems imports every module, so they are here before anything renders
+VOCAL = {}
+
+
+def _skip_feel(p, steps):
+    """A Step Slicer's feel (Generate's: STEPGEN.feel) as a render keeps it: acc, a value a step of the cycle, and
+    accAmt; {} without accents on its steps (a slicer saved before the feel plays as it did; a gate it saved is not read:
+    a hit sounds as long as its note)."""
+    F = {k: v for k, v in feel_fields(p, steps).items() if k in ("acc", "accAmt")}
+    return F if skip_feel_on(F, steps) else {}
+
+
+def _skip_feel_env(feel, P, steps, total, S, gate):
+    """Each layer's feel over P passes (slicetune.skip_feel_runs on each pass's line, gate): its accent's velocity over
+    each of its runs. -> {layer: gains by sample}"""
+    env = {}
+    for k in range(P):
+        for s0, L, j, vel in skip_feel_runs(gate[k * steps:(k + 1) * steps], feel):
+            e = env.setdefault(j, np.ones(total, np.float32))
+            a, b = int(round((k * steps + s0) * total / S)), int(round((k * steps + s0 + L) * total / S))
+            e[a:b] = vel
+    return env
+
+
+def _skip_varied(out, var, mel, P, seq, loops, frm, n, steps, bpm, key, groove, loop_of, gains, feel=None):
+    """skip_loop with Variations (slicetune.skip_vary) or a melody that changes from pass to pass: P passes of the
+    cycle as one loop, each as the mixer plays it. Each pass each layer plays its chops in that pass's order with that
+    pass's effects (skip_cut), sung to that pass of the melody when there is one (skip_tuned), then gated on the steps it
+    owns that pass (their fades as the page's gate). The empty chops (skip_empty) are those of each loop as rendered.
+    feel (_skip_feel): each run's accent on top, as the page plays it. -> beats"""
+    import soundfile as sf
+    xin = skip_xin(frm)
+    N = int(round(n * 4 * 60.0 / float(bpm) * C.SR))
+    total, S = N * P, steps * P
+    X, XI = max(2, int(round(SKIP_XF * C.SR))), max(2, int(round(xin * C.SR)))
+    up = ((np.arange(XI) + 0.5) / XI).astype(np.float32)
+    down = (1 - (np.arange(X) + 0.5) / X).astype(np.float32)
+    t = skip_track(dict(var, pseed=(mel or {}).get("pseed") or var.get("pseed")))
+    need = bool(var.get("cond") or t["vary"] or t["drift"])
+    layers = []
+    for i, q in enumerate(loops):
+        y = loop_of(i)
+        em = skip_empty(y / gains[i], frm, steps) if need and y is not None and gains.get(i) else None
+        layers.append({"order": q.get("order"), "em": em})
+    V = dict(t, seq=[j if isinstance(j, int) and not isinstance(j, bool) else -1 for j in (seq[:steps] + [-1] * steps)[:steps]],
+             cond=var.get("cond"), layers=layers)
+    gate, Z = [], {}
+    for k in range(P):
+        r = skip_repeats(skip_vary(V, k), V)   # (a repeat: the hit again on the step after it, where that rests)
+        gate += r["seq"]
+        for i in set(j for j in r["seq"] if j >= 0):
+            y = loop_of(i)
+            if y is None:
+                continue
+            order = r["orders"][i] if r["orders"][i] is not None else loops[i].get("order")
+            fx = [f if r["seq"][s] == i else None for s, f in enumerate(r["fx"])]
+            fx = fx if any(fx) else None
+            z = None
+            if mel:
+                z = skip_tuned(y, loops[i], frm, steps, bpm, key, xin, mel["pitch"], mel["pseed"], mel.get("formant", "keep"),
+                               groove=groove, n=k, psteps=len(mel["pitch"]), cut=(order, fx))
+            if z is None:
+                z = skip_cut(y, order, xin, fx) if order or fx else y
+            Z.setdefault(i, {})[k] = z
+    mix = np.zeros((2, total), np.float32)
+    env = _skip_feel_env(feel, P, steps, total, S, gate) if feel else {}
+    for i, by in Z.items():
+        full = np.concatenate([by[k] if k in by else np.zeros((2, N), np.float32) for k in range(P)], axis=1)
+        for s0, L in _gate_runs(gate, i, S):
+            a, b = int(round(s0 * total / S)), int(round((s0 + L) * total / S))
+            idx = np.arange(a, b)
+            n_ = len(idx)
+            if not n_ or n_ > total:
+                continue
+            seg = np.take(full, idx, axis=1, mode="wrap").copy()
+            if L < S:
+                w = np.ones(n_, np.float32)
+                w[:min(XI, n_)] *= up[:min(XI, n_)]
+                w[max(0, n_ - X):] *= down[max(0, X - n_):]
+                seg *= w
+            if i in env:
+                seg *= env[i][idx % total]
+            mix[:, idx % total] += seg
+    sf.write(str(out), np.clip(mix, -1, 1).T, C.SR, subtype="FLOAT")
+    return n * 4 * P
 
 
 def _gate_runs(seq, i, steps):
@@ -421,7 +708,10 @@ def skip_loop(p, bpm, out, groove=None, key=None):
     mixer's groove, which each loop is rendered to (render).
     A vocals slicer with a drawn melody (p's pitch, pseed, formant) has each loop played as the page plays it: its chops
     cut in, sung to the melody's pass 0 in its own register in the key (the mixer's key; else p's "key"), then gated on
-    the steps it owns (slicetune.skip_tuned). -> beats"""
+    the steps it owns (slicetune.skip_tuned). A vocals part is a Vocal Chopper: its own render (vchop.vchop_loop).
+    -> beats"""
+    if str(p.get("from") or "drums") == "vocals":
+        return VOCAL["loop"](p, bpm, out, groove=groove, key=key)
     import soundfile as sf
     n, res, loops, seq, frm = _skip_shape(p)
     beats = n * 4
@@ -432,17 +722,21 @@ def skip_loop(p, bpm, out, groove=None, key=None):
     XI = max(2, int(round(skip_xin(frm) * C.SR)))
     up = ((np.arange(XI) + 0.5) / XI).astype(np.float32)
     down = (1 - (np.arange(X) + 0.5) / X).astype(np.float32)
-    audio = {}
+    audio, gains = {}, {}
     key = key or p.get("key")
+    tv = clean_tenv(p.get("tenv"))   # (Transients: each layer's whole loop shaped before its chops are cut, as the page does)
 
     def loop_of(i):
         if i not in audio:
             y = None
             try:
                 q = loops[i]
-                f = render(q["track"], "drums" if frm == "low" else frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0),
-                           q.get("k") or 1, with_tops=False if frm == "drums" else None,   # (low: the drums without their tops)
-                           groove=groove)
+                if q.get("bounce"):   # (a bounced layer: the bounce, at the tempo and in the key, as it was made)
+                    f = bounce_render(q["bounce"], float(bpm), key)
+                else:
+                    f = render(q["track"], "drums" if frm == "low" else frm, q["bar0"], n, float(bpm), float(q.get("semis") or 0),
+                               q.get("k") or 1, with_tops=False if frm == "drums" else None,   # (low: the drums without their tops)
+                               groove=groove)
                 y, _ = sf.read(str(f), dtype="float32", always_2d=True)
                 y = np.ascontiguousarray(y.T)
                 if y.shape[0] == 1:
@@ -451,13 +745,21 @@ def skip_loop(p, bpm, out, groove=None, key=None):
                 if not y.shape[1]:
                     y = None
                 else:
-                    y = (y * skip_gain(y)).astype(np.float32)   # level-matched with the other loops
+                    gains[i] = skip_gain(y)
+                    y = (y * gains[i]).astype(np.float32)   # level-matched with the other loops
+                    if tv < 100:
+                        y = transients_loop(y, C.SR, tv)
             except (FileNotFoundError, KeyError, OSError, TypeError, ValueError, IndexError, RuntimeError):
                 y = None
             audio[i] = y
         return audio[i]
 
     tuned, mel = {}, _skip_melody(p, steps)
+    var = _skip_vars(p, steps)
+    P = skip_passes(var.get("cond"), skip_track(var), steps, mel.get("pitch")) if var or mel else 1
+    feel = _skip_feel(p, steps)
+    if var or P > 1 or feel:   # (Variations, a melody that changes from pass to pass, or the feel: P passes as one loop)
+        return _skip_varied(out, var, mel, P, seq, loops, frm, n, steps, bpm, key, groove, loop_of, gains, feel)
     for i, q in enumerate(loops):
         if mel and any(not isinstance(j, bool) and j == i for j in seq[:steps]) and loop_of(i) is not None:
             z = skip_tuned(loop_of(i), q, frm, steps, bpm, key, skip_xin(frm), mel["pitch"], mel["pseed"],
@@ -508,6 +810,20 @@ def skip_render(p, bpm, groove=None, key=None):
     mel = _skip_melody(p, n * res)
     if mel:   # (a drawn melody is sung in the key: a slicer without one hashes as before)
         q.update(mel, key=str(key or p.get("key") or ""), tv=SLICE_TUNE_V)
+    elif any(l.get("bounce") for l in loops):   # (a bounced layer is conformed to the key)
+        q["key"] = str(key or p.get("key") or "")
+    var = _skip_vars(p, n * res)   # (Variations: a slicer without them hashes as before)
+    q.update(var)
+    if frm == "vocals":   # (a Vocal Chopper: its chops, its wheel, Tune, and the key every hit is tuned in)
+        q.update(VOCAL["fields"](p), key=str(key or p.get("key") or ""), vc=VOCAL["v"],
+                 clean=VOCAL["clean"](loops, p.get("clean")))   # (the songs it plays clean, resolved once: its name and its render agree)
+    if clean_tenv(p.get("tenv")) < 100 and frm != "vocals":   # (Transients: a slicer without them hashes as before; a chopper has none)
+        q["tenv"] = clean_tenv(p.get("tenv"))
+    if frm != "vocals":   # (the feel: a slicer without it hashes as before)
+        q.update(_skip_feel(p, n * res))
+    P = skip_passes(var.get("cond"), skip_track(var), n * res, mel.get("pitch")) if var or mel else 1
+    if P > 1:   # (the passes it renders as one loop)
+        q["passes"] = P
     h = hashlib.sha1(json.dumps([q, float(bpm)] + ([groove] if groove is not None else []), sort_keys=True,
                                 default=str).encode()).hexdigest()[:16]
     out = core.CACHE / f"sk-{h}.wav"

@@ -171,9 +171,10 @@ def _slopes(tgt, glide, prev_last):
             "glide": [_js_round(g * 1000) / 1000 for g in Gs]}
 
 
-def pitch_resolve(steps, seed, cyc, n, anchor):
+def pitch_resolve(steps, seed, cyc, n, anchor, prev_steps=None):
     """Pass n's targets (slicetune.js resolve): {tgt: a MIDI note a step or None, glide, prev: where the step before
-    the first aimed when the first glides}; None when no step has a target this pass or there is no anchor."""
+    the first aimed when the first glides}; None when no step has a target this pass or there is no anchor.
+    prev_steps: the pass before's steps when they are not these (a melody of its own length: pitch_resolve_at)."""
     steps = pitch_clean(steps, cyc)
     if not steps or anchor is None:
         return None
@@ -183,7 +184,8 @@ def pitch_resolve(steps, seed, cyc, n, anchor):
     if out["tgt"][0] is None or not out["glide"][0] > 0:
         out["prev"] = None
         return out
-    last = _resolve_one(steps, seed, cyc, n - 1, anchor)["tgt"][cyc - 1]
+    before = (pitch_clean(prev_steps, cyc) or [None] * cyc) if prev_steps is not None else steps
+    last = _resolve_one(before, seed, cyc, n - 1, anchor)["tgt"][cyc - 1]
     again = _resolve_one(steps, seed, cyc, n, anchor, last)
     again["prev"] = last
     return again
@@ -217,9 +219,25 @@ def key_root(key):
     return (pc + {"#": 1, "♯": 1, "b": -1, "♭": -1}.get(m[2], 0)) % 12
 
 
+from .render import TUNE_FOLD, contour_fold   # (the register fold lives in render, which tunes Vocals tracks with it)
+
+
+def chop_register(m):
+    """One register for a chop: its prepared contour (MIDI), every voiced frame folded by whole octaves to within 6
+    semitones of the chop's own median, so no stretch of one syllable is tuned an octave from the rest (slicetune.js
+    chopReg)."""
+    out = np.asarray(m, np.float64).copy()
+    v = np.isfinite(out)
+    if v.any():
+        med = float(np.median(out[v]))
+        out[v] = out[v] - 12 * np.array([_js_round((x - med) / 12) for x in out[v]])
+    return out
+
+
 def contour_prep(hz):
-    """Hz a frame -> MIDI a frame (NaN unvoiced), short gaps bridged, a median of three (slicetune.js prep)."""
-    a = _midi(hz)
+    """Hz a frame -> MIDI a frame (NaN unvoiced), each folded into its register (contour_fold), short gaps bridged, a
+    median of three (slicetune.js prep)."""
+    a = contour_fold(_midi(hz))
     n = len(a)
     i = 1
     while i < n:
@@ -254,20 +272,34 @@ def contour_at(m, u):
     return np.where(np.isnan(near), np.nan, out)
 
 
-def contour_reorder(m, hop, sr, N, order):
-    """The contour of a layer re-cut in an order, frame for frame (slicetune.js reorder)."""
-    if not order:
+def contour_reorder(m, hop, sr, N, order, fx=None):
+    """The contour of a layer re-cut in an order, frame for frame (slicetune.js reorder); fx: a pass's effects
+    (skip_vary), a reversed step read backwards, a stuttered one its first 1/n again and again."""
+    if not order and not fx:
         return m
-    cyc, hs = len(order), hop * sr
+    cyc, hs = len(order or fx), hop * sr
     n = int(np.ceil(N / hs)) + 1
     out = np.full(n, np.nan)
     for i in range(n):
         x = min(N - 1, i * hs)
         s = min(cyc - 1, int(np.floor(x * cyc / N)))
-        c = order[s]
+        c = order[s] if order else s
         if c >= 0:
-            out[i] = contour_at(m, [(_js_round(c * N / cyc) + x - _js_round(s * N / cyc)) / hs])[0]
+            a = _js_round(s * N / cyc)
+            dx = _fx_at(fx[s] if fx else None, x - a, _js_round((s + 1) * N / cyc) - a)
+            out[i] = contour_at(m, [(_js_round(c * N / cyc) + dx) / hs])[0]
     return out
+
+
+def _fx_at(f, dx, n):
+    """Where the dx-th sample of an n-sample step reads in its chop under an effect (slicetune.js fxAt)."""
+    st, rv = skip_fx_of(f, "stutter"), bool(skip_fx_of(f, "reverse"))   # (reversed, then stuttered, as skip_cut plays them)
+    at = dx
+    if st:
+        k = st.get("n") or 4
+        seg = max(1, int(np.floor(n / k)))
+        at = dx - min(k - 1, int(np.floor(dx / seg))) * seg
+    return n - 1 - at if rv else at
 
 
 def _ratios(N, sr, m, hop, res):
@@ -281,6 +313,9 @@ def _ratios(N, sr, m, hop, res):
         g = res["glide"][s] or 0
         prev = res["tgt"][s - 1] if s else res.get("prev")
         n = np.arange(a, b)
+        fv = m[max(0, int(np.floor(a / hs))):max(0, min(len(m), int(np.ceil(b / hs))))]
+        fv = fv[np.isfinite(fv)]
+        md = float(np.median(fv)) if len(fv) else None   # (the step's own pitch: its correction is about T - md, never an octave more)
         d = contour_at(m, n / hs)
         x = (n - a) / (b - a)
         tg, w = np.full(len(n), float(T)), np.ones(len(n))
@@ -291,7 +326,14 @@ def _ratios(N, sr, m, hop, res):
             else:
                 w = np.where(ramp, x / g, w)
         ok = np.isfinite(d)
-        c = np.clip(w * (tg - np.where(ok, d, 0)), -TUNE_MAXC, TUNE_MAXC)
+        c = w * (tg - np.where(ok, d, 0))
+        if md is not None:   # (a frame read an octave off the step's own pitch: corrected as the step is, never an octave jump)
+            e = c - w * (tg - md)
+            k = np.floor(e / 12 + 0.5)
+            c = np.where((np.abs(e) > 6) & (k != 0) & (np.abs(e - 12 * k) <= 3), c - 12 * k, c)
+        c = np.clip(c, -TUNE_MAXC, TUNE_MAXC)
+        if md is not None:
+            c = np.clip(c, w * (tg - md) - 6, w * (tg - md) + 6)
         ratio[a:b] = np.where(ok, np.power(2.0, c / 12), 1.0)
         act[a:b] = ok
     return ratio, act
@@ -502,18 +544,20 @@ def skip_reorder(y, order, xin):
     return out
 
 
-def skip_tuned(y, q, frm, steps, bpm, key, xin, pitch, seed=1, mode="keep", groove=None, n=0):
+def skip_tuned(y, q, frm, steps, bpm, key, xin, pitch, seed=1, mode="keep", groove=None, n=0, psteps=None, cut=None):
     """One of a slicer's loops as the mixer plays its pass n when the slicer has a melody: y (2, N), its render; q: the
     loop {track, bar0, n, k, semis, order}; xin: its chops' fade in (loops.skip_xin); pitch, seed, mode: the slicer's
     melody (p.pitch), its seed (p.pseed) and formants ('keep' or 'move', p.formant). Its chops cut in (skip_reorder),
     then sung to the melody in its own register (tune_bake). None when it has nothing to tune (not vocals, no melody, no
-    key, nothing voiced): the caller plays it as before."""
-    if frm != "vocals" or not pitch:
+    key, nothing voiced): the caller plays it as before. psteps: the melody's own length in steps (p.plen; else the
+    cycle's), pass n singing its steps n*steps.. round it (pitch_resolve_at); cut: (order, fx), the pass's chops and
+    effects (skip_vary) in place of the loop's own order."""
+    if frm != "vocals" or not pitch or q.get("bounce"):   # (a bounced layer is audio as it was made: no song's contour to follow)
         return None
     root = key_root(key)
     if root is None:
         return None
-    pitch = pitch_clean(pitch, steps)
+    pitch = pitch_clean(pitch, psteps or steps)
     if not pitch:
         return None
     try:
@@ -521,10 +565,598 @@ def skip_tuned(y, q, frm, steps, bpm, key, xin, pitch, seed=1, mode="keep", groo
                                 q.get("k") or 1, groove=groove)
     except (FileNotFoundError, KeyError, OSError, ValueError):
         return None
-    res = pitch_resolve(pitch, seed, steps, n, pitch_anchor(hz, root))
+    res = pitch_resolve_at(pitch, seed, steps, n, pitch_anchor(hz, root))
     if not res:
         return None
-    order = q.get("order")
-    z = skip_reorder(y, order, xin) if order else y
-    mr = contour_reorder(contour_prep(hz), hop, C.SR, y.shape[1], order)
+    if cut is not None:
+        order, fx = cut
+        z = skip_cut(y, order, xin, fx) if order or fx else y
+        mr = contour_reorder(contour_prep(hz), hop, C.SR, y.shape[1], order, fx)
+    else:
+        order = q.get("order")
+        z = skip_reorder(y, order, xin) if order else y
+        mr = contour_reorder(contour_prep(hz), hop, C.SR, y.shape[1], order)
     return tune_bake(z, C.SR, mr, hop, res, "move" if mode == "move" else "keep")
+
+
+# ---- the melody's own length (slicetune.js win, resolveAt): p.pitch may run longer or shorter than the cycle
+def pitch_win(steps, cyc, n):
+    """Pass n's steps of a melody of its own length: its steps n*cyc .. n*cyc+cyc-1, round it."""
+    P = len(steps) if isinstance(steps, list) else 0
+    if not P:
+        return None
+    if P == cyc:
+        return steps
+    return [steps[(n * cyc + s) % P] or None for s in range(cyc)]
+
+
+def pitch_resolve_at(steps, seed, cyc, n, anchor):
+    P = len(steps) if isinstance(steps, list) else 0
+    if not P:
+        return None
+    if P == cyc:
+        return pitch_resolve(steps, seed, cyc, n, anchor)
+    return pitch_resolve(pitch_win(steps, cyc, n), seed, cyc, n, anchor, pitch_win(steps, cyc, n - 1))
+
+
+# ---- Variations (slicetune.js: draw, cleanCond, conds, trackOf, vary, fxSig, cut, passes), line for line, so the
+# strip and the Live set play the passes the mixer plays. The draw and vary: see THIRD_PARTY_NOTICES.md.
+SKIP_LN = {"chance": 1, "fx": 2, "drift": 3, "rank": 4, "swap": 5, "alt": 16, "vary": 32, "pick": 48, "perm": 64, "fxk": 80}
+SKIP_PLAYS = [(1, 2), (2, 2), (1, 3), (2, 3), (3, 3), (1, 4), (2, 4), (3, 4), (4, 4), (1, 8)]
+SKIP_SCAN = 512
+
+
+def _murmur(x):
+    x &= _M32
+    x ^= x >> 16
+    x = _imul(x, 0x85EBCA6B)
+    x ^= x >> 13
+    x = _imul(x, 0xC2B2AE35)
+    x ^= x >> 16
+    return x & _M32
+
+
+def skip_draw(seed, n, step, lane):
+    """A number in [0, 1) fixed by the seed, the pass, the step and the lane (slicetune.js draw)."""
+    T = int(np.floor(n))
+    i = (int(lane) * 8192 + int(step) + 1) & _M32
+    key = (T & _M32) ^ _imul(((T >> 32) & _M32) ^ 0x85EBCA6B, 0xC2B2AE35)
+    key ^= _imul(i ^ 0x7F4A7C15, 0x9E3779B9)
+    key ^= _imul((int(seed) & _M32) ^ 0x165667B1, 0x27D4EB2D)
+    return _murmur(key & _M32) / 4294967296
+
+
+def skip_cond_clean(c):
+    """A step's condition as saved (slicetune.js cleanCond): None or {w, ab, fx, fw, fxn}."""
+    if not isinstance(c, dict):
+        return None
+    o, w = {}, _chance(c.get("w"))
+    if w != 1:
+        o["w"] = w
+    ab = c.get("ab")
+    if ab in ("fill", "nofill"):
+        o["ab"] = ab
+    elif isinstance(ab, (list, tuple)) and len(ab) >= 2:
+        try:
+            a, b = int(_js_round(float(ab[0]))), int(_js_round(float(ab[1])))
+        except (TypeError, ValueError):
+            a = b = 0
+        if (a, b) in SKIP_PLAYS:
+            o["ab"] = [a, b]
+    if c.get("sw") is not None:   # (Swap chop: on its loops sab, at chance sw, another chop plays the step)
+        sw = _chance(c.get("sw"))
+        if sw > 0:
+            o["sw"] = sw
+            sab = skip_loop_ab_clean(c.get("sab"))
+            if sab is not None:
+                o["sab"] = sab
+    fx, seen = [], set()   # (its effects: one kept as it always was, {fx, fw, fxn, gd}; several as fx: [...])
+    for e in skip_fx_list(c):
+        x = skip_fx_clean(e)
+        if x and skip_fx_key(x) not in seen:
+            seen.add(skip_fx_key(x))
+            fx.append(x)
+    if len(fx) == 1 and "ab" not in fx[0]:
+        o.update(fx[0])
+    elif fx:
+        o["fx"] = fx   # (several, or one with its own plays: a list)
+    return o or None
+
+
+def skip_fx_list(c):
+    """A condition's effects as a list (slicetune.js fxList), one saved alone read as one."""
+    if not c or not c.get("fx"):
+        return []
+    f = c["fx"]
+    return [e for e in f if isinstance(e, dict)] if isinstance(f, list) else [{"fx": f, "fw": c.get("fw"), "fxn": c.get("fxn"), "gd": c.get("gd")}]
+
+
+def skip_ab_clean(v):
+    """A step's plays as saved (slicetune.js cleanAb): "fill" | "nofill" | [a, b] of SKIP_PLAYS, or None (every pass)."""
+    if v in ("fill", "nofill"):
+        return v
+    if isinstance(v, (list, tuple)) and len(v) >= 2:
+        try:
+            a, b = int(_js_round(float(v[0]))), int(_js_round(float(v[1])))
+        except (TypeError, ValueError):
+            return None
+        return [a, b] if (a, b) in SKIP_PLAYS else None
+    return None
+
+
+def skip_ab_on(ab, k, F=0):
+    """Whether plays ab lets pass k play (slicetune.js abOn)."""
+    is_fill = F > 0 and k % F == F - 1
+    if ab == "fill":
+        return is_fill
+    if ab == "nofill":
+        return not is_fill
+    if isinstance(ab, list):
+        return k % ab[1] == ab[0] - 1
+    return True
+
+
+def skip_fx_key(e):
+    """An effect's row (slicetune.js fxKey): a glide up and a glide down apart."""
+    return ("glideup" if (e.get("gd") or 0) > 0 else "glidedown") if e.get("fx") == "glide" else e.get("fx")
+
+
+def skip_loop_ab_clean(v):
+    """An effect's own passes (slicetune.js cleanLoopAb): loop a of every b, 1 <= a <= b <= 8, b >= 2; or a fill rule."""
+    if v in ("fill", "nofill"):
+        return v
+    if isinstance(v, (list, tuple)) and len(v) >= 2:
+        try:
+            a, b = int(_js_round(float(v[0]))), int(_js_round(float(v[1])))
+        except (TypeError, ValueError):
+            return None
+        return [a, b] if 2 <= b <= 8 and 1 <= a <= b else None
+    return None
+
+
+def skip_fx_clean(e):
+    """One effect as saved (slicetune.js cleanFx)."""
+    if not isinstance(e, dict) or e.get("fx") not in ("stutter", "reverse", "glide", "repeat", "pitch"):
+        return None
+    o, fw, ab = {"fx": e["fx"]}, _chance(e.get("fw")), skip_loop_ab_clean(e.get("ab"))
+    if e["fx"] == "pitch":   # (the whole hit that many semitones away)
+        try:
+            g = int(_js_round(float(e.get("ps"))))
+        except (TypeError, ValueError):
+            g = 0
+        o["ps"] = max(-12, min(12, g)) or 12
+    if fw != 1:
+        o["fw"] = fw
+    if ab is not None:
+        o["ab"] = ab   # (its own plays: it comes only on those passes)
+    if e["fx"] == "stutter":
+        try:
+            k = float(e.get("fxn"))
+        except (TypeError, ValueError):
+            k = 0
+        o["fxn"] = int(k) if k in (2, 3, 4) else 4
+    if e["fx"] == "glide":
+        try:
+            g = int(_js_round(float(e.get("gd"))))
+        except (TypeError, ValueError):
+            g = 0
+        o["gd"] = max(-12, min(12, g)) or -7
+    return o
+
+
+def skip_fx_of(f, kind):
+    """A pass's effect of a kind on a step (one, or {"fx": "multi", "list"}), or None (slicetune.js fxOf)."""
+    if not f:
+        return None
+    if f.get("fx") == "multi":
+        return next((x for x in f["list"] if x.get("fx") == kind), None)
+    return f if f.get("fx") == kind else None
+
+
+def skip_fx_without(f, kind):
+    if not f:
+        return None
+    if f.get("fx") != "multi":
+        return None if f.get("fx") == kind else f
+    rest = [x for x in f["list"] if x.get("fx") != kind]
+    return {"fx": "multi", "list": rest} if len(rest) > 1 else (rest[0] if rest else None)
+
+
+def skip_fx_with(f, g):
+    if not f:
+        return g
+    if not g:
+        return f
+    return {"fx": "multi", "list": (f["list"] if f.get("fx") == "multi" else [f]) + (g["list"] if g.get("fx") == "multi" else [g])}
+
+
+def skip_conds(cond, cyc):
+    """A slicer's conditions as saved (cyc steps), or None when no step has one (slicetune.js conds)."""
+    if not isinstance(cond, list):
+        return None
+    out = [skip_cond_clean(cond[s] if s < len(cond) else None) for s in range(cyc)]
+    return out if any(out) else None
+
+
+def _int(v, lo, hi):
+    try:
+        x = int(_js_round(float(v)))
+    except (TypeError, ValueError):
+        x = 0
+    return max(lo, min(hi, x))
+
+
+def skip_track(p):
+    """The track's Variations settings (slicetune.js trackOf): fill 0|2|4|8, vary -100..100, drift 0..50, seed."""
+    try:
+        fill = int(p.get("fill") or 0)
+    except (TypeError, ValueError):
+        fill = 0
+    try:
+        seed = max(1, int(_js_round(float(p.get("pseed") or 1))) or 1)
+    except (TypeError, ValueError):
+        seed = 1
+    return {"fill": fill if fill in (2, 4, 8) else 0, "vary": _int(p.get("vary"), -100, 100),
+            "drift": _int(p.get("drift"), 0, 50), "seed": seed}
+
+
+def skip_step_pass(c, seed, k, key, fill=0):
+    """One step's condition on pass k, knowing nothing of layers (slicetune.js stepPass; a drum rack's pads can use it):
+    -> {plays, fx}. key: the step, or any whole number naming one (its draws are its own)."""
+    if not c:
+        return {"plays": True, "fx": None}
+    F = fill or 0
+    is_fill = F > 0 and k % F == F - 1
+    ab = c.get("ab")
+    if ab == "fill":
+        plays = is_fill
+    elif ab == "nofill":
+        plays = not is_fill
+    elif ab:
+        plays = k % ab[1] == ab[0] - 1
+    else:
+        plays = True
+    if plays and c.get("w") is not None and c["w"] < 1:
+        plays = skip_draw(seed, k, key, SKIP_LN["chance"]) < c["w"]
+    if plays and (c.get("sw") or 0) > 0 and skip_ab_on(c.get("sab"), k, F) and skip_draw(seed, k, key, SKIP_LN["swap"]) < c["sw"]:
+        plays = False   # (Swap chop on its loops)
+    if not plays:
+        return {"plays": False, "fx": None}
+    on = []   # (each effect drawn on its own lane: the first on fx, as one always was)
+    for i, e in enumerate(skip_fx_list(c)):
+        if skip_ab_on(e.get("ab"), k, F) and (e.get("fw") is None or skip_draw(seed, k, key, SKIP_LN["fxk"] + i if i else SKIP_LN["fx"]) < e["fw"]):
+            on.append({"fx": "reverse"} if e["fx"] == "reverse" else {"fx": "glide", "d": e.get("gd") or -7} if e["fx"] == "glide"
+                      else {"fx": "repeat"} if e["fx"] == "repeat" else {"fx": "pitch", "d": e.get("ps") or 12} if e["fx"] == "pitch"
+                      else {"fx": "stutter", "n": e.get("fxn") or 4})
+    return {"plays": True, "fx": {"fx": "multi", "list": on} if len(on) > 1 else (on[0] if on else None)}
+
+
+def skip_alt_order(seed, k, s, L):
+    """The order in which a step's other layers are tried where its own is silent or its chance misses, on pass k: the
+    layers 0..L-1 sorted by their seeded draws (slicetune.js vary's prefs). The first that sounds there plays."""
+    d = [skip_draw(seed, k, s, SKIP_LN["alt"] + x) for x in range(L)]
+    return sorted(range(L), key=lambda x: (d[x], x))
+
+
+def skip_vary(V, k):
+    """Pass k of a slicer (slicetune.js vary): V {seq, cond, layers: [{order, em}], fill, vary, drift, seed} ->
+    {seq, orders, fx}."""
+    seq0 = list(V.get("seq") or [])
+    layers = list(V.get("layers") or [])
+    cyc, L, seed = len(seq0), len(layers), V.get("seed") or 1
+
+    def chop_at(j, s):
+        o = (layers[j] or {}).get("order")
+        return o[s] if o else s
+
+    def ok(j, s):
+        l = layers[j] if 0 <= j < L else None
+        if l is None:
+            return False
+        if l.get("em") is None:
+            return True
+        c = chop_at(j, s)
+        return c >= 0 and not l["em"][c]
+
+    def prefs(s, first=None):
+        q = skip_alt_order(seed, k, s, L)
+        return ([first] + q) if first is not None and first >= 0 else q
+
+    def alt(j, s, pr):
+        for q in pr:
+            if q >= 0 and q != j and ok(q, s):
+                return q
+        return -1
+
+    out = [j if isinstance(j, int) and not isinstance(j, bool) and 0 <= j < L else -1 for j in seq0]
+    if V.get("drift", 0) > 0 and cyc:
+        lit, rests, weak = [], [], [0.0] * cyc
+        s = 0
+        while s < cyc:
+            e = s + 1
+            while e < cyc and out[e] == out[s]:
+                e += 1
+            for i in range(s, e):
+                r = skip_draw(seed, 0, i, SKIP_LN["rank"])
+                weak[i] = (i - s + 1) / (e - s) + 0.3 * r if out[s] >= 0 else r
+            s = e
+        for s in range(cyc):
+            if out[s] >= 0 and ok(out[s], s):
+                lit.append(s)
+            elif out[s] < 0:
+                rests.append(s)
+        h, u = len(lit), skip_draw(seed, k, 0, SKIP_LN["drift"])
+        target = max(0, min(cyc, int(_js_round(h + (2 * u - 1) * V["drift"] / 100 * cyc))))
+        if target < h:
+            lit.sort(key=lambda a: (-weak[a], a))
+            for i in range(h - target):
+                out[lit[i]] = -1
+        elif target > h:
+            rests.sort(key=lambda a: (weak[a], a))
+            room = target - h
+            for s in rests:
+                if room <= 0:
+                    break
+                q = alt(-1, s, prefs(s, out[s - 1] if s else out[cyc - 1]))
+                if q >= 0:
+                    out[s] = q
+                    room -= 1
+    fx, F = [None] * cyc, V.get("fill") or 0
+    cond = V.get("cond")
+    for s in range(cyc):
+        j, c = out[s], cond[s] if cond else None
+        if j < 0 or not c or seq0[s] != j:
+            continue
+        d = skip_step_pass(c, seed, k, s, F)
+        if not d["plays"]:
+            q = alt(j, s, prefs(s))
+            if q >= 0:
+                out[s] = q
+            continue
+        fx[s] = d["fx"]
+    orders, v = [], V.get("vary") or 0
+    for j, l in enumerate(layers):
+        if not v or l is None:
+            orders.append(None)
+            continue
+        em = l.get("em")
+        snd = [c for c in range(cyc) if em is None or not em[c]]
+        if not snd:
+            orders.append(None)
+            continue
+        pr = (v / 100) * (v / 100)
+        o = list(l["order"]) if l.get("order") else list(range(cyc))
+        was = list(o)
+        if v < 0:
+            for s in range(cyc):
+                if out[s] != j:
+                    continue
+                m = k
+                while m >= 1 and m > k - SKIP_SCAN:
+                    if skip_draw(seed, m, s, SKIP_LN["vary"] + j) < pr:
+                        o[s] = snd[int(np.floor(skip_draw(seed, m, s, SKIP_LN["pick"] + j) * len(snd)))]
+                        break
+                    m -= 1
+        else:
+            d = [skip_draw(seed, k, c, SKIP_LN["perm"] + j) for c in snd]
+            perm = [snd[i] for i in sorted(range(len(snd)), key=lambda i: (d[i], i))]
+            i = 0
+            for s in range(cyc):
+                if out[s] == j and (pr >= 1 or skip_draw(seed, k, s, SKIP_LN["vary"] + j) < pr):
+                    o[s] = perm[i % len(perm)]
+                    i += 1
+        orders.append(o if o != was else None)
+    return {"seq": out, "orders": orders, "fx": fx}
+
+
+def rack_pass(R, k):
+    """Pass k of a drum rack (slicetune.js rackPass): R {cyc, pads: [{steps, cond, ok}], fill, vary, drift, seed} ->
+    hits a step: [{j, from, fx}]. Vary and drift are skip_vary's own, the rack seen as one layer whose chops are pads."""
+    cyc, pads, seed = R["cyc"], list(R.get("pads") or []), R.get("seed") or 1
+    n = len(pads)
+    placed = [[] for _ in range(cyc)]
+    for j, x in enumerate(pads):
+        if x and x.get("ok"):
+            for s in x.get("steps") or []:
+                if 0 <= s < cyc and j not in placed[s]:
+                    placed[s].append(j)
+    for a in placed:
+        a.sort()
+    hits = [[{"j": j, "from": j, "fx": None} for j in a] for a in placed]
+    if (R.get("vary") or R.get("drift")) and n and n <= cyc:
+        lead = [a[0] if a else -1 for a in placed]
+        first = next((s for s in range(cyc) if lead[s] >= 0), -1)
+        if first >= 0:
+            for i in range(1, cyc + 1):
+                s = (first + i) % cyc
+                if lead[s] < 0:
+                    lead[s] = lead[(s - 1) % cyc]
+        order = [0 if j < 0 else j for j in lead]
+        em = [not (c < n and pads[c] and pads[c].get("ok")) for c in range(cyc)]
+        r = skip_vary({"seq": [0 if a else -1 for a in placed], "cond": None, "layers": [{"order": order, "em": em}],
+                       "fill": 0, "vary": R.get("vary") or 0, "drift": R.get("drift") or 0, "seed": seed}, k)
+        o = r["orders"][0] or order
+        out = []
+        for s, h in enumerate(hits):
+            if r["seq"][s] < 0:
+                out.append([])
+            elif not h:
+                out.append([{"j": o[s], "from": -1, "fx": None}])
+            elif o[s] == h[0]["j"] or any(x["j"] == o[s] for x in h):
+                out.append(h)
+            else:
+                out.append([{"j": o[s], "from": h[0]["from"], "fx": None}] + h[1:])
+        hits = out
+    res = []
+    for s, h in enumerate(hits):
+        keep = []
+        for x in h:
+            c = (pads[x["from"]].get("cond") or [None] * cyc)[s] if x["from"] >= 0 else None
+            if c:
+                d = skip_step_pass(c, seed, k, x["from"] * 1024 + s, R.get("fill") or 0)
+                x["fx"] = skip_fx_of(d["fx"], "stutter")
+                if not d["plays"]:
+                    continue
+            keep.append(x)
+        res.append(keep)
+    return res
+
+
+def _fx_sig1(f):
+    return "r" if f["fx"] == "reverse" else f"g{f['d']}" if f["fx"] == "glide" else "a" if f["fx"] == "again" else "p" if f["fx"] == "repeat" \
+        else f"q{f['d']}" if f["fx"] == "pitch" else f"s{f['n']}"
+
+
+def skip_fx_sig(fx):
+    return ",".join(("+".join(_fx_sig1(x) for x in f["list"]) if f.get("fx") == "multi" else _fx_sig1(f)) if f else ""
+                    for f in fx) if fx and any(fx) else ""
+
+
+def skip_repeats(r, V=None, held=False):
+    """The repeat effect laid out on a pass (slicetune.js repeats): a hit whose step drew "repeat" plays again, once, on
+    the step right after its run, only where that step rests this pass: the same layer and chop, {"fx": "again"} (a
+    new hit); the hit itself plain."""
+    fx0, cyc = r.get("fx") or [], len(r["seq"])
+    if not any(skip_fx_of(f, "repeat") for f in fx0):
+        return r
+    seq, fx = list(r["seq"]), list(fx0)
+    orders = list(r["orders"]) if r.get("orders") is not None else None
+    own = set()
+    for s in range(cyc):
+        if not skip_fx_of(fx0[s], "repeat"):
+            continue
+        fx[s] = skip_fx_without(fx0[s], "repeat")   # (its other effects stay, and go with the repeat)
+        j = r["seq"][s]
+        if not (isinstance(j, int) and j >= 0):
+            continue
+        e = s
+        while held and e + 1 < cyc and r["seq"][e + 1] == j and not fx0[e + 1]:
+            e += 1
+        t = e + 1
+        if t >= cyc or r["seq"][t] >= 0 or seq[t] >= 0:
+            continue
+        seq[t], fx[t] = j, skip_fx_with({"fx": "again"}, skip_fx_without(fx0[s], "repeat"))
+        if orders is not None and V and V.get("layers") and j < len(V["layers"]) and V["layers"][j] is not None:
+            if j not in own:
+                orders[j] = list(orders[j] or V["layers"][j].get("order") or range(cyc))
+                own.add(j)
+            orders[j][t] = orders[j][s]
+    return dict(r, seq=seq, fx=fx, **({"orders": orders} if orders is not None else {}))
+
+
+def skip_cut(y, order, xin, fx=None):
+    """A layer's loop cut in an order with a pass's effects (slicetune.js cut): y (C, N) one cycle -> the same shape."""
+    N = y.shape[1]
+    cyc = len(order or fx)
+    X, XI, XS = max(2, int(_js_round(0.004 * C.SR))), max(2, int(_js_round(xin * C.SR))), max(2, int(_js_round(0.002 * C.SR)))
+    runs = []
+    for s in range(cyc):
+        c = order[s] if order else s
+        if not c >= 0:
+            continue
+        f = fx[s] if fx else None
+        l = runs[-1] if runs else None
+        if not f and l and not l[3] and l[0] + l[1] == s and (l[2] + l[1]) % cyc == c:
+            l[1] += 1
+        else:
+            runs.append([s, 1, c, f])
+    if len(runs) > 1:
+        f, l = runs[0], runs[-1]
+        if not f[3] and not l[3] and f[0] == 0 and l[0] + l[1] == cyc and (l[2] + l[1]) % cyc == f[2]:
+            runs.pop(0)
+            l[1] += f[1]
+    out = np.zeros_like(y, dtype=np.float32)
+    for s0, L, c0, f in runs:
+        a, b = int(_js_round(s0 * N / cyc)), int(_js_round((s0 + L) * N / cyc))
+        n, src = b - a, int(_js_round(c0 * N / cyc))
+        i = np.arange(n)
+        w = np.ones(n, np.float64)
+        if L < cyc:
+            w = np.where(i < XI, w * (i + 0.5) / XI, w)
+            w = np.where(i >= n - X, w * (n - i - 0.5) / X, w)
+        at = i
+        st, rv = skip_fx_of(f, "stutter"), bool(skip_fx_of(f, "reverse"))   # (reversed, then stuttered)
+        if st:
+            m = st.get("n") or 4
+            seg = max(1, n // m)
+            r = np.minimum(m - 1, i // seg)
+            ii = i - r * seg
+            end = np.where(r < m - 1, seg, n - r * seg)
+            w = w * 0.8 ** r
+            w = np.where((r > 0) & (ii < XS), w * (ii + 0.5) / XS, w)
+            w = np.where(ii >= end - XS, w * (end - ii - 0.5) / XS, w)
+            at = ii
+        if rv:
+            at = n - 1 - at
+        out[:, (a + i) % N] += (y[:, (src + at) % N] * w).astype(np.float32)
+    return out
+
+
+def skip_passes(cond, track, cyc, pitch=None):
+    """How many passes the strip and the Live set render as one loop (slicetune.js passes)."""
+    from math import gcd
+
+    def lcm(a, b):
+        return a // gcd(a, b) * b
+    # (the A:B periods counted as mix/slicer_live.py passes() counts them: b of each [a, b], a from 1; slicer_live sits
+    # outside the layered MODULES, so it is not imported here)
+    P, rnd = 1, bool(track and (track.get("vary") or track.get("drift")))
+    if track and track.get("fill"):
+        P = lcm(P, track["fill"])
+    for c in cond or ():
+        if not c:
+            continue
+        if isinstance(c.get("ab"), list):
+            P = lcm(P, c["ab"][1])
+        if (c.get("w") is not None and c["w"] < 1) or c.get("fx") or c.get("sw"):
+            rnd = True
+        if isinstance(c.get("sab"), list):
+            P = lcm(P, c["sab"][1])
+        elif c.get("sab") and track and track.get("fill"):
+            P = lcm(P, track["fill"])
+        for e in skip_fx_list(c):   # (an effect's own plays)
+            if isinstance(e.get("ab"), list):
+                P = lcm(P, e["ab"][1])
+            elif e.get("ab") and track and track.get("fill"):
+                P = lcm(P, track["fill"])
+    for st in pitch or ():
+        if st and ((st.get("w") is not None and st["w"] < 1) or st.get("alts")):
+            rnd = True
+    if rnd:
+        P = lcm(P, 2)
+    P = min(8, P)
+    ps = len(pitch) if isinstance(pitch, list) else 0
+    return lcm(P, lcm(ps, cyc) // cyc) if ps and ps != cyc and cyc else P
+
+
+def _feel_amt(F, k, lo, hi, d):
+    try:
+        v = float(F.get(k))
+    except (TypeError, ValueError):
+        return d
+    return max(lo, min(hi, v)) if v == v else d
+
+
+def skip_feel_on(F, cyc):
+    """Whether a slicer has the feel (static/slicetune.js feelOn): an accent or not a step of the cycle."""
+    F = F or {}
+    return isinstance(F.get("acc"), (list, tuple)) and len(F["acc"]) == cyc
+
+
+def skip_feel_runs(seq, F):
+    """A Step Slicer's feel on a pass's line (static/slicetune.js feelRuns): its runs of one layer within the cycle, each
+    as long as it is (its note's length) at its first step's accent. -> [[first step, steps, layer, velocity]]; [] without
+    the feel."""
+    cyc, out = len(seq), []
+    F = F or {}
+    if not skip_feel_on(F, cyc):
+        return out
+    A, a = F["acc"], _feel_amt(F, "accAmt", 0, 100, 50) / 100
+    for s, j in enumerate(seq):
+        if isinstance(j, bool) or not isinstance(j, int) or j < 0:
+            continue
+        if out and out[-1][2] == j and out[-1][0] + out[-1][1] == s:
+            out[-1][1] += 1
+            continue
+        out.append([s, 1, j, ((100 + 27 * a) if A[s] else (100 - 60 * a)) / 100])
+    return out

@@ -82,6 +82,8 @@ def _skip_plays(p):
     if not _is_skip(p):
         return False
     loops, seq = p["loops"], p.get("seq") or []
+    if p.get("from") == "vocals":   # (a Vocal Chopper: its steps play chops, one of its loops' material being there)
+        return any(loops) and any(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in seq)
     return any(isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(loops) and loops[i] for i in seq)
 
 
@@ -89,7 +91,29 @@ def _skip_sig(p):
     loops = [[x.get("track"), x.get("bar0"), x.get("n"), _or(x.get("k"), 1), _or(x.get("semis"), 0)] + ([x["order"]] if x.get("order") else [])
              for x in (y or {} for y in p["loops"])]
     mel = [["pitch", p.get("pitch"), _or(p.get("pseed"), 1), _or(p.get("formant"), "keep")]] if p.get("pitch") else []   # (a drawn melody: other audio)
-    return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)] + mel, sort_keys=True)
+    v = _skip_vsig(p)
+    vc = []
+    if p.get("from") == "vocals":   # (a Vocal Chopper: its chops, wheel and Tune are other audio)
+        from .vchop import chopper_fields
+        vc = [["vchop", chopper_fields(p)]] + ([["clean", False]] if p.get("clean") is False else [])   # (its songs as they are, not cleaned: other audio)
+    return json.dumps([_or(p.get("from"), "drums"), loops, _or(p.get("seq"), []), _or(p.get("res"), 16), _or(p.get("n"), 1)] + mel
+                      + ([["vary", v]] if v else []) + vc, sort_keys=True)
+
+
+def _skip_vsig(p):
+    """A slicer's Variations and its melody's own length as a signature's part (the page's skVarSig), None when none."""
+    from .loops import PLENS, _skip_vars
+    from .slicetune import skip_track
+    try:
+        n, res = max(1, int(p.get("n") or 1)), max(1, int(p.get("res") or 16))
+        plen = int(p.get("plen") or 0)
+    except (TypeError, ValueError):
+        return None
+    v = _skip_vars(p, n * res)
+    plen = plen if plen in PLENS and plen != n else 0
+    if not (v or plen):
+        return None
+    return [v.get("cond"), v.get("fill", 0), v.get("vary", 0), v.get("drift", 0), skip_track(p)["seed"], plen]
 
 
 def _is_shot(p):
@@ -107,7 +131,7 @@ def audible(p):
 
 
 def _rack_more(x):
-    keys = ("label", "flam", "tune", "start", "end", "decay", "choke", "takes", "pins", "order", "seed")
+    keys = ("label", "flam", "tune", "start", "end", "decay", "choke", "takes", "pins", "order", "seed", "cond")
     def kept(v):   # (as the page's filter: null, "", the number 0 and an empty list or object are left out; false is kept)
         if v is None or v == "" and isinstance(v, str):
             return False
@@ -120,7 +144,8 @@ def _rack_more(x):
 def _rack_sig(p):
     return json.dumps([_or(p.get("n"), 1), _or(p.get("every"), 1), _or(p.get("swing"), 0), _or(p.get("human"), 0), _or(p.get("seed"), 1),
                        [[x.get("sample"), _or(x.get("steps"), []), _or(x.get("vel"), {}), _or(x.get("db"), 0), _js(x.get("mute")), *_rack_more(x)]
-                        for x in p["pads"]]], sort_keys=True)
+                        for x in p["pads"]]] + ([["vary", [_or(p.get(k), 0) for k in ("fill", "vary", "drift", "pseed")]]]
+                                                 if any(p.get(k) for k in ("fill", "vary", "drift")) else []), sort_keys=True)
 
 
 def _harm_amt(p):
@@ -183,7 +208,7 @@ def same_audio(a, b):
     if _is_shot(a) or _is_shot(b):
         return audible(a) and audible(b) and _is_shot(a) and _is_shot(b) and a.get("stem") == b.get("stem") and part_sig(a) == part_sig(b)
     if _is_skip(a) or _is_skip(b):
-        return audible(a) and audible(b) and _is_skip(a) and _is_skip(b) and _skip_sig(a) == _skip_sig(b)
+        return audible(a) and audible(b) and _is_skip(a) and _is_skip(b) and _skip_sig(a) == _skip_sig(b) and _tenv(a.get("tenv")) == _tenv(b.get("tenv"))
     if _is_rack(a) or _is_rack(b):
         return audible(a) and audible(b) and _is_rack(a) and _is_rack(b) and _rack_sig(a) == _rack_sig(b)
     semis = lambda p: _num(p.get("off")) + _num(p.get("ct")) / 100

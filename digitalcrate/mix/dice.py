@@ -144,7 +144,8 @@ def best_k(m, bpm, stem):
     return (k, r) if lo <= r <= hi else None
 
 
-def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others=None, tgt=None, off=0, ct=None, con=None):
+def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others=None, tgt=None, off=0, ct=None, con=None,
+             free_tempo=False):
     """[active, -|log stretch|, -|semitones|, harmony fit, like - dislike sound, still] of a candidate part here.
     tgt: stem_target() for this slot and length (worked out here when not given). off, ct: the semitones and cents a
     part already in the slot is played at (its takes, what is logged of it): shifted and fitted where it sounds; a
@@ -182,13 +183,13 @@ def features(stem, m, bar0, n, state, lib, taste, target, k=1, slot=None, others
         e = _emb(m["track"], stem)
         snd = (float(e @ like) if like is not None else 0.0) - (float(e @ dis) if dis is not None else 0.0)
     st = still(m, bar0, n, k) if stem in ("bass", "other") else 0.5  # a moving vocal line is fine; drums have none
-    x = [act, -abs(float(np.log(ratio))) - (0.05 if k != 1 else 0.0), -abs(semis + off),
+    x = [act, 0.0 if free_tempo else -abs(float(np.log(ratio))) - (0.05 if k != 1 else 0.0), -abs(semis + off),   # (free_tempo: a Vocal Chopper's, its tempo no matter)
          float(np.mean(fits)) if fits else 0.5, snd, st]
     return x, semis, ratio
 
 
 def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_tempo=False, slot=None, per=4, plus=None,
-                off=0, ct=None, con=None, tgt=None):
+                off=0, ct=None, con=None, tgt=None, free_tempo=False):
     """Scored candidate parts: per song its four most active stretches (on 4-bar phrases), each also tried starting
     1-3 bars later when there's harmony to fit (the chords may line up better a bar or two on). plus(stem, track,
     bar0, n) -> (taste term, penalty), added to each part's score (scoring()).
@@ -215,7 +216,7 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
     for tid, m in lib.items():
         if stem not in m["stems"] or tid in skip or (only is not None and tid != only):
             continue
-        kr = best_k(m, state.get("bpm") or m["bpm"], stem)
+        kr = (1, None) if free_tempo else best_k(m, state.get("bpm") or m["bpm"], stem)   # (a Vocal Chopper: its own bars, any tempo)
         if kr is None:
             if not any_tempo:
                 continue
@@ -238,7 +239,8 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
             for sh in (range(0, min(4, step)) if ctx else (0,)):
                 if b + sh + ns > nb:
                     break
-                x, semis, _ = features(stem, m, b + sh, n, state, lib, taste, target, k, slot, others, tgt, off, ct, con)
+                x, semis, _ = features(stem, m, b + sh, n, state, lib, taste, target, k, slot, others, tgt, off, ct, con,
+                                       free_tempo)
                 sc = float(w @ np.array(x)) - 0.02 * sh  # the phrase start, unless a later bar clearly fits better
                 t_ = 0.0
                 if plus is not None:
@@ -251,7 +253,7 @@ def _candidates(stem, state, lib, taste, target, w, n, skip, only=None, any_temp
     return cands
 
 
-def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=None, fav=False):
+def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=None, fav=False, free_tempo=False):
     """A part of this stem for a slot (slot: its id; the stem's name when left out): scored against what the other
     slots play, drawn from the best with some randomness. track: from this song (you chose it): its best-fitting
     bars, whatever its tempo.
@@ -275,7 +277,7 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
     tgt = stem_target(state, n, slot, lib, con) if stem in PITCHED else None  # (worked out once: every pass shares it)
     if track is not None:
         cands = _candidates(stem, state, lib, taste, target, w, n, set(), only=int(track), any_tempo=True, slot=slot,
-                            plus=plus, con=con, tgt=tgt)
+                            plus=plus, con=con, tgt=tgt, free_tempo=free_tempo)
     else:
         # a part from a song that's already playing in another slot wouldn't be recombining: only if nothing else fits
         playing = {int(p["track"]) for sid, _, p in _parts(state, lib) if sid != slot}
@@ -283,11 +285,11 @@ def pick(stem, state, avoid=(), n=None, rng=None, track=None, slot=None, rec=Non
         offer = sum(stem in m["stems"] and t not in out for t, m in lib.items())
         avoid = [int(t) for t in avoid if isinstance(t, int) or (isinstance(t, str) and t.isdigit())][-max(2, offer // 4):]  # (a slot once a one-shot track remembers sample paths: not songs)
         cands = _candidates(stem, state, lib, taste, target, w, n, set(avoid) | playing | {cur.get("track")} | out,
-                            slot=slot, plus=plus, con=con, tgt=tgt)
+                            slot=slot, plus=plus, con=con, tgt=tgt, free_tempo=free_tempo)
         relaxed = not cands
         if relaxed:
             cands = _candidates(stem, state, lib, taste, target, w, n, {cur.get("track")} | out, slot=slot, plus=plus,
-                                con=con, tgt=tgt)
+                                con=con, tgt=tgt, free_tempo=free_tempo)
     if not cands:
         return None
     cands.sort(key=lambda c: -c[0])

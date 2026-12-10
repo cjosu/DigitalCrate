@@ -153,6 +153,9 @@ def _rough_tops(drums):
     return {"hh": sosfiltfilt(butter(4, 6000, fs=C.SR, btype="highpass", output="sos"), drums, axis=1).astype(np.float32)}
 
 
+ON_PREPARED = []  # f(track id, meta), called after a song is prepared; added by the modules after this one (render)
+
+
 def prepare_track(con, row, separate=True, have=None):
     """Separate one song and keep its stems (FLAC) and meta. Returns the meta, or None if it can't be used (no steady
     4/4 found: nothing to line up).
@@ -221,6 +224,11 @@ def prepare_track(con, row, separate=True, have=None):
             meta = make_chords(row["id"]) or meta
         except ImportError:
             pass
+    for hook in ON_PREPARED:  # later modules' work on a freshly prepared song (render: the vocals' pitch, so a Tune never waits)
+        try:
+            hook(row["id"], meta)
+        except Exception as e:
+            print(f"    {getattr(hook, '__name__', 'hook')} failed: {str(e)[:100]}", flush=True)
     return meta
 
 

@@ -217,7 +217,12 @@ def segments(rel, n=16, min_len=0.08):
     return [(a / C.SR, e / C.SR) for a, e in _segs(y, n, min_len)]
 
 
-def _segs(y, n, min_len):
+def _segs(y, n, min_len, voice=False):
+    """Where y (2, N) is cut: [[start, end] in samples], at most n, in order. At its onsets (a drum loop's hits), the
+    shortest merged into a neighbour until each is min_len long. voice: a vocal (_vsegs): None while its pitch is not
+    tracked yet, else (seconds a frame, f0 in Hz a frame from y's start, 0 unvoiced)."""
+    if voice is not False:
+        return _vsegs(y, n, min_len, voice)
     import librosa
     sr = C.SR
     on = librosa.onset.onset_detect(y=y.mean(0), sr=sr, hop_length=256, backtrack=True, units="samples").tolist()
@@ -230,6 +235,192 @@ def _segs(y, n, min_len):
         a, c = min(k, j), max(k, j)
         segs[a:c + 1] = [[segs[a][0], segs[c][1]]]
     return segs
+
+
+# A vocal's chops: syllables and words. The voice is where the pitch tracker hears a note (voiced frames); a run of
+# them is a syllable or a word sung legato, a gap between runs a consonant, a breath or a rest.
+V_GAP = 0.06    # s: an unvoiced gap this short inside a run is bridged (a consonant mid-word, a tracker dropout)
+V_MIN = 0.06    # s: a voiced run shorter than this is not a sung sound (a click heard as a note)
+V_LEAD = 0.12   # s: a run starts on the onset up to this long before its voice (the consonant before the vowel)
+V_SYL = 0.12    # s: an onset inside a run splits it (a new syllable sung legato) when this far from both its ends
+V_TAIL = 0.04   # s: a chop rings on this long after its voice stops (never into the next chop)
+V_FLOOR = 30.0  # dB under the loudest chop: a quieter one is silence (a breath, bleed) and dropped
+V_SPLIT = 0.5   # an onset inside a run splits it when at least this share of the mean onset strength (a new syllable)
+
+
+def _vsegs(y, n, min_len, voice):
+    """A vocal's chops: [[start, end] in samples], at most n, in order, the silence between them left out. voice:
+    (seconds a frame, f0 in Hz a frame, 0 unvoiced): cut at its voiced runs (gaps up to V_GAP bridged), each run's
+    start moved back to the onset just before it, a run split again at a strong onset inside it (a legato syllable).
+    None (not tracked yet): at the onsets, each piece's silent tail cut off. Either way silent pieces are dropped
+    (V_FLOOR), and the shortest merged into its nearer neighbour until there are n and each is min_len long."""
+    import librosa
+    sr, N = C.SR, y.shape[1]
+    m = y.mean(0)
+    env = librosa.onset.onset_strength(y=m, sr=sr, hop_length=256)
+    on = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=256, backtrack=True, units="samples").tolist()
+    peaks = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=256, units="frames").tolist()
+    strong = V_SPLIT * env[peaks].mean() if peaks else 0  # (an onset inside a run splits it only when this strong at least)
+    hit = {o: env[p] for o, p in zip(on, peaks)} if len(on) == len(peaks) else {o: strong for o in on}
+    segs = []
+    if voice is not None and np.any(np.asarray(voice[1]) > 0):
+        hop, f0 = voice
+        v = np.asarray(f0) > 0
+        edge = np.flatnonzero(np.diff(np.r_[0, v.astype(np.int8), 0]))
+        runs = []
+        for a, b in zip(edge[::2], edge[1::2]):
+            if runs and (a - runs[-1][1]) * hop <= V_GAP:
+                runs[-1][1] = b
+            else:
+                runs.append([a, b])
+        last = 0
+        for a, b in runs:
+            if (b - a) * hop < V_MIN:
+                continue
+            s, e = int(a * hop * sr), min(N, int(b * hop * sr))
+            if s >= N:
+                break
+            lead = [o for o in on if max(last, s - V_LEAD * sr) <= o <= s + 0.03 * sr]
+            s = min(lead) if lead else s
+            cuts = [o for o in on if s + V_SYL * sr < o < e - V_SYL * sr and hit.get(o, 0) >= strong]
+            pts = [s] + cuts + [e]
+            segs += [[pts[i], pts[i + 1]] for i in range(len(pts) - 1)]
+            last = e
+        for i, g in enumerate(segs):  # (a little ring after the voice, never into the next chop)
+            g[1] = min(segs[i + 1][0] if i + 1 < len(segs) else N, g[1] + int(V_TAIL * sr))
+    else:
+        b = sorted(set([0] + [o for o in on if o > 0] + [N]))
+        segs = [[a, e] for a, e in zip(b[:-1], b[1:]) if e > a]
+        frame = int(0.01 * sr)
+        for g in segs:  # (its silent tail cut off: a chop ends where its sound does)
+            z = np.abs(m[g[0]:g[1]])
+            lvl = np.array([z[i:i + frame].max() for i in range(0, len(z), frame)]) if len(z) else np.zeros(0)
+            loud = np.flatnonzero(lvl > (lvl.max() if len(lvl) else 0) * 10 ** (-40 / 20))
+            if len(loud):
+                g[1] = min(g[1], g[0] + (int(loud[-1]) + 1) * frame + int(V_TAIL * sr))
+    segs = [g for g in segs if g[1] > g[0]]
+    if segs:  # silent pieces dropped
+        rms = np.array([10 * np.log10(np.mean(m[a:e] ** 2) + 1e-12) for a, e in segs])
+        segs = [g for g, r in zip(segs, rms) if r >= rms.max() - V_FLOOR]
+    while len(segs) > 1 and (len(segs) > n or any(e - a < min_len * sr for a, e in segs)):
+        k = int(np.argmin([e - a for a, e in segs]))
+        gap = lambda i: segs[i + 1][0] - segs[i][1]  # (the silence between chop i and the next)
+        j = k - 1 if k == len(segs) - 1 or (k > 0 and gap(k - 1) <= gap(k)) else k + 1
+        a, c = min(k, j), max(k, j)
+        segs[a:c + 1] = [[segs[a][0], segs[c][1]]]
+    return segs
+
+
+def seg_notes(segs, voice, sr=C.SR):
+    """Each chop's sung note: the median of its voiced frames as a MIDI note (a float, to the cent), None where it
+    has too few (an unpitched chop, a consonant) or no contour. segs in samples; voice as _vsegs."""
+    if voice is None:
+        return [None] * len(segs)
+    hop, f0 = voice
+    f0 = np.asarray(f0)
+    out = []
+    for a, e in segs:
+        z = f0[int(a / sr / hop):int(np.ceil(e / sr / hop))]
+        z = z[z > 0]
+        out.append(round(float(np.median(69 + 12 * np.log2(z / 440.0))), 2) if len(z) >= 3 else None)
+    return out
+
+
+SCALES = {"major": (0, 2, 4, 5, 7, 9, 11), "minor": (0, 2, 3, 5, 7, 8, 10)}  # (studio.js MD_SCALES)
+
+
+def key_tune(note, key):
+    """A chop's tune to the key: the semitones (to the cent) from its sung note (MIDI, a float) to the nearest note of
+    the key's scale, the lower on a tie. None without a note or a key it can read. studio.js rkTuneTo is the same."""
+    from .conform import parse_key
+    if note is None:
+        return None
+    try:
+        pc, sc = parse_key(str(key or ""))
+    except ValueError:
+        return None
+    lo = int(np.floor(note)) - 2
+    best = min((k for k in range(lo, lo + 6) if (k - pc) % 12 in SCALES[sc]), key=lambda k: (abs(k - note), k))
+    return round(best - note, 2)
+
+
+def _file_contour(rel):
+    """A library vocal's pitch (retune.fast_track, as render.contour tracks a song's stem), tracked once and kept in
+    _data/chops (made again when the file changes). -> (seconds a frame, f0 in Hz with 0 unvoiced)"""
+    import hashlib
+    from scipy.signal import resample_poly
+    from . import retune
+    f = C.LIB_ROOT / rel
+    st = f.stat()
+    out = C.DATA_DIR / "chops" / f"f0-{hashlib.sha1(f'{rel}|{st.st_mtime_ns}|{st.st_size}'.encode()).hexdigest()[:16]}.npy"
+    hop = 256 / (C.SR // 2)
+    try:
+        return hop, np.load(out)
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    from .edit import _load
+    m = resample_poly(_load(rel).mean(0), 1, 2)
+    hop, f0 = retune.fast_track(m)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp.npy")
+    np.save(tmp, f0)
+    tmp.replace(out)
+    return hop, f0
+
+
+def stem_part(track, bar0, bars, stem="vocals"):
+    """A song's bars of a stem, as it is (its own tempo and pitch), cut once into _data/chops so a rack can play and
+    export it as a library file. -> (path relative to the library, its start in the song s, its end s, the song's meta)"""
+    from .mix import core
+    from .mix.prep import library
+    m = library()[int(track)]
+    bt = m["bars"]
+    nb = len(bt) - 1
+    bars = max(1, min(int(bars), nb))
+    bar0 = max(0.0, min(float(bar0), nb - bars))
+    a, b = (float(np.interp(x, np.arange(len(bt)), bt)) for x in (bar0, bar0 + bars))
+    source = core.DIR / f"t{int(track)}" / f"{stem}.flac"
+    out = C.DATA_DIR / "chops" / f"t{int(track)}-{stem}-{bar0:g}-{bars}.wav"
+    if not out.exists() or out.stat().st_mtime_ns < source.stat().st_mtime_ns:
+        info = sf.info(str(source))
+        y, sr = sf.read(str(source), start=int(a * info.samplerate), frames=int((b - a) * info.samplerate),
+                        dtype="float32", always_2d=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.stem + ".tmp.wav")
+        sf.write(str(tmp), y, sr, subtype="PCM_16")
+        tmp.replace(out)
+    return out.relative_to(C.LIB_ROOT).as_posix(), a, b, m, bars
+
+
+def vocal_slices(rel=None, track=None, bar0=0, bars=1, n=16, min_len=0.08, key=None):
+    """A vocal chopped into pads: a library sample (rel) or a song's bars of its Vocals stem (track, bar0, bars, cut
+    into _data/chops by stem_part). Cut at its syllables and words (_vsegs) from its pitch contour: a song's, tracked
+    once a song (render.contour); a sample's, tracked here and kept (_file_contour). A song's contour not tracked yet:
+    it is started in the background and the chops are cut at the onsets for now (pending). -> {path, slices: [[start s,
+    end s]], notes: [each chop's sung MIDI note or None], tunes: [each one's tune to the key (key_tune) or None], by:
+    "voice" | "onsets", pending, and for a song: bpm (its bars' own tempo), bars, artist, title}"""
+    from .edit import _load
+    out = {}
+    if track is not None:
+        from .mix import render as R
+        rel, a, b, m, bars = stem_part(track, bar0, bars)
+        out.update(bars=bars, bpm=round(240.0 * bars / (b - a), 3),
+                   artist=m.get("artist") or "", title=m.get("title") or "")
+        voice = None
+        if R.contour_ready(int(track)):
+            hop, f0 = R.contour(int(track))
+            voice = (hop, f0[int(a / hop):int(np.ceil(b / hop))])
+        else:
+            out["pending"] = R.contour_start(int(track))
+    else:
+        voice = _file_contour(rel)
+    y = _load(rel)
+    segs = _segs(y, n, min_len, voice)
+    notes = seg_notes(segs, voice)
+    out.update(path=rel, slices=[[round(s / C.SR, 4), round(e / C.SR, 4)] for s, e in segs], notes=notes,
+               tunes=[key_tune(x, key) for x in notes], pending=bool(out.get("pending")),
+               by="voice" if voice is not None and np.any(np.asarray(voice[1]) > 0) else "onsets")
+    return out
 
 
 def chops(rel, n=16, min_len=0.08):

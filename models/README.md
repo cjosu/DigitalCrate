@@ -6,6 +6,8 @@ Weights are not part of the repo. Most download themselves on first use.
 |---|---|---|---|
 | Demucs `htdemucs_ft` (fine-tuned; `htdemucs` before 2026-11) | drums / bass / other / vocals stems | automatic (torch hub cache) | MIT |
 | MelBand RoFormer (Kim) `vocals_mel_band_roformer.ckpt`, `mel_band_roformer_kim_ft2_bleedless_unwa.ckpt` | cleaner vocals (`--vocals roformer|bleedless`) | automatic via audio-separator into `models/` | see model card |
+| MelBand RoFormer Karaoke (aufr33 & viperx) `mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt` | a Vocal Chopper's clean vocals: the lead alone, backing voices out | automatic via audio-separator into `models/` | none stated (UVR's model repository) |
+| UVR-DeEcho-DeReverb (FoxJoy) `UVR-DeEcho-DeReverb.pth` | a Vocal Chopper's clean vocals: then reverb and echo off | automatic via audio-separator into `models/` | none stated (UVR's model repository) |
 | MDX23C DrumSep `MDX23C-DrumSep-aufr33-jarredou.ckpt` | labeling drum hits (kick/snare/hats…) | automatic via audio-separator into `models/` | see model card |
 | LAION CLAP `larger_clap_music_and_speech` | every sound/text embedding: search, galaxy, taste, compatibility | automatic (Hugging Face cache) | Apache-2.0 |
 | Spotify basic-pitch | audio → MIDI | ships with the package | Apache-2.0 |

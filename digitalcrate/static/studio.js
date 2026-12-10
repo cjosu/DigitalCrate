@@ -1737,8 +1737,9 @@ drawProj();if(PROJ.link)linkPoll();render();
 // Pads/keys also play the chop pads when those are open (the first learned "pad 1" note and the 15 above it).
 const MIDI_NOTES=['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'];
 const MIDI_ACTIONS=[['play','play / stop the selected sample'],['next','next sample (and play it)'],['prev','previous sample (and play it)'],
- ['star','★ favourite'],['nope','✕ not for me (and go to the next)'],['pad1','chop pad 1 (pads 2–16 follow on the next notes)']];
-const MIDI={map:(()=>{try{return JSON.parse(localStorage.getItem('midiMap')||'null')}catch(e){return null}})()||{play:'n:36',next:'n:37',prev:'n:38',star:'n:39',nope:'n:40',pad1:'n:44'},
+ ['star','★ favourite'],['nope','✕ not for me (and go to the next)'],['pad1','first chop: the chop pads and a Vocal Chopper\'s chops (the next ones follow on the next notes)'],
+ ['pknob','Vocal Chopper wheel (the mod wheel, CC 1, or any knob or fader; pitch bend turns it too)']];
+const MIDI={map:(()=>{try{return JSON.parse(localStorage.getItem('midiMap')||'null')}catch(e){return null}})()||{play:'n:36',next:'n:37',prev:'n:38',star:'n:39',nope:'n:40',pad1:'n:44',pknob:'cc:1'},
  learn:null,inputs:[],status:'',last:''};
 function midiSave(){try{localStorage.setItem('midiMap',JSON.stringify(MIDI.map))}catch(e){}}
 function midiRows(){return [...document.querySelectorAll('#list .row')]}
@@ -1752,6 +1753,12 @@ function midiDo(a,k){const i=st.sel;
  if(a==='nope'){toggleDislike(s[F.path],s[F.id]);midiStep(1);return}
  if(a==='pad'&&typeof padHit==='function'&&PADS.i!=null&&!$('pads').hidden)padHit(k)}
 function midiMsg(e){const [st0,d1,d2]=e.data,type=st0&0xf0;let id=null;
+ // the Vocal Chopper's wheel: a continuous control, every value it sends (learnt from the first CC that comes; the mod
+ // wheel, CC 1, until another is learnt); pitch bend turns it too, and notes from chop pad 1's up play its chops
+ if(!MIDI.learn&&window.CRATE&&window.CRATE.vcMidi&&(type===0xE0||type===0x90||type===0x80)&&window.CRATE.vcMidi(type,d1,d2,MIDI.map.pad1&&MIDI.map.pad1[0]==='n'?+MIDI.map.pad1.slice(2):44))return;
+ if(type===0xB0&&(MIDI.learn==='pknob'||MIDI.map.pknob==='cc:'+d1)){MIDI.last='cc:'+d1;if(MIDI.learn==='pknob'){MIDI.map.pknob='cc:'+d1;Object.keys(MIDI.map).forEach(k=>{if(k!=='pknob'&&MIDI.map[k]===MIDI.map.pknob)delete MIDI.map[k]});MIDI.learn=null;midiSave();midiPanel();return}
+  if(window.CRATE&&window.CRATE.mdKnobMidi)window.CRATE.mdKnobMidi(d2/127);return}
+ if(MIDI.learn==='pknob')return;
  if(type===0x90&&d2>0)id='n:'+d1;else if(type===0xB0&&d2>=64)id='cc:'+d1;if(!id)return;MIDI.last=id;
  if(MIDI.learn){MIDI.map[MIDI.learn]=id;Object.keys(MIDI.map).forEach(k=>{if(k!==MIDI.learn&&MIDI.map[k]===id)delete MIDI.map[k]});MIDI.learn=null;midiSave();midiPanel();return}
  const a=Object.keys(MIDI.map).find(k=>MIDI.map[k]===id&&k!=='pad1');if(a){midiDo(a);return}
@@ -1771,7 +1778,7 @@ function midiPanel(){const nm=id=>!id?'—':id[0]==='n'?`note ${id.slice(2)} (${
  <div class="sub" style="margin:6px 0">Press <b>learn</b>, then the pad, key or button to use. Buttons that send CC work too (pressed = value ≥ 64).${MIDI.last?` Last received: ${esc(nm(MIDI.last))}.`:''}</div>
  <div style="display:grid;grid-template-columns:1fr auto auto;gap:6px 10px;align-items:center">${MIDI_ACTIONS.map(([k,l])=>`<span>${esc(l)}</span><span class="sub">${esc(nm(MIDI.map[k]))}</span><button data-midilearn="${k}">${MIDI.learn===k?'press it now…':'learn'}</button>`).join('')}</div>
  <div style="margin-top:10px;display:flex;gap:8px"><button id="midireset">reset to defaults</button><button onclick="$('modal').hidden=true">done</button></div></div>`);
- $('midireset').onclick=()=>{MIDI.map={play:'n:36',next:'n:37',prev:'n:38',star:'n:39',nope:'n:40',pad1:'n:44'};midiSave();midiPanel()}}
+ $('midireset').onclick=()=>{MIDI.map={play:'n:36',next:'n:37',prev:'n:38',star:'n:39',nope:'n:40',pad1:'n:44',pknob:'cc:1'};midiSave();midiPanel()}}
 document.addEventListener('click',e=>{const b=e.target.closest?.('[data-audiobuf]');if(!b)return;const v=b.dataset.audiobuf,now=typeof AUDIO_LOW!=='undefined'&&AUDIO_LOW?'low':'stable';
  try{localStorage.setItem('dcAudioBuf',v)}catch(err){}midiPanel();toast(v===now?`back to the buffer playing now (${v==='low'?'low latency':'stable'})`:`the ${v==='low'?'low latency':'stable'} audio buffer is used once you reload the page`)});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-midilearn]');if(!b)return;MIDI.learn=MIDI.learn===b.dataset.midilearn?null:b.dataset.midilearn;midiPanel();if(!MIDI.inputs.length)midiInit()});
@@ -2648,12 +2655,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   BL.isRack = p => !!p && p.track == null && Array.isArray(p.pads);
   // a Step Slicer (drum layers and a step sequence hopping between them, no song part): it plays when a step holds a loop
   BL.isSkip = p => !!p && p.track == null && Array.isArray(p.loops);
-  BL.skipPlays = p => BL.isSkip(p) && (p.seq || []).some(j => j >= 0 && j < p.loops.length && !!p.loops[j]);
-  BL.skipSig = p => JSON.stringify([p.from || 'drums', p.n || 1, p.res || 16, (p.loops || []).map(l => [l.track, l.bar0, l.k || 1, l.semis || 0, ...(l.order ? [l.order] : []), ]), p.seq || [], ...(p.from === 'vocals' && p.pitch ? [['pitch', p.pitch, p.pseed || 1, p.formant || 'keep']] : [])]);
+  BL.skipPlays = p => BL.isSkip(p) && (p.from === 'vocals' ? p.loops.length > 0 && (p.seq || []).some(j => j >= 0 && j < (p.chops || []).length) : (p.seq || []).some(j => j >= 0 && j < p.loops.length && !!p.loops[j]));   // (a Vocal Chopper's steps are its chops)
+  BL.skipSig = p => JSON.stringify([p.from || 'drums', p.n || 1, p.res || 16, (p.loops || []).map(l => [l.track, l.bar0, l.k || 1, l.semis || 0, ...(l.order ? [l.order] : []), ...(l.bounce ? ['bounce', l.bounce, (window.CRATE && window.CRATE.MX && window.CRATE.MX.key) || ''] : [])]), p.seq || [], ...(p.from === 'vocals' && p.pitch ? [['pitch', p.pitch, p.pseed || 1, p.formant || 'keep']] : []), ...((v => v ? [['vary', v]] : [])(window.CRATE && window.CRATE.skVarSig ? window.CRATE.skVarSig(p) : null))]);
   BL.rackPlays = p => BL.isRack(p) && p.pads.some(x => x && x.sample && (x.steps || []).length && !x.mute);
   // what a rack plays (the pattern, its pads and their settings, swing and humanize): the same means the same loop
   BL.rackSig = p => JSON.stringify([p.n || 1, p.every || 1, p.swing || 0, p.human || 0, p.seed || 1,
-    p.pads.map(x => [x.sample, x.steps || [], x.vel || {}, x.db || 0, !!x.mute, ...BL.rackMore(x)])]);
+    p.pads.map(x => [x.sample, x.steps || [], x.vel || {}, x.db || 0, !!x.mute, ...BL.rackMore(x)]), ...(p.fill || p.vary || p.drift ? [['vary', [p.fill || 0, p.vary || 0, p.drift || 0, p.pseed || 0]]] : [])]);
   // a one-shot, vocal one-shot or pad track (a library sample on a step pattern, no song part): it plays when it has steps
   BL.isShot = p => !!p && p.track == null && !Array.isArray(p.pads) && !!p.sample;
   BL.shotPlays = p => BL.isShot(p) && (p.steps || []).length > 0;
@@ -2662,7 +2669,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // (its pattern, piece, pitch and pitch areas, and its level and effects too: any of them is a transition)
   BL.sameAudio = (a, b) => BL.isShot(a) || BL.isShot(b) ? BL.audible(a) && BL.audible(b) && BL.isShot(a) && BL.isShot(b) &&
     a.stem === b.stem && BL.partSig(a) === BL.partSig(b) :
-    BL.isSkip(a) || BL.isSkip(b) ? BL.audible(a) && BL.audible(b) && BL.isSkip(a) && BL.isSkip(b) && BL.skipSig(a) === BL.skipSig(b) :
+    BL.isSkip(a) || BL.isSkip(b) ? BL.audible(a) && BL.audible(b) && BL.isSkip(a) && BL.isSkip(b) && BL.skipSig(a) === BL.skipSig(b) && BL.tenvOf(a) === BL.tenvOf(b) :
     BL.isRack(a) || BL.isRack(b) ? BL.audible(a) && BL.audible(b) && BL.isRack(a) && BL.isRack(b) && BL.rackSig(a) === BL.rackSig(b) :
     BL.audible(a) && BL.audible(b) && a.stem === b.stem && a.track === b.track &&
     a.bar0 === b.bar0 && a.n === b.n && (a.k || 1) === (b.k || 1) && !!a.legacyLoop === !!b.legacyLoop &&
@@ -2706,7 +2713,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
 
   // a rack pad's settings past the first ones (only those set: a rack from before them compares the same)
-  BL.rackMore = x => ['label', 'flam', 'tune', 'start', 'end', 'decay', 'choke', 'takes', 'pins', 'order', 'seed']
+  BL.rackMore = x => ['label', 'flam', 'tune', 'start', 'end', 'decay', 'choke', 'takes', 'pins', 'order', 'seed', 'cond']
     .filter(k => x[k] != null && x[k] !== '' && x[k] !== 0 && !(typeof x[k] === 'object' && !Object.keys(x[k]).length)).map(k => [k, x[k]]);
   // has the mixer moved on from the selected snapshot? (what you set: parts, bars, pitch, volume, mute, EQ, delay, duck)
   BL.snapSig = s => JSON.stringify([(s.order || []).map(id => {
@@ -3071,7 +3078,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   // the mixer's groove profile, as a request carries it and as a short signature (a spliced part keeps its own timing)
   const gProf = p => { const g = H.MX.info && H.MX.info.groove; return g && g.prof && !(p.cut && p.cut.length) ? g.prof : undefined; };
   const gSig = prof => prof ? '|g' + prof.reduce((h, x) => (h * 31 + Math.round(x * 1000)) | 0, 7).toString(36) : '';
-  const keyOf0 = (p, semis, tk) => BL.isSkip(p) ? ['skip', BL.skipSig(p), H.MX.bpm, ...(p.from === 'vocals' && p.pitch ? [tk] : [])].join('|') : BL.isRack(p) ? ['rack', BL.rackSig(p), H.MX.bpm].join('|') : BL.isShot(p) ? ['shot', shotSig(p, tk), H.MX.bpm].join('|') : [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0, TRACKS.tuneKey(p, tk),
+  const keyOf0 = (p, semis, tk) => BL.isSkip(p) ? ['skip', BL.skipSig(p), H.MX.bpm, ...(p.from === 'vocals' ? [tk] : [])].join('|') : BL.isRack(p) ? ['rack', BL.rackSig(p), H.MX.bpm].join('|') : BL.isShot(p) ? ['shot', shotSig(p, tk), H.MX.bpm].join('|') : [p.track, p.stem, p.bar0, p.n, p.k || 1, H.MX.bpm, TRACKS.semis(semis, p), !!p.legacyLoop, !!p.kit, p.cond || 0, TRACKS.tuneKey(p, tk),
     JSON.stringify(p.cut && p.cut.length ? p.cut : null), p.cut && p.cut.length && p.xf || 0, TRACKS.prKey(p.pr), TRACKS.fades(p).join(','), TRACKS.back(p), BL.tenvOf(p)].join('|');
   const keyOf = (p, semis, tk) => keyOf0(p, semis, tk) + (BL.isShot(p) ? '' : gSig(gProf(p)) + BL.alignSig(p));
   // a bass part's loop shifted circularly by its alignment (later by ms) and flipped by its polarity, as the mixer plays it
@@ -3087,11 +3094,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       const pr = (async () => {
         // a drum rack: its pattern rendered as one loop (stems.rack_loop, as the Live set's audio form has it); a
         // one-shot, vocal one-shot or pad track: its pattern as one loop in the key (stems.oneshot_loop, pitch areas in)
-        const r = BL.isSkip(p) ? await window.CRATE.api('api/stems/skiploop', { bpm: H.MX.bpm, skip: { groove: gProf(p), from: p.from || 'drums', n: p.n || 1, res: p.res || 16, seq: p.seq || [], ...(p.pitch ? { pitch: p.pitch, pseed: p.pseed || 1, formant: p.formant, key: tk || null } : {}), loops: (p.loops || []).map(l => ({ track: l.track, bar0: l.bar0, n: p.n || 1, k: l.k || 1, semis: l.semis || 0, ...(l.order ? { order: l.order } : {}) })) } })
+        const r = BL.isSkip(p) ? await window.CRATE.api('api/stems/skiploop', { bpm: H.MX.bpm, skip: { groove: gProf(p), from: p.from || 'drums', n: p.n || 1, res: p.res || 16, seq: p.seq || [], ...(window.CRATE.skVarOut ? window.CRATE.skVarOut(p) : {}), ...(p.pitch ? { pitch: p.pitch, pseed: p.pseed || 1, formant: p.formant, key: tk || null } : {}), ...(!p.pitch && (p.from === 'vocals' || (p.loops || []).some(l => l.bounce)) ? { key: tk || null } : {}), loops: (p.loops || []).map(l => ({ track: l.track, bar0: l.bar0, n: p.from === 'vocals' ? l.n || p.vbars || 4 : p.n || 1, k: l.k || 1, semis: l.semis || 0, ...(l.order ? { order: l.order } : {}), ...(l.bounce ? { bounce: l.bounce } : {}) })) } })
           : BL.isRack(p) ? await window.CRATE.api('api/stems/rackloop', { bpm: H.MX.bpm, rack: { groove: gProf(p), n: p.n || 1, every: p.every || 1, swing: p.swing || 0, human: p.human || 0, seed: p.seed || 1, pads: p.pads } })
           : BL.isShot(p) ? await window.CRATE.api('api/stems/shotloop', { bpm: H.MX.bpm, key: tk || null, slot: { sample: p.sample, steps: p.steps || [], every: p.every || 1, n: p.n || 1,
             trim: p.trim || null, warp: p.warp || 0, fin: p.fin || 0, fout: p.fout || 0, off: p.off || 0, ct: p.ct || 0, back: !!p.back, hold: !!p.hold, gate: p.gate || {}, pr: p.pr || [] } })
-          : await window.CRATE.api('api/stems/render', { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, tune: TRACKS.tuneReq(p, tk), cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined, pr: p.pr && p.pr.length ? p.pr : undefined, groove: gProf(p) });
+          : await window.CRATE.api('api/stems/render', TRACKS.bounceRq(p, { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, tune: TRACKS.tuneReq(p, tk), cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined, pr: p.pr && p.pr.length ? p.pr : undefined, groove: gProf(p) }, tk));
+        if (r.tune_pending) {   // (this loop plays untuned; once its singing is tracked the cache forgets it, and the next build is tuned)
+          const t0 = Date.now(), again = async () => { let x = null; try { x = await window.CRATE.api('api/stems/render', TRACKS.bounceRq(p, { track: p.track, stem: p.stem, bar0: p.bar0, n: p.n, k: p.k || 1, bpm: H.MX.bpm, semis: TRACKS.semis(semis, p), legacy: !!p.legacyLoop, cond: p.cond, tune: TRACKS.tuneReq(p, tk), cut: p.cut && p.cut.length ? p.cut : undefined, xf: p.xf || undefined, pr: p.pr && p.pr.length ? p.pr : undefined, groove: gProf(p) }, tk)); } catch (e) { } if (x && !x.tune_pending) PB.cache.delete(key); else if (Date.now() - t0 < 900000) setTimeout(again, 3000); };
+          setTimeout(again, 3000);
+        }
         const ab = await (await fetch(url(r.url))).arrayBuffer();
         return BL.isRack(p) || BL.isShot(p) || BL.isSkip(p) ? await AC.decodeAudioData(ab) : alignBuf(TRACKS.faded(await AC.decodeAudioData(ab), p), p);   // (backwards and faded, as the mixer plays it; a bass part shifted and flipped by its alignment)
       })();
@@ -4232,24 +4243,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     const i = TR.floorBar(bars, t);
     return t - bars[i] < bars[i + 1] - t ? i : i + 1;
   };
-  const snapped = (length, available, k) => {
+  const snapped = (length, available, k, mx = TR.MAXN) => {
     const stride = step(k);
-    const limit = Math.min(TR.MAXN * k, Math.floor(available / stride) * stride);
+    const limit = Math.min(mx * k, Math.floor(available / stride) * stride);
     return clamp(Math.round(length / stride) * stride, Math.min(stride, available), limit || available);
   };
   TR.resizeEnd = (p, line, nb) => {
     const k = p.k || 1, bar0 = clamp(p.bar0, 0, nb - 1);
-    const s = snapped(line - bar0, nb - bar0, k);
+    const s = snapped(line - bar0, nb - bar0, k, p._maxn || TR.MAXN);   // (a Vocal Chopper's loop: up to its whole song)
     return { bar0, n: Math.max(1, nOf(s, k)) };
   };
   TR.resizeStart = (p, line, nb) => {
     const k = p.k || 1, end = Math.min(nb, p.bar0 + TR.srcBars(p.n, k));
-    const s = snapped(end - line, end, k);
+    const s = snapped(end - line, end, k, p._maxn || TR.MAXN);
     return { bar0: end - s, n: Math.max(1, nOf(s, k)) };
   };
   TR.moveTo = (p, bar, nb) => {
     const k = p.k || 1;
-    const n = clamp(p.n, 1, Math.min(TR.MAXN, Math.floor(nb / k)));
+    const n = clamp(p.n, 1, Math.min(p._maxn || TR.MAXN, Math.floor(nb / k)));
     return { bar0: clamp(halves(bar), 0, nb - TR.srcBars(n, k)), n };
   };
   TR.nudge = (p, d, nb) => TR.moveTo(p, p.bar0 + d * step(p.k) * TR.snapOf(p), nb);
@@ -4283,10 +4294,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     return `${bars} · ${p.n} bar${p.n === 1 ? '' : 's'}`;
   };
   TR.semis = (keySemis, p) => keySemis + (p.ct || 0) / 100;
+  // a stem part whose source is a bounced file (Bounce to a layer): the render request names the file, the mixer's key (it is
+  // fitted to that, not to a song's) and only your own cents; the song's cut, tune and pitch areas do not apply to it
+  TR.bounceRq = (p, rq, key) => p && p.bounce ? { track: p.track, stem: rq.stem, bar0: p.bar0, n: p.n, bpm: rq.bpm, bounce: p.bounce, key: key || undefined, semis: (p.ct || 0) / 100 } : rq;
   // Tune on a Vocals track (rendered by the server: mix/render.py _tuned): p.tune {amt: Strength 0..1, spd: Glide in ms,
   // off: switched off, its settings kept}; tuneSig: what it does, '' when nothing; tuneReq: as a render request carries
   // it, with the key it pulls to (the mixer's); tuneKey: the same as text (a stem one-shot's name: stems.tune_key)
   TR.tuneOn = p => !!(p && p.tune && !p.tune.off && p.tune.amt > 0);
+  // the Tune card (a Vocals track's, in FX; a Vocal Chopper's, in Pitch): on / off, Strength and Glide (p.tune), and what
+  // a track adds to it (o.extra)
+  TR.tuneCard = (id, p, on, o = {}) => `<div class="trdev${on ? '' : ' mxoff'}" data-dev="tune"><button type="button" class="trtoggle" data-mxtune="${id}" aria-pressed="${on}" title="${o.title || 'pull the singing to the mixer\'s key, note by note (its timing stays on the bar). Renders the part again.'}">${p._tuning || p._tunePend ? 'Tuning…' : 'Tune'}</button>${TR.num(id, 'tamt', 'Strength')}${TR.num(id, 'tspd', 'Glide')}${o.extra || ''}</div>`;
   TR.tuneSig = p => TR.tuneOn(p) ? `${p.tune.amt}/${p.tune.spd || 0}` : '';
   TR.tuneReq = (p, key) => TR.tuneOn(p) && key ? { amt: p.tune.amt, spd: p.tune.spd || 0, key } : undefined;
   TR.tuneKey = (p, key) => { const t = TR.tuneReq(p, key); return t ? `${t.amt}-${t.spd}-${t.key}` : ''; };
@@ -4323,6 +4340,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const signed = v => (v > 0 ? '+' : '') + v;
   const notes = ['1/4', '1/8', '3/16', '1/16'];
   TR.fmt = (key, v) => {
+    if (TR.P[key].fmt) return TR.P[key].fmt(v);   // (a field that names its own values: an index, a note)
     switch (TR.P[key].unit) {
       case 'hz': return Math.round(v)+' Hz';
       case 's': return v.toFixed(1) + ' s';
@@ -4450,6 +4468,11 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (d.spec.after === 'apply' && H.part(d.id) === d.p) {
         d.spec.put(d.p, d.id, v);
         H.apply(d.id);
+      } else if ((d.spec.after === 'skip' || d.spec.after === 'fade' && !(Array.isArray(d.p.loops) && d.p.from === 'vocals')) && H.part(d.id) === d.p) {
+        // (a slicer's or a chopper's number, and a loop's Transients: heard as it moves, a frame at a time; kept as one step)
+        d.lv = true;
+        cancelAnimationFrame(d.raf || 0);
+        d.raf = requestAnimationFrame(() => { if (H.part(d.id) !== d.p) return; d.spec.put(d.p, d.id, d.v); if (d.spec.after === 'fade') H.fade(d.id); });
       }
       paintNumber(d.el, d.key, v);
     });
@@ -4457,8 +4480,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       if (!drag || e.pointerId !== drag.pointer) return;
       const d = drag;
       drag = null;
-      if (e.type === 'pointerup' && d.moved && H.part(d.id) === d.p) TR.set(d.id, d.key, d.v);
-      else if (e.type === 'pointerup' && !d.moved && !['note', 'x', 'bars'].includes(d.spec.unit)) {
+      cancelAnimationFrame(d.raf || 0);
+      if (e.type === 'pointerup' && d.moved && H.part(d.id) === d.p && d.lv && d.v === d.spec.get(d.p, d.id)) { if (d.spec.after === 'fade') H.fade(d.id); H.save(); H.mark(); TR.refresh(); }   // (put as it moved: the last as it is)
+      else if (e.type === 'pointerup' && d.moved && H.part(d.id) === d.p) TR.set(d.id, d.key, d.v);
+      else if (e.type === 'pointerup' && !d.moved && !['note', 'x', 'bars'].includes(d.spec.unit) && !d.spec.fmt) {
         // a click: type the value (a moment later, so a double-click still resets)
         clearTimeout(typeT);
         typeT = setTimeout(() => type(d.id, d.key), 280);
@@ -4547,13 +4572,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     tamt: {
       ...field('tamt', 0, 100, 1, 100, 'pct', 'sync'),
       get: p => Math.round((p.tune?.amt ?? 1) * 100),
-      put: (p, id, v) => { (p.tune ||= { amt: 1, spd: 0, off: true }).amt = v / 100; },  // (set while Tune is off: it stays off)
+      put: (p, id, v) => { (p.tune ||= { amt: 1, spd: 0, off: !(p.from === 'vocals' && Array.isArray(p.loops)) }).amt = v / 100; },  // (set while Tune is off: it stays off; a Vocal Chopper's is on until switched off)
       tip: 'how far each note is pulled to the key: 100 % all the way. Renders the part again when you let go',
     },
     tspd: {
       ...field('tspd', 0, 300, 5, 0, 'ms', 'sync'),
       get: p => p.tune?.spd ?? 0,
-      put: (p, id, v) => { (p.tune ||= { amt: 1, spd: 0, off: true }).spd = v; },
+      put: (p, id, v) => { (p.tune ||= { amt: 1, spd: 0, off: !(p.from === 'vocals' && Array.isArray(p.loops)) }).spd = v; },
       tip: 'how slowly a note is pulled, within a note: 0 is the hard, stepped sound; 50 to 150 ms keeps the voice\'s own movement. Renders the part again when you let go',
     },
     gduck: {
@@ -4669,7 +4694,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   TR.actions = id => {
     const p=H.part(id),shape=H.isOS(id)||p.track!=null;
-    return `<div class="tractions" aria-label="Track editor">${[['shape','Shape',shape],['pitch','Pitch',true],['fx','FX',true]].map(([mode,label,ok])=>`<button type="button" class="tbtn${TR.selected===id&&TR.mode===mode&&TR.editorOpen?' on':''}" data-tredit="${id}:${mode}" aria-expanded="${TR.selected===id&&TR.mode===mode&&TR.editorOpen}" aria-controls="treditor" ${ok?'':'disabled'} title="${mode==='pitch'?'Shift notes higher or lower without changing tempo':ok?label+' editor':label+' is not available for this track'}">${TR.selected===id&&TR.mode===mode&&TR.editorOpen?'▾':'▸'} ${label}</button>`).join('')}</div>`;
+    return `<div class="tractions" aria-label="Track editor">${[['shape','Shape',shape],['pitch','Pitch',true],['fx','FX',true],...(H.role(id)==='skip'&&p.loops||H.role(id)==='rack'&&p.pads?[['vary','Variations',true]]:[])].map(([mode,label,ok])=>`<button type="button" class="tbtn${TR.selected===id&&TR.mode===mode&&TR.editorOpen?' on':''}" data-tredit="${id}:${mode}" aria-expanded="${TR.selected===id&&TR.mode===mode&&TR.editorOpen}" aria-controls="treditor" ${ok?'':'disabled'} title="${mode==='pitch'?'Shift notes higher or lower without changing tempo':mode==='vary'?'how the loop changes from pass to pass: a chance, the passes and an effect for the selected steps; fill, vary and drift for the track':ok?label+' editor':label+' is not available for this track'}">${TR.selected===id&&TR.mode===mode&&TR.editorOpen?'▾':'▸'} ${label}</button>`).join('')}</div>`;
   };
   TR.collapse = () => {const id=TR.selected,mode=TR.mode;TR.editorOpen=false;TR.views.set(id,{mode,open:false});H.MX.pr=null;H.MX.trimOpen=null;H.draw();document.querySelector(`[data-tredit="${CSS.escape(id+':'+mode)}"]`)?.focus({preventScroll:true})};
   TR.dock = id => TR.selected===id&&TR.editorOpen?`<section class="trdock trdock-${TR.mode}" id="treditor" aria-label="${TR.label(id)} ${TR.mode} editor">${H.editorHTML(id,TR.mode)}</section>`:'';
@@ -4723,19 +4748,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
         tail += device('clean', toggle('clean', p._cleaning ? 'Cleaning…' : clean === 2 ? 'Clean+' : 'Clean', !!clean,
           'take out drum hits that leaked into this part; it can soften the part\'s own attacks. Click again for a stronger pass, once more for off. Renders the part again.'), !!clean);
       }
-      if (role === 'vocals') {
-        const on = TR.tuneOn(p);
-        tail += device('tune', toggle('tune', p._tuning ? 'Tuning…' : 'Tune', on,
-          'pull the singing to the mixer\'s key, note by note (its timing stays on the bar). Renders the part again.') +
-          num('tamt', 'Strength') + num('tspd', 'Glide'), on);
-      }
+      if (role === 'vocals') tail += (cards.tune = TR.tuneCard(id, p, TR.tuneOn(p)));
       if (role === 'other' && p.track != null) {
         const on = BLEND.wobOf(p).on;
         tail += device('wob', toggle('wob', 'Warble', on,
           'swing the pitch up and down, like a worn tape or a slow vibrato; the loop stays on the bar') +
           num('wlen', 'Length') + num('wamt', 'Amount'), fx && on);
       }
-      if (p.track != null && !p.sample) tail += device('tenv', '<span class="trfxlabel">Transients</span>' + num('tenv', 'Envelope'), BLEND.tenvOn(p));
+      if (p.track != null && !p.sample && !Array.isArray(p.loops)) tail += device('tenv', '<span class="trfxlabel">Transients</span>' + num('tenv', 'Envelope'), BLEND.tenvOn(p));
       const duckLabel = BLEND.DUCKED[role];
       if (duckLabel) {
         const on = H.MX.duck[id]?.on !== false;
@@ -4753,9 +4773,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
 
   // the die: a solid face in the button's colour, five pips cut out of it
   TR.DIE = '<svg class="die" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="1.5" y="1.5" width="17" height="17" rx="4.2" fill="currentColor"/><g fill="#12151a"><circle cx="6.2" cy="6.2" r="1.7"/><circle cx="13.8" cy="6.2" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="6.2" cy="13.8" r="1.7"/><circle cx="13.8" cy="13.8" r="1.7"/></g></svg>';
-  TR.name = role => ({ drums: 'Drums', tops: 'Tops', bass: 'Bass', vocals: 'Vocals', other: 'Other', oneshot: 'One-shot', vox: 'Vocal shot', pad: 'Pad', rack: 'Drum rack', skip: 'Step Slicer' })[role];
+  TR.name = role => ({ drums: 'Drums', tops: 'Tops', bass: 'Bass', vocals: 'Vocals', other: 'Other', oneshot: 'One-shot', vox: 'Vocal shot', pad: 'Pad', rack: 'Drum rack', vchop: 'Vocal Chopper', skip: 'Step Slicer' })[role];
   // a track's name: its own (MX.names, set by double-clicking it or ⋯ Rename…), else the word for what it plays
-  TR.label = id => { const n = H.MX.names && H.MX.names[id]; return typeof n === 'string' && n.trim() ? n.trim() : TR.name(H.role(id)); };
+  TR.label = id => { const n = H.MX.names && H.MX.names[id], p = H.MX.slots && H.MX.slots[id]; return typeof n === 'string' && n.trim() ? n.trim() : H.role(id) === 'skip' && p && Array.isArray(p.loops) && p.from === 'vocals' ? 'Vocal Chopper' : TR.name(H.role(id)); };   // (a Step Slicer of vocals is a Vocal Chopper)
   // speed: ×2 or :2 of the sound as dealt (p.speed 0.5, 1 or 2); every kind but a drum rack (its pads have tune)
   TR.SPEEDS = [0.5, 1, 2];
   TR.speedOf = p => TR.SPEEDS.includes(p?.speed) ? p.speed : 1;
@@ -4763,7 +4783,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   TR.speedMenu = id => {
     const p = H.part(id), has = p && (p.track != null || p.sample || Array.isArray(p.loops));
     if (!has || H.role(id) === 'rack') return '';
-    return `<label title="how fast it plays: ×2 doubles it, :2 halves it (a part and a slicer's layers play the song twice as fast or slow; a one-shot, vocal one-shot or pad goes an octave up or down, tape-style) · * and : with the track focused">Speed <select data-mxspeed="${id}" aria-label="Speed">${[[0.5, ':2'], [1, '×1'], [2, '×2']].map(([v, l]) => `<option value="${v}" ${TR.speedOf(p) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
+    const what = Array.isArray(p.loops) && p.from === 'vocals' ? 'its vocal loops play their songs twice as fast or slow (its chops are found again)' : "a part and a slicer's layers play the song twice as fast or slow; a one-shot, vocal one-shot or pad goes an octave up or down, tape-style";
+    return `<label title="how fast it plays: ×2 doubles it, :2 halves it (${what}) · * and : with the track focused">Speed <select data-mxspeed="${id}" aria-label="Speed">${[[0.5, ':2'], [1, '×1'], [2, '×2']].map(([v, l]) => `<option value="${v}" ${TR.speedOf(p) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
   };
   let menuId = null;
   TR.isOpen = id => menuId === id;
@@ -4815,7 +4836,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   };
   TR.retainFocus = list => {
     const el = document.activeElement;
-    const attr = ['data-v', 'data-mxwave', 'data-trmore', 'data-tredit', 'data-mxtrdrag', 'data-eqband', 'data-eqpoint', 'data-fxgrip', 'data-sklane', 'data-skmel', 'data-mxrenin'].find(name => el?.hasAttribute(name));
+    const attr = ['data-v', 'data-mxwave', 'data-trmore', 'data-tredit', 'data-mxtrdrag', 'data-eqband', 'data-eqpoint', 'data-fxgrip', 'data-sklane', 'data-mxrenin'].find(name => el?.hasAttribute(name));
     if (!attr || !list.contains(el)) return () => {};
     const value = CSS.escape(el.getAttribute(attr));
     return () => list.querySelector(`[${attr}="${value}"]`)?.focus({ preventScroll: true });
@@ -5126,7 +5147,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     }, 150);
     try {
       const pending = H.loop(id, next.bar0, next.n);
-      const label = waveBox(id)?.closest('.trk').querySelector('.trbars');
+      const label = waveBox(id)?.closest('.vcpick,.trk').querySelector('.trbars');
       if (label) label.textContent = TR.barsText(p);
       TR.paintWave(id);
       await pending;
@@ -5221,6 +5242,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
       g[i] = t < A ? from + (1 - from) * t / A : fade(t);
     }
     return g;
+  };
+  // a loop with Transients' fade after each hit (v 0..99), as a new buffer (a Step Slicer layer's, before its chops)
+  TR.tenvBuf = (buf, back, v) => {
+    const env = TR.tenvGain(buf, back, v), out = new AudioBuffer({ length: buf.length, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+    for (let c = 0; c < buf.numberOfChannels; c++) { const x = buf.getChannelData(c).slice(); for (let i = 0; i < x.length; i++) x[i] *= env[i]; out.copyToChannel(x, c); }
+    return out;
   };
   TR.faded = (buf, p) => {
     const [fi, fo] = TR.fades(p), back = TR.back(p), tenv = BLEND.tenvOf(p);
@@ -5611,7 +5638,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function adopt(sv){const ids=sv.order&&sv.order.length?sv.order:[...new Set([...STEMS,...Object.keys(sv.slots||{})])];MX.order=ids;MX.roles=Object.fromEntries(ids.map(id=>[id,(sv.roles||{})[id]||((sv.slots||{})[id]||{}).stem||(STEMS.includes(id)?id:'other')]))}
  // undo: every saved change of the mixer is a step (a drag is one step); ⌘Z / ⌘⇧Z walk them
  const UN={u:[],r:[],cur:null,t:0,busy:false};
- function undoNote(J){if(UN.busy)return;const o=JSON.parse(J);delete o.savedSig;delete o.snapsOf;delete o.name;const k=JSON.stringify(o),bare=x=>x.replace(/,"imp":\d+/g,'').replace(/,"align":\{[^}]*\}/g,'');
+ function undoNote(J){if(UN.busy)return;const o=JSON.parse(J);delete o.savedSig;delete o.snapsOf;delete o.name;const k=JSON.stringify(o),bare=x=>x.replace(/,"imp":\d+/g,'').replace(/,"align":\{[^}]*\}/g,'').replace(/,"ck":1/g,'');
   if(UN.cur===null){UN.cur=k;return}if(k===UN.cur)return;if(bare(k)===bare(UN.cur)){UN.cur=k;return}const now=performance.now();  // (a deal's record id arriving is not a step)
   if(now-UN.t>600||!UN.u.length){UN.u.push(UN.cur);if(UN.u.length>100)UN.u.shift()}UN.t=now;UN.cur=k;UN.r=[]}
  // track numbers: each track (an id in the mixer or any snapshot) gets the next one when it first appears and keeps it
@@ -5622,7 +5649,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   MX.numNext=nx}
  // the mixer as save() writes it (fields left unset are undefined, so JSON drops them)
  const mixNow=()=>(renum(),{v:5,num:MX.num,numNext:MX.numNext,sel:MX.snapSel??undefined,loose:MX.loose||undefined,bpm:MX.bpm,key:MX.key,groove:MX.groove||'',names:MX.names&&Object.keys(MX.names).length?MX.names:undefined,name:MX.name||'',savedSig:MX.savedSig||null,snapsOf:MX.snapsOf||null,fx:MX.fx!==false,reverb:MX.reverb,master:{on:MX.mast.on},glue:{on:MX.glue.on},duck:MX.duck||{},snaps:MX.snaps||[],trans:MX.trans||[],autoHold:MX.autoHold||8,breath:BREATH.saved(MX),order:MX.order,roles:MX.roles,slots:Object.fromEntries(MX.order.filter(s=>MX.slots[s]).map(s=>{const p=MX.slots[s];
-   return [s,{stem:role(s),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,bars:p.bars,why:p.why,artist:p.artist,title:p.title,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,...(p.loops?skMelody(p):{}),swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,semis:p.semis,steps:p.steps,every:p.every,trim:p.trim||null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fit:p.fit,db:p.db||0,mute:!!p.mute,lock:!!p.lock,...BLEND.fxFields(p),eq:p.eq||[0,0,0],dly:p.dly||0,dt:p.dt||'1/8',fb:p.fb??0.35,eqOn:p.eqOn!==false,dlyOn:p.dlyOn!==false,rev:p.rev||0,revOn:p.revOn!==false,harm:p.harm==null?null:BLEND.harmAmt(p),hup:p.hup||undefined,legacyLoop:p.legacyLoop||undefined,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,tune:p.tune?{...p.tune}:undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,half:p.half||undefined,speed:p.speed||undefined,imp:p.imp||undefined,alignOff:p.alignOff||undefined,align:BLEND.alignOn(p)?{ms:+p.align.ms||0,pol:p.align.pol<0?-1:1}:undefined}]}))});
+   return [s,{stem:role(s),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,bars:p.bars,why:p.why,artist:p.artist,title:p.title,bounce:p.bounce||undefined,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops||p.pads&&p.run?skRun(p.run):undefined,density:p.loops||p.pads&&p.density!=null?skDens(p.density):undefined,ck:p.loops&&p.ck?1:undefined,rseed:(p.loops||p.pads)&&p.rseed||undefined,...(p.loops?skMelody(p):{}),...(p.loops||p.pads?skVarOut(p):{}),swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,semis:p.semis,steps:p.steps,every:p.every,trim:p.trim||null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fit:p.fit,db:p.db||0,mute:!!p.mute,lock:!!p.lock,...BLEND.fxFields(p),eq:p.eq||[0,0,0],dly:p.dly||0,dt:p.dt||'1/8',fb:p.fb??0.35,eqOn:p.eqOn!==false,dlyOn:p.dlyOn!==false,rev:p.rev||0,revOn:p.revOn!==false,harm:p.harm==null?null:BLEND.harmAmt(p),hup:p.hup||undefined,legacyLoop:p.legacyLoop||undefined,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,tune:p.tune?{...p.tune}:undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,half:p.half||undefined,speed:p.speed||undefined,imp:p.imp||undefined,alignOff:p.alignOff||undefined,align:BLEND.alignOn(p)?{ms:+p.align.ms||0,pol:p.align.pol<0?-1:1}:undefined}]}))});
  // persist + record an undo step; returns the JSON (callers that send the mix use it, not a re-read of localStorage)
  let saveWarned=false;
  const save=()=>{let J;try{J=JSON.stringify(mixNow())}catch(e){console.warn('mixer save',e);return null}
@@ -5632,7 +5659,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   snaps:MX.snaps||[],trans:MX.trans||[],...((MX.autoHold||8)!==8?{autoHold:MX.autoHold}:{}),...BREATH.sigPart(MX),slots:MX.order.map(id=>{
    const p=MX.slots[id];
    if(!has(p))return [role(id),null];
-   const part=[p.track,p.sample||(p.pads?JSON.stringify(rackPads(p)):p.loops?JSON.stringify([skFrom(p.from),skipLoops(p),p.seq||[],p.res||16,skRun(p.run),skDens(p.density),skMelody(p)]):undefined),p.steps,p.every,p.trim||null,p.bar0,p.n,p.k||1,p.off||0,p.db||0,!!p.mute,
+   const part=[p.track,p.sample||(p.pads?JSON.stringify(rackPads(p)):p.loops?JSON.stringify([skFrom(p.from),skipLoops(p),p.seq||[],p.res||16,skRun(p.run),skDens(p.density),skMelody(p),...(skVarSig(p)?[skVarSig(p)]:[])]):undefined),p.steps,p.every,p.trim||null,p.bar0,p.bounce,p.n,p.k||1,p.off||0,p.db||0,!!p.mute,
     p.eq||[0,0,0],p.dly||0,p.dt||'1/8',p.eqOn!==false,p.dlyOn!==false,p.rev||0,p.revOn!==false];
    const shape=[p.warp||0,p.fin||0,p.fout||0];
    if(legacyShape)part.splice(5,0,...shape);
@@ -5651,6 +5678,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     if(p.alignOff)part.push('alignOff');
     if(p.eq8||p.fxOrder||BLEND.rvbClean(p.rvb))part.push('fx',BLEND.fxFields(p));
     if(p.pads&&(p.swing||p.human))part.push('groove',p.swing||0,p.human||0,p.seed||1);
+    if(p.pads&&(p.fill||p.vary||p.drift))part.push('vary',skTrack(p));
    }
    return [role(id),part];
   })});
@@ -5735,6 +5763,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(clean)MX.savedSig=sig();
   return true;
  }
+ skdLoad();  // (the slicers' saved defaults: once, at load)
  try{
   const sv=JSON.parse(localStorage.getItem('dcStems')||'null');
   if(sv){
@@ -5764,7 +5793,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // audio: source -> low shelf -> mid -> high shelf (and its low-pass past -6 dB) -> harmonics -> volume -> out, and volume -> send -> delay (with feedback) -> out
  function chain(stem){const p=MX.slots[stem];if(p._c)return p._c;BLEND.out(MX,AC);p._c=BLEND.mkChain(AC,MX.master,MX.bus);if(window.BREATH)queueMicrotask(BREATH.kick);return p._c}  // (breath: its stage in before the part starts)
  function apply(stem){const p=MX.slots[stem];if(!p||!p._c)return;const solo=MX.order.some(s=>MX.slots[s]&&MX.slots[s].solo);
-  BLEND.applyChain(p._c,BLEND.mixOf(p,role(stem),{on:!p.mute&&(!solo||p.solo),fx:MX.fx!==false,bar:barLenM(),DT,hc:p._hc,duck:(MX.duck||{})[stem]}),AC.currentTime);wobSync(stem)}
+  BLEND.applyChain(p._c,BLEND.mixOf(p,role(stem),{on:!p.mute&&(!solo||p.solo),fx:MX.fx!==false,bar:barLenM(),DT,hc:p._hc,duck:(MX.duck||{})[stem]}),AC.currentTime);wobSync(stem);if(p.loops)skTenvAll(p)}
  function initHarm(id){
   const p=MX.slots[id];
   if(!p.buf||isOS(id))return;
@@ -5816,6 +5845,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   o.setPeriodicWave(AC.createPeriodicWave(new Float32Array([0,Math.cos(th)]),new Float32Array([0,-Math.sin(th)]),{disableNormalization:true}));  // (cos, in phase with the bar clock from `when`)
   o.frequency.value=1/w.L;dg.gain.value=w.d;o.connect(dg);dg.connect(src.playbackRate);o.start(when);
   const shift=w.d/om*Math.sin(th);return {shift,w:{o,dg,d:w.d,L:w.L,om,t0:MX.t0,tp:when,ep:shift,rc:0,re:when}}}
+ // Transients on a Step Slicer (BLEND.tenvOf): each layer's whole loop shaped as it arrives (l._raw, as rendered; l._buf,
+ // what is cut and played), before its chops are cut, as the server's skip_loop shapes it; the Envelope moved: again
+ function skTenvBuf(p,l){const v=BLEND.tenvOf(p);l._tv=v;return v<100?TR.tenvBuf(l._raw,false,v):l._raw}
+ function skTenvAll(p){(p.loops||[]).forEach(l=>{if(l._raw&&l._tv!==BLEND.tenvOf(p)){l._buf=skTenvBuf(p,l);delete l._pk}})}
  function wobErr(x,t){return x.ep+x.d/x.om*(Math.sin(x.om*(t-x.t0))-Math.sin(x.om*(x.tp-x.t0)))+x.rc*(Math.min(Math.max(t,x.tp),x.re)-x.tp)}  // (seconds ahead of its place)
  function wobSync(stem){const p=MX.slots[stem],v=p&&p._s;if(!v||!MX.on)return;const w=wobWant(stem),x=v.w;
   if(!x&&!w.d)return;
@@ -5895,7 +5928,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     let hold=0;if(p.hold){const s0=k%cyc,later=p.steps.filter(x=>x>s0)[0];hold=((later!=null?later:(p.every||1)>1?cyc:Math.min(...p.steps)+cyc)-s0)*st}  // (held to the next hit; the last one to the first again, or, on a track that rests every other time round, to the end of its turn)
     try{osHits(id,p,k,Math.max(now,MX.t0+k*st),(p.gate||{})[k%cyc]||1,hold,st,cyc).forEach(s=>{if(s)osLive.add(s)})}catch(e){console.error('one-shot',id,e)}}  // one track's failed hit must not stop the others (or be retried forever)
    p._next=k})}
- function play(on){heard();MX.on=on;stopBtn();clearInterval(osT);osLive.forEach(x=>{try{x.stop()}catch(e){}});osLive.clear();
+ function play(on){if(!on&&MX.mdRec)mdRecEnd(false);heard();MX.on=on;stopBtn();clearInterval(osT);osLive.forEach(x=>{try{x.stop()}catch(e){}});osLive.clear();
   if(on){AC.resume();MX.t0=AC.currentTime+0.05;MX.order.forEach(id=>{if(MX.slots[id])MX.slots[id]._next=null});MX.order.forEach(startSrc);osT=setInterval(osTick,50);osTick()}else MX.order.forEach(s=>stopSrc(s));draw()}  // (draw starts the play lines)
  // the audio buffer setting (stable or low); audioNow, what the page's context was made with (AUDIO_LOW)
  const audioNow=()=>{try{return AUDIO_LOW?'low':'stable'}catch(e){return 'low'}};  // (a page from before the setting: made low)
@@ -5919,7 +5952,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // (a spliced part keeps its own timing: it carries none)
  const gProf=(p,i=MX.info)=>p&&p.cut&&p.cut.length?undefined:i&&i.groove&&i.groove.prof||undefined;
  const gSig=prof=>prof?'|g'+prof.reduce((h,x)=>(h*31+Math.round(x*1000))|0,7).toString(36):'';
- const renderKey=(p,bpm,semis,i)=>[p.track,p.bar0,p.n,p.k||1,bpm,semis,!!p.legacyLoop,p.cond||0,cutKey(p)].join('|')+(TR.tuneOn(p)?'|t'+TR.tuneKey(p,MX.key||(i||{}).key):'')+(p.pr&&p.pr.length?'|p'+TR.prKey(p.pr):'')+gSig(gProf(p,i));
+ const renderKey=(p,bpm,semis,i)=>[p.track,p.bar0,p.n,p.k||1,bpm,semis,!!p.legacyLoop,p.cond||0,cutKey(p)].join('|')+(TR.tuneOn(p)?'|t'+TR.tuneKey(p,MX.key||(i||{}).key):'')+(p.pr&&p.pr.length?'|p'+TR.prKey(p.pr):'')+(p.bounce?'|b'+p.bounce+'|'+(MX.key||(i||{}).key||''):'')+gSig(gProf(p,i));
  let syncing=null,syncId=0;
  // decoded audio is kept by its address (the last 32): going back to a snapshot, or to a part you had, doesn't fetch and
  // decode it again, and a snapshot can be made ready before it is switched to
@@ -6026,6 +6059,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   for(const r of rs){if(!owns())return;if(W[r])continue;const w=W[r]={want:want(r),buf:null};
    try{const x=await api('api/stems/oswarp',{sample:p.sample,key:key||null,trim,beats:p.warp,bpm,semis:TR.semis(p.off||0,p)+r});const buf=await decode(url(x.url));if(W[r]===w)w.buf=buf}
    catch(e){if(W[r]===w)delete W[r]}}}
+ // a Tune whose singing isn't tracked yet plays untuned (the server answers tune_pending and tracks it in the background):
+ // asked again until it is there, then the part's key is dropped and sync renders it tuned, swapped in as any changed render key is
+ function tunePoll(id,p,want,ask){if(p._tunePoll)return;p._tunePoll=true;p._tunePend=true;const t0=Date.now();
+  const stop=()=>{p._tunePoll=false;p._tunePend=false;draw()};
+  const step=async()=>{if(MX.slots[id]!==p||!TR.tuneOn(p)||(p._key!=null&&p._key!==want)||Date.now()-t0>900000)return stop();
+   let r=null;try{r=await ask()}catch(e){}
+   if(MX.slots[id]!==p||!TR.tuneOn(p)||(p._key!=null&&p._key!==want))return stop();
+   if(r&&!r.tune_pending){p._key=null;stop();sync();return}
+   setTimeout(step,2500)};
+  setTimeout(step,2500);draw()}
  async function syncPart(id,info,bpm,current){
   const p=MX.slots[id],kind=role(id),os=isOS(id);
   if(!has(p))return;
@@ -6050,9 +6093,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const semis=TR.semis(p.semis,p);
    want=renderKey(p,bpm,semis,info);
    load=async()=>{
-    const r=await api('api/stems/render',{track,stem:kind,bar0,n,k,bpm,semis,legacy,cond,tune:TR.tuneReq(p,MX.key||info.key),cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p,info)});
+    const rq=TR.bounceRq(p,{track,stem:kind,bar0,n,k,bpm,semis,legacy,cond,tune:TR.tuneReq(p,MX.key||info.key),cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p,info)},MX.key||info.key);
+    const r=await api('api/stems/render',rq);
     const buf=await decode(url(r.url));
-    return {buf,sub:r.sub||0,whole:r.whole};
+    return {buf,sub:r.sub||0,whole:r.whole,pend:r.tune_pending?()=>api('api/stems/render',rq):null};
    };
   }
   if(p._key===want&&p.buf){
@@ -6066,7 +6110,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const request=p._request?.key===key?p._request:{key,pending:load()};
   p._request=request;
   try{
-   const {buf,sub,whole}=await request.pending;
+   const {buf,sub,whole,pend}=await request.pending;
    if(!owns())return;
    if(kind==='drums'){
     if(whole===false&&p.kit)return true;
@@ -6085,6 +6129,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      p._playingLoop={track:p.track,bar0:p.bar0,n:p.n,k:p.k,cut:p.cut||null};
      p.sub=sub;initHarm(id);startSrc(id);
     });
+    if(pend&&owns())tunePoll(id,p,want,pend);
    }
   }catch(e){
    if(owns())p.err=e.message;
@@ -6114,7 +6159,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    }catch(e){}
   }
  }
+ let syncHold=0;  // 🎲 all: the rolls inside it pick one after another (each pick fits to the parts before it) but sync once, at the end: a sync after every slot rendered the parts that the next roll replaced (a changed drum groove or key renders everything again)
  function sync(retry){
+  if(syncHold&&!retry)return Promise.resolve();
   grooveFix();
   if(!retry)MX._syncTry=0;  // (each new sync gets its own retries; only the timer's own retry spends them)
   splitKits();
@@ -6184,13 +6231,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')oFlush(true)});  // (what is queued goes out even if the page is closing)
  const ratedTxt=()=>MX.rated>=12?`recommendations learned from ${MX.rated} ratings`:`learning: ${MX.rated}/12 ratings before it adapts (👍 👎, what you keep and what you throw out)`;
  // each slot remembers the parts it has held: ↶ goes back to one you liked after trying something else, ↷ forward again
- const snap=(id,p)=>({...BLEND.fxFields(p),stem:role(id),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,legacyLoop:!!p.legacyLoop,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,tune:p.tune?{...p.tune}:undefined,artist:p.artist,title:p.title,bars:p.bars,why:p.why,alt:p.alt||null,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops?skRun(p.run):undefined,density:p.loops?skDens(p.density):undefined,...(p.loops?skMelody(p):{}),swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,steps:(p.steps||[]).slice(),every:p.every,trim:p.trim?p.trim.slice():null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,fit:p.fit,imp:p.imp,speed:p.speed||undefined});  // (a stem part's Shape too: its fades and direction)
+ const snap=(id,p)=>({...BLEND.fxFields(p),stem:role(id),track:p.track,bar0:p.bar0,n:p.n,k:p.k||1,cut:p.cut&&p.cut.length?p.cut.map(c=>c.slice()):undefined,xf:p.cut&&p.cut.length&&p.xf||undefined,off:p.off||0,ct:p.ct||0,legacyLoop:!!p.legacyLoop,kit:p.kit||undefined,hk:p.hk==='oct'?'oct':undefined,cond:p.cond||undefined,tune:p.tune?{...p.tune}:undefined,artist:p.artist,title:p.title,bars:p.bars,why:p.why,alt:p.alt||null,bounce:p.bounce||undefined,pads:rackPads(p),loops:skipLoops(p),from:p.loops?skFrom(p.from):undefined,seq:p.loops?(p.seq||[]).slice():undefined,res:p.loops?p.res||16:undefined,run:p.loops||p.pads&&p.run?skRun(p.run):undefined,density:p.loops||p.pads&&p.density!=null?skDens(p.density):undefined,ck:p.loops&&p.ck?1:undefined,rseed:(p.loops||p.pads)&&p.rseed||undefined,...(p.loops?skMelody(p):{}),...(p.loops||p.pads?skVarOut(p):{}),swing:p.pads&&p.swing||undefined,human:p.pads&&p.human||undefined,seed:p.pads&&p.seed||undefined,tall:p.pads&&p.tall||undefined,wide:p.pads&&p.wide||undefined,sample:p.sample,sid:p.sid,sub:p.sub,cat:p.cat,dur:p.dur,key:p.key,steps:(p.steps||[]).slice(),every:p.every,trim:p.trim?p.trim.slice():null,warp:p.warp||0,fin:p.fin||0,fout:p.fout||0,back:p.back||undefined,hold:p.hold||undefined,gate:p.gate&&Object.keys(p.gate).length?{...p.gate}:undefined,pr:p.pr&&p.pr.length?p.pr.map(x=>x.slice()):undefined,fadein:p.fadein||undefined,fadeout:p.fadeout||undefined,fit:p.fit,imp:p.imp,speed:p.speed||undefined});  // (a stem part's Shape too: its fades and direction)
  MX.hist={};MX.hpos={};
  const sameHistoryPart=(a,b)=>a&&a.stem===b.stem&&a.track===b.track&&a.sample===b.sample&&
-  a.bar0===b.bar0&&a.n===b.n&&a.k===b.k&&a.legacyLoop===b.legacyLoop&&(!a.pads||JSON.stringify(a.pads)===JSON.stringify(b.pads))&&(!a.loops||JSON.stringify([a.from,a.loops,a.seq,a.res,a.n,a.pitch,a.pseed,a.formant])===JSON.stringify([b.from,b.loops,b.seq,b.res,b.n,b.pitch,b.pseed,b.formant]));
+  a.bar0===b.bar0&&a.n===b.n&&a.k===b.k&&a.legacyLoop===b.legacyLoop&&(!a.pads||JSON.stringify(a.pads)===JSON.stringify(b.pads))&&(!a.loops||JSON.stringify([a.from,a.loops,a.seq,a.res,a.n,a.pitch,a.pseed,a.formant,a.cond,a.fill,a.vary,a.drift,a.plen])===JSON.stringify([b.from,b.loops,b.seq,b.res,b.n,b.pitch,b.pseed,b.formant,b.cond,b.fill,b.vary,b.drift,b.plen]));
  // (a stem part's Shape edit, its direction or a fade, is a step too)
  function hpush(id){const p=MX.slots[id];if(!has(p))return;const H=MX.hist[id]||(MX.hist[id]=[]),at=MX.hpos[id]??-1,sn=snap(id,p);
-  if(sameHistoryPart(H[at],sn)&&(H[at].cond||0)===(sn.cond||0)&&TR.tuneSig(H[at])===TR.tuneSig(sn)&&H[at].hk===sn.hk&&!!H[at].back===!!sn.back&&(H[at].fadein||0)===(sn.fadein||0)&&(H[at].fadeout||0)===(sn.fadeout||0))return;H.length=at+1;H.push(sn);if(H.length>40)H.shift();MX.hpos[id]=H.length-1}
+  if(sameHistoryPart(H[at],sn)&&JSON.stringify(H[at].cond||0)===JSON.stringify(sn.cond||0)&&TR.tuneSig(H[at])===TR.tuneSig(sn)&&H[at].hk===sn.hk&&!!H[at].back===!!sn.back&&(H[at].fadein||0)===(sn.fadein||0)&&(H[at].fadeout||0)===(sn.fadeout||0))return;H.length=at+1;H.push(sn);if(H.length>40)H.shift();MX.hpos[id]=H.length-1}
  async function hgo(id,d){const H=MX.hist[id]||[],at=(MX.hpos[id]??-1)+d;if(at<0||at>=H.length)return;out('replaced',id,{by:'history'});const p=MX.slots[id]||(MX.slots[id]={db:-2});
   MX.hpos[id]=at;delete p._hkRequest;delete p.hk;delete p.eq8;delete p.fxOrder;delete p.rvb;delete p.tenv;delete p.wob;delete p._viewKey;Object.assign(p,H[at],{since:performance.now(),harm:null,hup:undefined,buf:null,_hc:null,_key:null,_next:null,wbuf:null,_wkey:null,_warpRequest:null});if(MX.roles[id]!==H[at].stem&&H[at].stem)MX.roles[id]=H[at].stem;out('restored',id,{by:'history'});await sync()}
  // 🎲 without the wait: once the mixer settles, each unlocked stem slot's next part is picked, rendered and decoded in
@@ -6203,10 +6250,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   const tok=MX.pre[id]={sig,ready:false};
   try{const r=await preApi('api/stems/pick',{stem,slot:id,state:state(),avoid:(MX.recent[id]||[]).filter(Number.isInteger).slice(-60),n:p.n,deal:'pre',fav:!!MX.favOnly});if(!r.part||MX.pre[id]!==tok)return;
    const q=r.part;if(CLEANED.has(stem)&&p.cond)q.cond=p.cond;if(stem==='vocals'&&p.tune)q.tune={...p.tune};
-   const rr=await preApi('api/stems/render',{track:q.track,stem,bar0:q.bar0,n:q.n,k:q.k||1,bpm,semis:TR.semis(q.semis||0,q),cond:q.cond,tune:TR.tuneReq(q,MX.key||MX.info?.key),groove:gProf(q)});
+   const rq={track:q.track,stem,bar0:q.bar0,n:q.n,k:q.k||1,bpm,semis:TR.semis(q.semis||0,q),cond:q.cond,tune:TR.tuneReq(q,MX.key||MX.info?.key),groove:gProf(q)},rr=await preApi('api/stems/render',rq);
    if(rr.whole)q.kit=true;
    const buf=await decode(url(rr.url)),hc=await BLEND.harmMeasure(buf,'oct');
-   if(MX.pre[id]===tok)Object.assign(tok,{part:q,buf,hc,sub:rr.sub||0,ready:true})}catch(e){if(MX.pre[id]===tok)delete MX.pre[id]}}
+   if(MX.pre[id]===tok)Object.assign(tok,{part:q,buf,hc,sub:rr.sub||0,ready:true,pend:rr.tune_pending?()=>api('api/stems/render',rq):null})}catch(e){if(MX.pre[id]===tok)delete MX.pre[id]}}
  // the next part for each track's die, fetched ahead, one track at a time and only while nothing you asked for is
  // running or has just finished (a pick takes the server a second or more, and your click would wait behind it)
  let preT=0,preGen=0;const PRE_IDLE=1200,preIdle=()=>!apiBusy&&performance.now()-apiLast>=PRE_IDLE;
@@ -6226,14 +6273,16 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(isOS(stem)&&old&&old.sample){r.part.n=old.n;r.part.every=old.every;if((old.steps||[]).length)r.part.steps=old.steps.slice()}  // a new sound (the die, a best fit, one you chose): where you placed its hits stays
   MX.slots[stem]=Object.assign(keep,r.part,{hk:'oct',ct:r.part.ct||0,since:performance.now(),buf:null,_key:null,_next:null});spDeal(stem,old);if(MX.pr&&MX.pr.id===stem)MX.pr=null;rec.push(isOS(stem)?r.part.sample:r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}hpush(stem);
   if(pre_){const np=MX.slots[stem];api('api/stems/dealt',{pre:pre_,via}).then(x=>{if(x&&x.imp&&!np.imp)np.imp=x.imp}).catch(()=>{})}  // a prefetched deal is recorded once it plays (its id is kept with the next save)
-  if(hit){const p=MX.slots[stem];p.buf=hit.buf;p.sub=hit.sub;p._hc=hit.hc;initHarm(stem);p._key=renderKey(p,MX.bpm,TR.semis(p.semis||0,p));p._playingLoop={track:p.track,bar0:p.bar0,n:p.n,k:p.k};startSrc(stem);draw()}  // it's playing already; sync only confirms
+  if(hit){const p=MX.slots[stem];p.buf=hit.buf;p.sub=hit.sub;p._hc=hit.hc;initHarm(stem);p._key=renderKey(p,MX.bpm,TR.semis(p.semis||0,p));p._playingLoop={track:p.track,bar0:p.bar0,n:p.n,k:p.k};startSrc(stem);if(hit.pend)tunePoll(stem,p,p._key,hit.pend);draw()}  // it's playing already; sync only confirms
   await sync()}
  // the samples dealt lately on every one-shot, vocal-shot and pad track (this one's last: the newest), so the dice
  // leaves their songs out wherever they were dealt (stems._song_draw)
  const osRecent=id=>{const mine=(MX.recent[id]||[]).slice(-60);return Object.entries(MX.recent).filter(([k,v])=>k!==id&&Array.isArray(v)).flatMap(([,v])=>v.filter(x=>typeof x==='string').slice(-40)).slice(-140).concat(mine)};
  async function rollAll(via){const pr={drums:0,skip:0.5,tops:1,rack:1.5,other:2,bass:3,vocals:4,oneshot:5,vox:5,pad:6},miss=[];  // 'other' before bass and vocals: it sets the key they fit to
-  for(const s of MX.order.slice().sort((a,b)=>(pr[role(a)]??7)-(pr[role(b)]??7)))  // (a drum rack too: new sounds, your pattern stays with each kind; "Keep on all" keeps it)
-  if(!(MX.slots[s]&&MX.slots[s].lock)&&await roll(s,true,undefined,via||'all')==='fav')miss.push(s);
+  syncHold++;
+  try{for(const s of MX.order.slice().sort((a,b)=>(pr[role(a)]??7)-(pr[role(b)]??7)))  // (a drum rack too: new sounds, your pattern stays with each kind; "Keep on all" keeps it)
+  if(!(MX.slots[s]&&MX.slots[s].lock)&&await roll(s,true,undefined,via||'all')==='fav')miss.push(s)}finally{syncHold--}
+  await sync();
   if(miss.length)toast(`favorites only: no favorite fits ${miss.map(s=>TR.label(s)).join(', ')} (${miss.length>1?'they keep their parts':'it keeps its part'}); turn ♥ off to deal from the whole library`);
   if(!MX.on&&MX.order.some(s=>has(MX.slots[s])))play(true)}
  // what the toast says when favorites only finds nothing for a track (favs: how many favorites there are of its kind)
@@ -6455,8 +6504,18 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // a rack's play line, in its lane and in each pad's row of its Edit grid: one pass of its cycle (n bars), faint on the
  // passes "every 2nd / 4th" sits out, as a one-shot's
  function rackPlayhead(id){const p=MX.slots[id],L=document.querySelectorAll(`[data-rkph="${CSS.escape(id)}"]`);if(!p||!L.length)return;
-  const d=(p.n||1)*barLenM(),t=AC.currentTime-MX.t0,x=((t%d)+d)%d/d,rest=(p.every||1)>1&&Math.floor(t/d)%(p.every||1);
-  L.forEach(e=>{e.style.setProperty('--x',x.toFixed(4));e.style.display=t<0?'none':'block';e.style.opacity=rest?'.25':''})}
+  const d=(p.loops?skLaneBars(p):p.n||1)*barLenM(),t=AC.currentTime-MX.t0,x=((t%d)+d)%d/d,rest=(p.every||1)>1&&Math.floor(t/d)%(p.every||1);
+  L.forEach(e=>{e.style.setProperty('--x',x.toFixed(4));e.style.display=t<0?'none':'block';e.style.opacity=rest?'.25':''});if(p.loops)skReadHeads(id,p)}
+ // a Step Slicer's read heads, a frame at a time while it plays: the cell sounding now lit brighter (.now), and in its
+ // layer's row a thin marker (.skrh) at the place in that song's audio its chop comes from (the pass's own order when
+ // the Variations vary it: skCutOf, else the layer's), moving through it during the step. Rows not sounding: none
+ function skReadHeads(id,p){if(skIsVC(p)){vcReadHeads(id,p);return}const ln=document.querySelector(`[data-sklane="${CSS.escape(id)}"]`);if(!ln||!(p.seq||[]).length)return;
+  const res=p.res||16,cyc=(p.n||1)*res,Ls=skLaneBars(p)*res,sl=barLenM()/res,t=AC.currentTime-MX.t0,kf=t/sl,k=Math.floor(kf),f=kf-k,s=((k%cyc)+cyc)%cyc,kk=((k%Ls)+Ls)%Ls;
+  const VV=t<0?null:skVarNow(p),j=t<0?-1:skLayerAt(p,VV,k,cyc),l=j>=0?p.loops[j]:null,o=l?skCutOf(p,VV,l,j,Math.floor(k/cyc)).o:null,c=l?(o?o[s]:s):-1;
+  const now=j>=0?ln.querySelector(`[data-skcell="${CSS.escape(id)}:${j}:${kk}"]`):null;ln.querySelectorAll('.mxskc.now').forEach(e=>{if(e!==now)e.classList.remove('now')});if(now)now.classList.add('now');
+  p.loops.forEach((_,jj)=>{const cv=ln.querySelector(`[data-skwave="${CSS.escape(id)}:${jj}"]`),box=cv&&cv.parentElement;if(!box)return;let m=box.querySelector(':scope>.skrh');
+   if(jj!==j||!(c>=0)){if(m)m.style.display='none';return}
+   if(!m){m=document.createElement('i');m.className='skrh';m.dataset.skrh=id+':'+jj;box.appendChild(m)}m.style.setProperty('--x',((c+Math.min(1,Math.max(0,f)))/Ls).toFixed(4));m.dataset.chop=c;m.style.display='block'})}
  // open a saved combination (also: back to it as saved, dropping what you changed since)
  function clearAll(){MX.loose=null;MX.order.forEach(retire);MX.slots={};MX.snaps=[];MX.trans=[];MX.autoHold=8;MX.snapSel=null;MX.snapsOf=null;MX.duck={};MX.info=null;MX.name='';MX.savedSig=null;MX.num={};MX.numNext=1;MX.names={};MX.rename=null;setOpened(null)}
  // the saved mix that is open (opened or last saved here) and its updated_at then: ↺ and 🗑 act on it (not on the name being typed),
@@ -6554,7 +6613,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(MX.splice)requestAnimationFrame(()=>spliceDraw(MX.splice));if(MX.trimOpen&&!isOS(MX.trimOpen))requestAnimationFrame(()=>TR.shapeDraw(MX.trimOpen));if(MX.rkPe)rkWaves();if(MX._rkbFocus)rkRefocus()}
  // the Master Groove select's options: each filled stem part and Step Slicer (its first layer) by number and stem, the song in the title, then none, then straight; the default ('') shows as the track the server says it follows (info.groove.from), or none
  function grooveOpts(I){const g=I.groove,from=g&&g.from||null,vals=MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>MX.slots[id].loops?id+'~0':id),pick=MX.groove||(from?vals.find(v=>v===from)||vals.find(v=>v.split('~')[0]===from.split('~')[0])||'':'none'),o=(v,t,ti)=>`<option value="${esc(v)}" ${pick===v?'selected':''}${ti?` title="${esc(ti)}"`:''}>${esc(t)}</option>`;
-  return MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>{const p=MX.slots[id];return o(p.loops?id+'~0':id,`${MX.num&&MX.num[id]?MX.num[id]+' ':''}${BLEND.tname(id,role(id)==='skip'?'step slicer':role(id))}`,`${p.artist||''} — ${p.title||''}`)}).join('')+o('none','none')+o('straight','straight')}
+  return MX.order.filter(id=>{const p=MX.slots[id];return p&&!p.pads&&!isOS(id)&&has(p)}).map(id=>{const p=MX.slots[id];return o(p.loops?id+'~0':id,`${MX.num&&MX.num[id]?MX.num[id]+' ':''}${BLEND.tname(id,role(id)==='skip'?(skIsVC(p)?'vocal chopper':'step slicer'):role(id))}`,`${p.artist||''} — ${p.title||''}`)}).join('')+o('none','none')+o('straight','straight')}
  // a Master Groove naming a track that is gone goes back to the default
  function grooveFix(){const m=MX.groove;if(m&&m!=='none'&&m!=='straight'){const id=m.split('~')[0],p=MX.slots[id];if(!p||!MX.order.includes(id)||!has(p))MX.groove=''}}
  function drawNow(){const L=$('list');if(st.tab!=='M'||!L)return;grooveFix();renum();lyLoad();lyVis();if(BLEND.pbDraw(L))return;const I=MX.info||{},fit=I.fit,restoreFocus=TR.retainFocus(L),keepPr=prKeep(L),ren=document.activeElement?.id==='mxname'?[document.activeElement.selectionStart,document.activeElement.selectionEnd]:null;
@@ -6565,7 +6624,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const p=MX.slots[id],R=role(id),os=isOS(id),filled=has(p),color=R==='skip'?BLEND.STEMVAR[skStem(skFrom(p&&p.from))]:BLEND.STEMVAR[R]||'--VOX';
    const name=`${BLEND.tnum(id)}${MX.rename&&MX.rename.id===id?`<input class="trname trnamein" data-mxrenin="${id}" maxlength="32" value="${esc(MX.rename.val)}" placeholder="${esc(TR.name(R))}" aria-label="Track name" title="Enter: keep it · Esc: leave it · empty: back to ${esc(TR.name(R))}">`:`<div class="trname" role="button" tabindex="0" aria-pressed="${TR.selected===id}" draggable="true" data-mxtrdrag="${id}" title="Select this track to edit effects · drag to move it up or down · double-click to rename it">${esc(label(id))}</div>`}`;
    const die=`<button class="tbtn trdie" data-mxroll="${id}" aria-label="New part" title="pull a part that fits" ${p?.lock?'disabled':''}>${TR.DIE}</button>`;
-   const more=R==='rack'||R==='skip'?rackMore(id):TR.more(id,ROLES,(MX.hist[id]||[]).length);
+   const more=R==='rack'||R==='skip'?rackMore(id):TR.more(id,kindList(),(MX.hist[id]||[]).length);
    const shut=MX.order.length>1?`<button class="tbtn trx" data-mxshut="${id}" aria-label="Remove the track" title="remove this track">×</button>`:'';
    const open=`<div class="trk${TR.selected===id?' selected':''}${p?.mute?' muted':''}${TR.isOpen(id)?' open':''}" data-mxrow="${id}" style="--trcol:var(${color})">`;
    const find=findHTML(id);
@@ -6618,7 +6677,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    <div class="mxlisthead">${TR.viewSwitch()}</div>
    ${MX.order.map(row).join('')}
    ${busHTML()}
-   ${MX.order.length<MAXT?`<div class="mxadd"><select id="mxaddrole">${ROLES.map(x=>`<option value="${x}">${ICON[x]} ${x==='oneshot'?'one-shot':x==='vox'?'vocal one-shot':x==='rack'?'drum rack':x==='skip'?'Step Slicer':x}</option>`).join('')}</select><button id="mxadd" title="another track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys…">＋ add slot</button>${MX.beats===undefined?(rkBeatsLoad(),''):(MX.beats||[]).length?`<select id="mxaddbeat" aria-label="A drum rack from a saved beat" title="a drum rack track playing a beat you saved: its pads and its pattern"><option value="">drum rack from a saved beat…</option>${MX.beats.map(g=>`<optgroup label="${esc(g.kit_name||'A kit')} · ${g.samples.length} pads">${g.beats.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('')}</optgroup>`).join('')}</select>`:''}</div>`:''}
+   ${MX.order.length<MAXT?`<div class="mxadd"><button id="mxadd" aria-haspopup="dialog" aria-label="Add a track" title="add a track (up to ${MAXT}): a second vocal, two drum layers, a pad under the keys… · opens the kinds to pick from"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></button>${MX.beats===undefined?(rkBeatsLoad(),''):(MX.beats||[]).length?`<select id="mxaddbeat" aria-label="A drum rack from a saved beat" title="a drum rack track playing a beat you saved: its pads and its pattern"><option value="">drum rack from a saved beat…</option>${MX.beats.map(g=>`<optgroup label="${esc(g.kit_name||'A kit')} · ${g.samples.length} pads">${g.beats.map(b=>`<option value="${esc(b.name)}">${esc(b.name)}</option>`).join('')}</optgroup>`).join('')}</select>`:''}</div>`:''}
    <div class="sub" style="margin-top:10px"><span id="mxrated">${ratedTxt()}</span> · stems follow the tempo and the Master Groove, pitched parts follow the key</div>
    <details class="mxsongs" id="mxsongs" ${MX.showSongs?'open':''}><summary>${MX.n==null?'':MX.n+' '}songs prepared for Mashup</summary>${songsHTML()}</details></div>`;
   const dt=$('mxsongs');if(dt)dt.ontoggle=async()=>{MX.showSongs=dt.open;if(dt.open){await refreshSongs();const el=dt.querySelector('.mxsl2');if(el)el.outerHTML=songsHTML();const sm=dt.querySelector('summary');if(sm)sm.textContent=`${MX.n} songs prepared for Mashup`}};
@@ -6665,6 +6724,28 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // ⇩ Ableton…: the Live set's options in the Samples export's own modal, with their ?, then the save-as flow. The choices
  // stay on MX. Rows that don't apply are hidden: pitch areas without areas, drum racks without a rack, bars each with
  // scenes or the strip.
+ // ＋ add slot: a dialog of the kinds of track, each with what it plays; a click picks one, a double-click (or Enter)
+ // adds it, the arrows move along them, Esc closes
+ const ADD_KINDS={drums:'a drum loop from a song',tops:'a song\'s hats, shakers and cymbals, without its kick',bass:'a bass line, fitted to the key',vocals:'a sung part, fitted to the key',other:'keys, guitars, pads: the rest of a song',oneshot:'a sample, hit on steps',vox:'a vocal sample, hit on steps',pad:'a sample held under the mix',rack:'a drum rack: pads on a step grid',vchop:'vocal loops joined into one waveform, cut into chops you play and sequence, tuned to the key',skip:'loops in layers, one heard a step'};
+ const addName=x=>({oneshot:'One-shot',vox:'Vocal one-shot',rack:'Drum rack',vchop:'Vocal Chopper',skip:'Step Slicer'})[x]||x[0].toUpperCase()+x.slice(1);
+ const ADD_LIST=()=>{const r=ROLES.slice();r.splice(r.indexOf('rack')+1,0,'vchop');return r};  // (Vocal Chopper: a Step Slicer of vocals, its own kind of track)
+ function mxAddOpen(){   // (two groups: parts of songs, then the instruments; a click adds one)
+  const SONG=['drums','bass','other','tops','vocals'],L=ADD_LIST(),rest=L.filter(x=>!SONG.includes(x)),pick=x=>`<button type="button" role="option" class="mxaddpick" data-mxaddpick="${x}" aria-selected="false" title="${esc(ADD_KINDS[x]||'')}"><span class="mxaddic">${x==='vchop'?'✂':ICON[x]}</span><b>${addName(x)}</b><span class="mxaddplus" aria-hidden="true">+</span></button>`;
+  modal(`<div id="mxaddmodal" class="mxaddm"><h2 style="margin:0">Add a track</h2>
+   <div class="mxaddgrp">From songs</div><div class="mxaddgrid" role="listbox" aria-label="Parts of songs">${SONG.filter(x=>L.includes(x)).map(pick).join('')}</div>
+   <div class="mxaddgrp">Instruments</div><div class="mxaddgrid" role="listbox" aria-label="Instruments">${rest.map(pick).join('')}</div>
+   <div class="edrow"><button data-close>cancel</button></div></div>`);
+  $('mxaddmodal').querySelector('[data-mxaddpick]').focus()}
+ async function mxAdd(role){if(MX.order.length>=MAXT)return;$('modal').hidden=true;const id='s'+Date.now().toString(36);const chop=role==='vchop';if(chop)role='skip';MX.order.push(id);MX.roles[id]=role;
+  if(chop){MX.slots[id]={stem:'skip',from:'vocals',loops:[],seq:[],n:1,res:16,run:[1,3],density:0.875,db:-2,vbars:VC_ALL};TR.selected=id}  // (a Vocal Chopper: dealt, its chops found and a sequence generated with no click: skipRoll, vcSync)
+  save();draw();await roll(id);if(!MX.on)play(true)}
+ const addPick=b=>{$('mxaddmodal').querySelectorAll('[data-mxaddpick]').forEach(x=>x.setAttribute('aria-selected',x===b));b.focus()};
+ $('modalBody').addEventListener('click',e=>{const b=e.target.closest?.('#mxaddmodal [data-mxaddpick]');if(b&&!$('modal').hidden)mxAdd(b.dataset.mxaddpick)});
+ $('modalBody').addEventListener('keydown',e=>{const b=e.target.closest?.('#mxaddmodal [data-mxaddpick]');if(!b)return;
+  if(e.key==='Enter'){e.preventDefault();mxAdd(b.dataset.mxaddpick);return}
+  if(e.key==='Escape'){e.preventDefault();$('modal').hidden=true;return}
+  const all=[...$('mxaddmodal').querySelectorAll('[data-mxaddpick]')],i=all.indexOf(b),step={ArrowRight:1,ArrowDown:2,ArrowLeft:-1,ArrowUp:-2}[e.key];
+  if(step){e.preventDefault();addPick(all[Math.max(0,Math.min(all.length-1,i+step))])}});
  const exAreas=()=>MX.order.some(id=>MX.slots[id]&&(MX.slots[id].pr||[]).length)||(MX.snaps||[]).some(sn=>sn&&Object.values(sn.slots||{}).some(q=>q&&(q.pr||[]).length));
  function mxExportOpen(){
   const name=(MX.name||'').trim(),areas=exAreas(),noBars=['session','strip'].includes(exLay()),o=(v,l,cur)=>`<option value="${v}" ${cur===v?'selected':''}>${l}</option>`;
@@ -6674,11 +6755,12 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <label for="mxexfx">effects</label><span><select id="mxexfx" title="${MX.fx===false?'FX are off here: the set is dry':{live:'Live devices you can change, set from each track\'s first snapshot: later snapshots\' levels and mutes carry, their own effect settings don\'t (the strip layout keeps them on second tracks) · ducks are not exported',rendered:'EQ, delay and reverb rendered; reordered chains include harmonics; active ordered Spatial FX or Duck rejects explicitly; no glue or master',dry:'no effects in the set'}[exFx()]}">${[['live','effects as Live devices'],['rendered','effects rendered'],['dry','dry']].map(([v,l])=>o(v,l,exFx())).join('')}</select>${hq('fx')}</span>
     <label for="mxexpr" ${areas?'':'hidden'}>pitch areas</label><span ${areas?'':'hidden'}><select id="mxexpr" ${areas?'':'hidden'} title="pitch areas in the Live set: rendered plays them exactly as here (the clip is not processed by Live); editable writes them as the clip's Transposition envelope, which you can change in Live, shifted by Live's Complex Pro warping">${[['baked','areas rendered'],['live','areas editable']].map(([v,l])=>o(v,l,MX.exPr||'baked')).join('')}</select>${hq('areas')}</span>
     ${exHasRack()?`<label for="mxexrk">drum racks</label><span><select id="mxexrk" title="drum rack tracks in the Live set: a Drum Rack with a MIDI clip you can edit in Live, its swing in the notes or in a groove you can change; or the pattern as a rendered audio loop (the safe choice)">${[['midi','racks as Drum Racks'],['groove','racks as Drum Racks, groove editable'],['audio','racks as audio']].map(([v,l])=>o(v,l,MX.exRk||'midi')).join('')}</select>${hq('racks')}</span>`:''}
+    ${MX.order.some(id=>role(id)==='skip'&&MX.slots[id])||(MX.snaps||[]).some(sn=>sn&&Object.entries(sn.slots||{}).some(([id,q])=>q&&(q.stem==='skip'||(sn.roles||{})[id]==='skip')))?`<label for="mxexsk">step slicers</label><span><select id="mxexsk" title="Step Slicer and Vocal Chopper tracks in the Live set: playable chops are a Simpler per chop and a MIDI clip of the sequence (a Step Slicer's each step's chance as the note's Probability, its A:B only on its passes; a Vocal Chopper's loops written out, each chop on the note it is sung on); or the cycle as a rendered audio loop">${[['audio','Step Slicers and Vocal Choppers as audio'],['chops','Step Slicers and Vocal Choppers as playable chops']].map(([v,l])=>o(v,l,MX.exSk==='chops'?'chops':'audio')).join('')}</select></span>`:''}
     <label for="mxexbars" ${noBars?'hidden':''}>bars each</label><span ${noBars?'hidden':''}><select id="mxexbars" ${noBars?'hidden':''} title="how long each section is in the Live set's arrangement">${[4,8,16].map(b=>o(b,b+' bars each',MX.exBars||8)).join('')}</select></span>
    </div>
    <div class="edrow"><button data-close>cancel</button><button id="mxexgo" class="pill" title="a Live set of this mashup: a track per slot, each part a looping clip at the tempo; each snapshot a scene in Session View, or laid end to end in the arrangement; muted tracks come muted · asks where to save it, starting at Mashups/&lt;its name&gt; in your Ableton samples folder">⇩ save the Live set…</button></div></div>`)}
  $('modalBody').addEventListener('change',e=>{const t=e.target;if(!t.closest?.('#mxexmodal'))return;
-  if(t.id==='mxexbars')MX.exBars=+t.value;else if(t.id==='mxexpr')MX.exPr=t.value;else if(t.id==='mxexrk')MX.exRk=t.value;
+  if(t.id==='mxexbars')MX.exBars=+t.value;else if(t.id==='mxexpr')MX.exPr=t.value;else if(t.id==='mxexrk')MX.exRk=t.value;else if(t.id==='mxexsk')MX.exSk=t.value;
   else if(t.id==='mxexlay'){MX.exLay=t.value;mxExportOpen()}else if(t.id==='mxexfx'){MX.exFx=t.value;mxExportOpen()}});
  $('modalBody').addEventListener('click',e=>{const b=e.target.closest?.('#mxexgo');if(b&&!b.disabled)mxExport(b)});
  const mxExReopen=()=>{if($('mxexmodal'))mxExportOpen()};
@@ -6687,10 +6769,10 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   t.disabled=true;t.textContent='where to save…';  // (said at once: the dialog is another window, and may open behind this one)
   try{const w=await api('api/stems/exportas',{name});if(w.to==null){mxExReopen();return}exTo=w.to}catch(err){toast('export: '+err.message);mxExReopen();return}  // (the Mac's save dialog, at the usual place and name: Enter keeps them)
   t.disabled=true;t.textContent='exporting…';
-  try{const r=await api('api/stems/export',{name,bpm:MX.bpm,key:MX.key||(MX.info&&MX.info.key)||null,groove:MX.groove||'',sections:secs,bars:MX.exBars||8,layout:exLay(),...(exLay()==='strip'?{hold:MX.autoHold||8,trans:MX.trans||[]}:{}),areas:MX.exPr||'baked',effects:MX.fx!==false?exFx():'dry',reverb:MX.reverb||null,glue:MX.glue.on!==false,master:MX.mast.on!==false,racks:['audio','groove'].includes(MX.exRk)?MX.exRk:'midi',breath:BREATH.exportCfg(MX),nums:(renum(),MX.num),names:Object.fromEntries(Object.entries(MX.names||{}).filter(([id])=>MX.order.includes(id)||(MX.snaps||[]).some(sn=>(sn.order||[]).includes(id)))),to:exTo||undefined});
+  try{const r=await api('api/stems/export',{name,bpm:MX.bpm,key:MX.key||(MX.info&&MX.info.key)||null,groove:MX.groove||'',sections:secs,bars:MX.exBars||8,layout:exLay(),...(exLay()==='strip'?{hold:MX.autoHold||8,trans:MX.trans||[]}:{}),areas:MX.exPr||'baked',effects:MX.fx!==false?exFx():'dry',reverb:MX.reverb||null,glue:MX.glue.on!==false,master:MX.mast.on!==false,racks:['audio','groove'].includes(MX.exRk)?MX.exRk:'midi',slicers:MX.exSk==='chops'?'chops':'audio',breath:BREATH.exportCfg(MX),nums:(renum(),MX.num),names:Object.fromEntries(Object.entries(MX.names||{}).filter(([id])=>MX.order.includes(id)||(MX.snaps||[]).some(sn=>(sn.order||[]).includes(id)))),to:exTo||undefined});
    if($('mxexmodal'))$('modal').hidden=true;
    {const done=new Set();secs.forEach(sc=>Object.entries(sc.slots||{}).forEach(([id,p])=>{const k=has(p)&&dwKey(id,p);if(k&&!done.has(k)){done.add(k);out('exported',id,null,p)}}))}
-   toast(`Live set → ${exTo?exTo:`${r.dest}/${r.als}`} · ${r.tracks} tracks, ${r.layout==='strip'&&r.strip?`the strip's run in the arrangement: ${r.sections} snapshots held ${r.strip.hold} bars each, ${r.strip.transitions} transition${r.strip.transitions===1?'':'s'}, ${r.strip.bars} bars in all${r.strip.note?` (${r.strip.note})`:''}, and ${r.scenes} scene${r.scenes>1?'s':''} in Session View`:r.layout==='arrangement'?`${r.sections} section${r.sections>1?'s':''} of ${r.bars} bars`:`${r.scenes} scene${r.scenes>1?'s':''} in Session View${r.layout==='both'?' and the arrangement':''}`}, ${exFxSaid(r.effects)}${r.areas?` · ${r.areas} pitch area${r.areas>1?'s':''} ${r.areas_as==='live'?'as clip envelopes':'rendered in'}`:''}${exRkSaid(r.racks)}`);if(exTo){const folder=exTo.replace(/\/[^/]*$/,''),tt=document.getElementById('toast');  // (saved somewhere else: offer to make that the usual place)
+   toast(`Live set → ${exTo?exTo:`${r.dest}/${r.als}`} · ${r.tracks} tracks, ${r.layout==='strip'&&r.strip?`the strip's run in the arrangement: ${r.sections} snapshots held ${r.strip.hold} bars each, ${r.strip.transitions} transition${r.strip.transitions===1?'':'s'}, ${r.strip.bars} bars in all${r.strip.note?` (${r.strip.note})`:''}, and ${r.scenes} scene${r.scenes>1?'s':''} in Session View`:r.layout==='arrangement'?`${r.sections} section${r.sections>1?'s':''} of ${r.bars} bars`:`${r.scenes} scene${r.scenes>1?'s':''} in Session View${r.layout==='both'?' and the arrangement':''}`}, ${exFxSaid(r.effects)}${r.areas?` · ${r.areas} pitch area${r.areas>1?'s':''} ${r.areas_as==='live'?'as clip envelopes':'rendered in'}`:''}${r.tune_baked?` · ${r.tune_baked} tuned clip${r.tune_baked>1?'s':''}: their pitch areas are rendered in (Tune needs them in the audio)`:''}${exRkSaid(r.racks)}`);if(exTo){const folder=exTo.replace(/\/[^/]*$/,''),tt=document.getElementById('toast');  // (saved somewhere else: offer to make that the usual place)
     tt.insertAdjacentHTML('beforeend',' <button id="mxexroot" title="from now on mashups are saved in this folder, each in a folder of its own">always save mashups in this folder</button>');clearTimeout(toast.t);toast.t=setTimeout(()=>{tt.hidden=true},15000);
     document.getElementById('mxexroot').onclick=async()=>{try{const x=await api('api/stems/exportroot',{folder});toast('mashups are saved in '+x.root+' from now on')}catch(err){toast('couldn’t set the folder: '+err.message)}}}}catch(err){toast('export failed: '+err.message);mxExReopen();return}draw()}
  const L=$('list');
@@ -6719,7 +6801,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(MX._prDragged&&ds.mxstep)return;  // (a Shift-drag across the steps chose an area: its last click is not a step's)
   if(t.id==='mxplay'){play(!MX.on);return}if(t.id==='mxall'){await rollAll();return}
   if(t.id==='mxfavonly'){MX.favOnly=!MX.favOnly;try{localStorage.setItem('dcMxFavOnly',MX.favOnly?'1':'0')}catch(e){}MX.pre={};draw();prefetchSoon();toast(MX.favOnly?'favorites only: the dice deals from your favorites':'the dice deals from the whole library again');return}
-  if(t.id==='mxadd'){const id='s'+Date.now().toString(36);MX.order.push(id);MX.roles[id]=$('mxaddrole').value;save();draw();await roll(id);if(!MX.on)play(true);return}
+  if(t.id==='mxadd'){mxAddOpen();return}
   if(ds.mxrm||ds.mxshut){const id=ds.mxrm||ds.mxshut,at=MX.order.indexOf(id),focused=document.activeElement?.closest('[data-mxrow]')?.dataset.mxrow===id;retire(id);delete MX.slots[id];delete MX.roles[id];if(MX.names)delete MX.names[id];MX.order=MX.order.filter(x=>x!==id);
    if(TR.selected===id){const next=MX.order.slice(at).find(x=>has(MX.slots[x]))||MX.order.slice(0,at).reverse().find(x=>has(MX.slots[x]));TR.selected=null;if(next){TR.select(next);if(focused)document.querySelector(`[data-mxrow="${CSS.escape(next)}"] .trname`)?.focus({preventScroll:true})}}
    if(MX.find&&MX.find.stem===id)MX.find=null;await sync();return}
@@ -6743,6 +6825,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    try{await sync()}finally{delete p._cleaning;draw()}return;
   }
   if(ds.mxtune){  // Vocals: Tune on / off (its Strength and Glide kept; the part's tune, as Clean's cond: rendered again)
+   if(skIsVC(MX.slots[ds.mxtune])){vcTuneToggle(ds.mxtune);return}   // (a Vocal Chopper's: the same card, in its Pitch tab)
    const id=ds.mxtune,p=MX.slots[id];if(!p||role(id)!=='vocals'||p._tuning)return;
    if(!p.tune)p.tune={amt:1,spd:0};else if(TR.tuneOn(p))p.tune.off=true;else{delete p.tune.off;if(!(p.tune.amt>0))p.tune.amt=1}
    const entry=MX.hist[id]?.[MX.hpos[id]];
@@ -6813,9 +6896,14 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    apply(id);hpush(id);await sync();markSave();
    toast(`${TR.name(R)} is a one-shot now: it plays once every ${cyc} bars · click steps to place it, Shape to trim it · ↶ brings the loop back${p.pr&&p.pr.length?' · its pitch areas are not carried over yet':''}`);return}
   if(ds.mxfind){if(MX.find&&MX.find.stem===ds.mxfind){MX.find=null;draw();return}MX.find={stem:ds.mxfind,q:''};await refreshSongs();draw();return}  // (songs still being prepared show up as they finish)
+  if(ds.mxslbounce){slBounce(ds.mxslbounce);return}
+  if(ds.mxsldefault){skdSave(ds.mxsldefault);return}
+  if(ds.mxvcclean){const p=MX.slots[ds.mxvcclean];if(skIsVC(p)){if(p.clean===false)delete p.clean;else p.clean=false;skChanged(ds.mxvcclean,true)}return}   // (Clean vocal on / off: its waveform made again, its chops where they are)
+  if(ds.mxvcclear){vcClear(ds.mxvcclear);return}
+  if(ds.mxvcfind){vcFind(ds.mxvcfind);return}
   if(ds.mxdup){const id=ds.mxdup,p=MX.slots[id];if(!has(p))return;if(MX.order.length>=MAXT){toast(`the mashup is full (${MAXT} tracks)`);return}
    const nid='s'+Date.now().toString(36),q={};Object.keys(p).forEach(k=>{if(k[0]!=='_')q[k]=Array.isArray(p[k])?p[k].slice():p[k]});  // everything but its audio chain; the decoded audio is shared
-   if(q.pads)q.pads=p.pads.map((x,j)=>Object.assign(rackPads(p)[j],{_buf:x._buf,_bk:x._bk,_tk:x._tk,_tkk:x._tkk}));if(q.loops)q.loops=p.loops.map((x,j)=>Object.assign(skipLoops(p)[j],{_buf:x._buf,_bk:x._bk}));q.lock=false;q.solo=false;q.since=performance.now();q._key=p._key;q._hc=p._hc;q._legacyHc=p._legacyHc;q._playingLoop=p._playingLoop;MX.slots[nid]=q;MX.roles[nid]=role(id);MX.order.splice(MX.order.indexOf(id)+1,0,nid);if((MX.duck||{})[id])MX.duck[nid]=Object.assign({},MX.duck[id]);
+   if(q.pads)q.pads=p.pads.map((x,j)=>Object.assign(rackPads(p)[j],{_buf:x._buf,_bk:x._bk,_tk:x._tk,_tkk:x._tkk}));if(q.loops)q.loops=p.loops.map((x,j)=>Object.assign(skipLoops(p)[j],{_buf:x._buf,_bk:x._bk,_bn:x._bn}));q.lock=false;q.solo=false;q.since=performance.now();q._key=p._key;q._hc=p._hc;q._legacyHc=p._legacyHc;q._playingLoop=p._playingLoop;MX.slots[nid]=q;MX.roles[nid]=role(id);MX.order.splice(MX.order.indexOf(id)+1,0,nid);if((MX.duck||{})[id])MX.duck[nid]=Object.assign({},MX.duck[id]);
    {const b=MX.breath;if(b&&typeof b==='object'&&b.v===2&&b.tracks&&b.tracks[id])b.tracks[nid]=JSON.parse(JSON.stringify(b.tracks[id]))}  // its Spatial FX knobs too (kept for the whole mix by track id, so they don't come with the slot)
    q._loading=!!p._loading;q._request=p._request;q._wkey=p._wkey;q._warpRequest=p._warpRequest;
    hpush(nid);if(MX.on){if(isOS(nid)){chain(nid);apply(nid)}else startSrc(nid)}
@@ -6936,17 +7024,19 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  }
  L.addEventListener('change',async e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset;
   if(t.id==='mxbpm'){if(tempoDrag)return;MX.bpm=Math.max(50,Math.min(200,+t.value||100));const was=MX.on;if(was)play(false);await sync();MX.order.forEach(apply);if(was)play(true);return}
-  if(t.id==='mxkey'){MX.key=t.value;await sync();return}
+  if(t.id==='mxkey'){MX.key=t.value;MX.order.forEach(id=>{if(skIsVC(MX.slots[id]))vcRetune(id)});await sync();return}
   if(t.id==='mxgroove'){MX.groove=t.value;await sync();return}
   if(t.id==='mxexbars'){MX.exBars=+t.value;return}
   if(t.id==='mxexlay'){MX.exLay=t.value;draw();return}
   if(t.id==='mxexpr'){MX.exPr=t.value;return}
   if(t.id==='mxexfx'){MX.exFx=t.value;draw();return}
   if(t.id==='mxexrk'){MX.exRk=t.value;return}
+  if(t.id==='mxexsk'){MX.exSk=t.value;return}
   if(t.id==='mxrvtype'){BLEND.out(MX,AC);BLEND.setReverb(MX,t.value);save();draw();return}        // a type brings its own decay
   if(t.id==='mxrvdecay'){BLEND.out(MX,AC);BLEND.setReverb(MX,MX.reverb.type,+t.value);save();markSave();return}  // (on release: the room is rebuilt)
-  if(ds.mxrole){const id=ds.mxrole,old=MX.slots[id];if(MX.roles[id]===t.value)return;out('replaced',id,{by:'role'});stopSrc(id);MX.roles[id]=t.value;  // a new role: a new part of that kind, the slot's mix settings stay
-   if(old)MX.slots[id]={db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,fadein:old.fadein,fadeout:old.fadeout,back:isOS(id)||old.sample?undefined:old.back,half:old.half,_c:old._c,n:old.n,_v:old._v,_viewMode:old._viewMode,_preset:old._preset,_blank:true};
+  if(ds.mxrole){const id=ds.mxrole,old=MX.slots[id],to=t.value;if(kindOf(id)===to)return;out('replaced',id,{by:'role'});stopSrc(id);MX.roles[id]=to==='vchop'?'skip':to;  // a new role: a new part of that kind, the slot's mix settings stay (a Vocal Chopper: a slicer of vocals)
+   const vc=to==='vchop'?{stem:'skip',from:'vocals',loops:[],seq:[],n:1,res:16,run:[1,3],density:0.875,vbars:VC_ALL}:{};if(!old&&to==='vchop')MX.slots[id]={db:-2,...vc};
+   if(old)MX.slots[id]={...vc,db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,fadein:old.fadein,fadeout:old.fadeout,back:isOS(id)||old.sample?undefined:old.back,half:old.half,_c:old._c,n:old.n,_v:old._v,_viewMode:old._viewMode,_preset:old._preset,_blank:true};
    apply(id);  // reroute any echoes while the new part loads
    await roll(id,false,undefined,'role');if(MX.slots[id]&&MX.slots[id]._blank){retire(id);delete MX.slots[id];await sync()}return}
   if(ds.mxbestn){MX.bestN=+t.value;await bestLoad(ds.mxbestn,MX.best&&MX.best.song);return}
@@ -7004,7 +7094,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const RK_MAX=16,RK_KINDS=['kick','snare','clap','hat','shaker','cymbal','tom','perc'];
  const rkSet=(o,k,v)=>{if(v!=null&&v!==''&&v!==0&&v!==false&&!(Array.isArray(v)&&!v.length)&&!(typeof v==='object'&&!Array.isArray(v)&&!Object.keys(v).length))o[k]=v;return o};
  function rackPads(p){return p&&Array.isArray(p.pads)?p.pads.map(x=>{const o={sample:x.sample,name:x.name||'',kind:x.kind||'perc',steps:(x.steps||[]).slice(),vel:x.vel&&Object.keys(x.vel).length?{...x.vel}:undefined,db:x.db||0,mute:!!x.mute};
-   rkSet(o,'label',x.label);rkSet(o,'flam',x.flam&&x.flam.slice());rkSet(o,'tune',x.tune);rkSet(o,'start',x.start);rkSet(o,'end',x.end);rkSet(o,'decay',x.decay);rkSet(o,'choke',x.choke);
+   rkSet(o,'label',x.label);rkSet(o,'flam',x.flam&&x.flam.slice());rkSet(o,'cond',rkCondOf(x,16*(p.n||1)));rkSet(o,'tune',x.tune);rkSet(o,'start',x.start);rkSet(o,'end',x.end);rkSet(o,'decay',x.decay);rkSet(o,'choke',x.choke);
    if(rkSet(o,'takes',x.takes&&x.takes.slice()).takes){rkSet(o,'pins',x.pins&&Object.fromEntries(Object.entries(x.pins).filter(([,v])=>v)));if(x.order==='shuffle')o.order='shuffle';rkSet(o,'seed',x.seed)}return o}):undefined}
  const rkKind=sub=>{const t=(sub||'').toLowerCase();return /^kick/.test(t)?'kick':/^snare/.test(t)?'snare':/rim|clap/.test(t)?'clap':/hat/.test(t)?'hat':/ride|crash|cymbal/.test(t)?'cymbal':/shaker|tamb/.test(t)?'shaker':/tom/.test(t)?'tom':'perc'};
  const rkCol=k=>`var(--K-${RK_KINDS.includes(k)?k:'perc'})`,rkLab=x=>x.label||x.kind||'perc',rkSort=pads=>pads.sort((a,b)=>RK_KINDS.indexOf(a.kind)-RK_KINDS.indexOf(b.kind));
@@ -7084,34 +7174,54 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // what plays on the rack's k-th 16th from the top: [{j: pad, dt: seconds from the step, v, w: take, grace}]. The
  // same function as stems.rack_hits: swing, seeded humanize, flams, takes in turn over rkPasses times round.
  const rkGcd=(a,b)=>b?rkGcd(b,a%b):a,rkSteps=(x,cyc)=>[...new Set(x.steps||[])].filter(s=>s>=0&&s<cyc).sort((a,b)=>a-b);
- function rkPasses(p){const cyc=16*(p.n||1);let P=1;(p.pads||[]).forEach(x=>{const nt=1+(x.takes||[]).length,act=rkSteps(x,cyc).length;if(nt<2||!act)return;const m=nt/rkGcd(act,nt);P=P*m/rkGcd(P,m);if(x.order==='shuffle')P=P*4/rkGcd(P,4)});return Math.min(P,6)}
+ function rkPasses(p){const cyc=16*(p.n||1);let P=1;(p.pads||[]).forEach(x=>{const nt=1+(x.takes||[]).length,act=rkSteps(x,cyc).length;if(nt<2||!act)return;const m=nt/rkGcd(act,nt);P=P*m/rkGcd(P,m);if(x.order==='shuffle')P=P*4/rkGcd(P,4)});P=Math.min(P,6);
+  const V=rkVar(p);if(V){const vp=window.SLICETUNE.passes(V.R.pads.flatMap(x=>x.cond||[]),V.R,cyc,null);P=Math.min(24,P*vp/rkGcd(P,vp))}return P}   // (Variations: their passes too, as stems.rack_passes)
+ // a pad's conditions as saved (cyc steps; undefined when none): the Variations of a rack's steps (static/slicetune.js rackPass)
+ function rkCondOf(x,cyc){if(!Array.isArray(x.cond))return undefined;const T=window.SLICETUNE,lit=new Set(x.steps||[]),c=Array.from({length:cyc},(_,s)=>lit.has(s)?x.cond[s]||null:null);return T?T.conds(c,cyc):c.some(Boolean)?JSON.parse(JSON.stringify(c)):undefined}   // (kept on its lit steps only)
+ // a rack's Variations (stems._rack_var): null when it has none; its passes resolved once each while nothing changes
+ function rkVar(p){const T=window.SLICETUNE;if(!T||!p||!p.pads)return null;const cyc=16*(p.n||1),t=skTrack(p),pads=p.pads.map(x=>({steps:(x.steps||[]).map(Number),cond:rkCondOf(x,cyc)||null,ok:!!x.sample&&!x.mute}));
+  if(!(t.vary||t.drift||pads.some(x=>x.cond))){p._rv=null;return null}const R={...t,cyc,pads},key=JSON.stringify(R);if(p._rv&&p._rv.key===key)return p._rv;return p._rv={key,R,cache:new Map()}}
+ function rkPassOf(V,k){const C=V.cache;if(!C.has(k)){C.set(k,window.SLICETUNE.rackPass(V.R,k));while(C.size>24)C.delete(C.keys().next().value)}return C.get(k)}
  const rkRand=(seed,ps,j,s,salt)=>SKP.takeHash(((seed|0)*7919+ps*100003+j*1009+s*31+salt*7)>>>0)/4294967296;
  function rkPlan(p,k,st){const cyc=16*(p.n||1),c=Math.floor(k/cyc),s=k-c*cyc,ev=p.every||1;if(c%ev)return [];
-  const ps=Math.floor(c/ev)%rkPasses(p),sw=+p.swing||0,hu=+p.human||0,seed=p.seed||1,out=[];
-  (p.pads||[]).forEach((x,j)=>{if(x.mute)return;const steps=rkSteps(x,cyc);if(!steps.includes(s))return;let v=(x.vel||{})[s]??1;const nt=1+(x.takes||[]).length;
-   const w=nt>1?SKP.takeIdx({pins:x.pins||{},order:x.order,seed:x.seed},ps*steps.length+steps.indexOf(s),s,nt):0;let dt=(s%2?sw*st:0)+((MX.info&&MX.info.groove&&MX.info.groove.prof||[])[s%16]||0)*st;
+  const ps=Math.floor(c/ev)%rkPasses(p),sw=+p.swing||0,hu=+p.human||0,seed=p.seed||1,out=[],V=rkVar(p);
+  // with Variations, what this pass plays at s (rkPassOf: the pad, the pad placed there or -1, a stutter), as stems.rack_hits
+  const plan=V?rkPassOf(V,Math.floor(c/ev))[s].map(h=>[h.j,h.from,h.fx]):(p.pads||[]).map((x,j)=>[j,j,null]);
+  plan.forEach(([j,src,fx])=>{const x=p.pads[j];if(!x||x.mute)return;const steps=rkSteps(x,cyc);if(!V&&!steps.includes(s))return;let v=((src>=0?p.pads[src]:x).vel||{})[s]??1;const nt=1+(x.takes||[]).length;
+   const w=nt>1&&steps.includes(s)?SKP.takeIdx({pins:x.pins||{},order:x.order,seed:x.seed},ps*steps.length+steps.indexOf(s),s,nt):0;let dt=(s%2?sw*st:0)+((MX.info&&MX.info.groove&&MX.info.groove.prof||[])[s%16]||0)*st;
    if(hu){dt+=(2*rkRand(seed,ps,j,s,1)-1)*0.012*hu;v=Math.max(0.05,Math.min(1,v*(1+(2*rkRand(seed,ps,j,s,2)-1)*0.15*hu)))}
-   if((x.flam||[]).includes(s))out.push({j,dt:dt-0.02,v:v*0.45,w,grace:true});out.push({j,dt,v,w,grace:false})});return out}
+   if(src===j&&(x.flam||[]).includes(s))out.push({j,dt:dt-0.02,v:v*0.45,w,grace:true});out.push({j,dt,v,w,grace:false});
+   if(fx)for(let r=1,g=0.8;r<fx.n;r++,g*=0.8)out.push({j,dt:dt+r*st/fx.n,v:v*g,w,grace:false})});return out}
  // the rack's hits, scheduled a little ahead on the mixer's bar clock like the one-shots' (osTick calls this)
  function rackTick(now,st){MX.order.forEach(id=>{const p=MX.slots[id];if(role(id)!=='rack'||!p||!p.pads||!p.pads.length)return;
    if(!p._c){chain(id);apply(id)}let k=p._next!=null?p._next:Math.ceil((now-MX.t0)/st-1e-6);
    for(;MX.t0+k*st<now+0.25;k++){if(k<0)continue;
     rkPlan(p,k,st).forEach(h=>{const x=p.pads[h.j];if(!x||!x._buf)return;try{const t=Math.max(now,MX.t0+k*st+h.dt),src=rkHit(p,x,t,h.v,h.w);if(!src)return;osLive.add(src);if(x.choke&&!h.grace)rkChoke(p,x.choke,src,t)}catch(e){console.error('drum rack',id,e)}})}
    p._next=k})}
- function rkChanged(id,resync){const p=MX.slots[id];if(!p)return;const entry=MX.hist[id]?.[MX.hpos[id]];if(entry&&entry.pads){entry.pads=rackPads(p);['swing','human','seed','n'].forEach(k=>entry[k]=p[k])}  // (↶ ↷ keep the rack as you left it)
+ function rkChanged(id,resync){const p=MX.slots[id];if(!p)return;const entry=MX.hist[id]?.[MX.hpos[id]];if(entry&&entry.pads){entry.pads=rackPads(p);['swing','human','seed','n','fill','vary','drift','pseed','density','run','rseed'].forEach(k=>entry[k]=p[k])}  // (↶ ↷ keep the rack as you left it)
   save();markSave();draw();if(resync)sync()}
  // a new length: longer, the pattern comes round again (its strengths, flams and pins with it); shorter, cut
- function rkSetLen(p,n){const was=p.n||1;if(n===was)return;p.pads.forEach(x=>{const vel=x.vel||{},pins=x.pins||{},fl=new Set(x.flam||[]);
+ function rkSetLen(p,n){const was=p.n||1;if(n===was)return;p.pads.forEach(x=>{if(Array.isArray(x.cond)){const c0=Array.from({length:was*16},(_,s)=>x.cond[s]||null),o=[];for(let r=0;r<Math.ceil(n/was);r++)o.push(...c0);x.cond=o.slice(0,n*16)}});  // (a pad's conditions as its steps)
+  p.pads.forEach(x=>{const vel=x.vel||{},pins=x.pins||{},fl=new Set(x.flam||[]);
    if(n>was){const steps=[],nv={},np={},nf=[];for(let r=0;r<n/was;r++)x.steps.filter(q=>q<was*16).forEach(q=>{const k=q+r*was*16;steps.push(k);if(vel[q]!=null)nv[k]=vel[q];if(pins[q])np[k]=pins[q];if(fl.has(q))nf.push(k)});x.steps=steps.sort((u,v)=>u-v);x.vel=nv;if(x.pins)x.pins=np;if(x.flam)x.flam=nf}
    else{x.steps=x.steps.filter(q=>q<n*16);Object.keys(vel).forEach(q=>{if(+q>=n*16)delete vel[q]});Object.keys(pins).forEach(q=>{if(+q>=n*16)delete pins[q]});if(x.flam)x.flam=x.flam.filter(q=>q<n*16)}});
   p.n=n;p._next=null}
+ // the kinds a track can play, as ＋ Add a track lists them (a Vocal Chopper's role is skip: its kind, vchop); a track's own
+ function kindList(){const r=ROLES.slice();r.splice(r.indexOf('rack')+1,0,'vchop');return r}
+ function kindOf(id){return role(id)==='skip'&&skIsVC(MX.slots[id])?'vchop':role(id)}
  function rackMore(id){const p=MX.slots[id],filled=has(p),item=(key,label,attrs='')=>`<button type="button" data-mx${key}="${id}" ${attrs}>${label}</button>`;
   return `<button type="button" class="tbtn" data-trmore="${id}" aria-label="Track options" aria-expanded="${TR.isOpen(id)}" title="track options">⋯</button>
-      <div class="trmenu">${item('rename','Rename…')}${filled?item('lock','Keep on “all”',`aria-pressed="${!!p.lock}"`)+item('dup','Duplicate')+((MX.snaps||[]).some((s,k)=>k!==MX.snapSel)?item('cpsnap','Copy to snapshots…',`aria-expanded="${!!(BLEND.cp&&BLEND.cp.id===id)}"`):'')+item('del','Empty this track'):''}
+      <div class="trmenu">${item('rename','Rename…')}${filled?item('lock','Keep on “all”',`aria-pressed="${!!p.lock}"`)+item('dup','Duplicate')+(role(id)==='skip'?item('slbounce','Bounce to a layer'):'')+(skIsVC(p)?item('vcclean','Clean vocal (lead only, no reverb)',`role="menuitemcheckbox" aria-checked="${p.clean!==false}" title="play each song's lead vocal alone, its reverb taken off (made once a song, in the background: it plays as it is until then)"`)+item('vcclear','Clear chops',vcChops(p).length?'':'disabled')+item('vcfind','Find chops',p._vm?'':'disabled'):'')+(role(id)==='skip'&&!skIsVC(p)?item('sldefault',`Save as default for ${skFromName(skFrom(p.from))} slicers`):'')+((MX.snaps||[]).some((s,k)=>k!==MX.snapSel)?item('cpsnap','Copy to snapshots…',`aria-expanded="${!!(BLEND.cp&&BLEND.cp.id===id)}"`):'')+item('del','Empty this track'):''}
         ${!filled&&(MX.hist[id]||[]).length?`<button type="button" data-mxhist="${id}:0">Bring back last part</button>`:''}
-        <label>Plays <select data-mxrole="${id}" aria-label="What this track plays">${ROLES.map(r=>`<option value="${r}" ${r===role(id)?'selected':''}>${TR.name(r)}</option>`).join('')}</select></label>
+        <label>Plays <select data-mxrole="${id}" aria-label="What this track plays">${kindList().map(r=>`<option value="${r}" ${r===kindOf(id)?'selected':''}>${TR.name(r)}</option>`).join('')}</select></label>
         ${role(id)==='skip'?TR.speedMenu(id):''}${MX.order.length>1?item('rm','Remove the track'):''}</div>`}
  const rkVel=v=>v>=0.9?'':v>=0.5?' v2':' v3';
+ // a lit hit's Variations at rest (as a slicer step's): dimmed under 100% chance, its passes (a/b, F, ¬F) and a stutter ⁞, the rule in the tooltip
+ const rkMark=c=>{if(!c)return null;let m='',tip='';const pc=w=>Math.round(w*100)+'%';
+  if(c.w!==undefined&&c.w<1)tip+=` · plays ${pc(c.w)} of passes`;
+  if(Array.isArray(c.ab)){m+=c.ab[0]+'/'+c.ab[1];tip+=` · plays pass ${c.ab[0]} of every ${c.ab[1]}`}else if(c.ab==='fill'){m+='F';tip+=' · plays only on the fill pass'}else if(c.ab==='nofill'){m+='¬F';tip+=' · plays on every pass but the fill'}
+  if(c.fx==='stutter'){m+='⁞';tip+=` · stutters ×${c.fxn||4}${c.fw!==undefined&&c.fw<1?' on '+pc(c.fw)+' of the passes it plays':''}`}
+  return {m,tip,dim:c.w!==undefined&&c.w<1}};
  // a step's look, in the lane and the Edit grid: on (its strength as its strength), a flam, a pin to one take
  const rkStepLook=(x,k,on)=>{if(!on)return {cls:'',attrs:''};const v=(x.vel||{})[k]??1,pin=(x.takes||[]).length&&x.pins&&x.pins[k];
   return {cls:' on'+rkVel(v)+((x.flam||[]).includes(k)?' flam':'')+(pin?' pin':''),attrs:`${v<1?` style="--v:${v}"`:''}${pin?` data-pin="${pin}"`:''}`}};
@@ -7122,13 +7232,13 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
   const sub=p._loading?'loading…':`${p.pads.length} pad${p.pads.length===1?'':'s'} · ${hits} hit${hits===1?'':'s'}${p.swing?` · swing ${Math.round(p.swing*100)}%`:''}`;
   const src=`<div class="mxsrc trsrc" title="${esc(p.artist||'')} — ${esc(p.title||'')} · ${sub}">${p.artist||p.title?`<b>${esc(p.artist||'')}</b> — ${esc(p.title||'')} `:''}<span class="sub">${sub}</span></div>`;
-  const cycle=`<select data-rklen="${id}" title="cycle length">${[1,2,4].map(l=>`<option value="${l}" ${n===l?'selected':''}>${l} bar${l===1?'':'s'}</option>`).join('')}</select>
-    <select data-rkevery="${id}" title="how often it plays">${[[1,'every time'],[2,'every 2nd'],[4,'every 4th']].map(([v,l])=>`<option value="${v}" ${(p.every||1)===v?'selected':''}>${l}</option>`).join('')}</select>`;
+  const cycle=`${skNum('rklen',id,'Cycle length',[1,2,4].map(l=>[l,`${l} bar${l===1?'':'s'}`]),n,'cycle length',1)}
+    ${skNum('rkevery',id,'Plays',[[1,'every time'],[2,'every 2nd'],[4,'every 4th']],p.every||1,'how often it plays',1)}`;
   const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
   // the lane: a row a pad, its name at the left in its kind's color. Taller (↕), a row is big enough to click its steps
   const lane=`<div class="mxrklane${tall?' tall':''}" ${tall?'':`data-rkedit="${id}"`} style="--rows:${Math.max(1,p.pads.length)}" title="${tall?'click a step: a hit · Shift-click: softer · Alt-click: a flam · scroll: its strength · click a name to hear it':"the rack's hits, a row a pad · click to edit"}">${p.pads.length?p.pads.map((x,j)=>{const on=new Set(x.steps);
     return `<div class="mxrkr${x.mute?' muted':''}" style="--n:${n*16};--kc:${rkCol(x.kind)}"><b class="mxrkl"${tall?` data-rkplay="${id}:${j}"`:''} title="${esc(rkLab(x))} · ${esc(x.name)}">${esc(rkLab(x))}</b>${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));
-     return `<i class="${on.has(k)?L.cls.slice(1):k%16===0?'b':k%4===0?'q':''}"${L.attrs}${tall?` data-rkstep="${id}:${j}:${k}" title="${rkTip(x,k,on.has(k))}"`:''}></i>`}).join('')}</div>`}).join(''):'<span class="sub">no pads yet: Edit adds them</span>'}${p.pads.length?`<i class="mxrkph" data-rkph="${id}" style="--o:53px"></i>`:''}</div>`;
+     const M=on.has(k)?rkMark((x.cond||[])[k]):null;return `<i class="${on.has(k)?L.cls.slice(1)+(M&&M.dim?' cw':''):k%16===0?'b':k%4===0?'q':''}"${L.attrs}${tall?` data-rkstep="${id}:${j}:${k}" title="${rkTip(x,k,on.has(k))}${M?M.tip:''}"`:''}>${M&&M.m?`<b class="skm">${M.m}</b>`:''}</i>`}).join('')}</div>`}).join(''):'<span class="sub">no pads yet: Edit adds them</span>'}${p.pads.length?`<i class="mxrkph" data-rkph="${id}" style="--o:53px"></i>`:''}</div>`;
   return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${cycle}</div>
     <span class="trgroup"><button type="button" class="tbtn trfine" data-rkedit="${id}" aria-expanded="${MX.rkOpen===id}" title="the pads and their steps, swing, takes, the kit finder">Edit</button><button type="button" class="tbtn trfine" data-rktall="${id}" aria-pressed="${!!p.tall}" title="${p.tall?'shorter: the lane back to its usual height':'taller: a row a pad, its name and its steps to click right here'}">↕</button></span><span class="trgroup">${mix}</span>${more}${shut}</div>
     ${lane}${TR.actions(id)}${TR.dock(id)}</div>${BLEND.cpHTML(id)}${rackHTML(id)}`}
@@ -7230,7 +7340,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
     <span class="sub">start ${ms} ms</span><button class="tbtn" data-rkpstart="${at}:hit" title="start on the hit (where the sound rises)">to the hit</button><button class="tbtn" data-rkpstart="${at}:0" title="play from the sample's beginning">from 0</button><button class="tbtn" data-rkpend="${at}" title="let it ring to its end">full length</button>
     <label title="tape-style: higher is shorter">tune <input type="range" min="-12" max="12" step="1" value="${Math.round(x.tune||0)}" data-rktune="${at}"> <input type="range" min="-50" max="50" step="1" value="${tuneCt(x.tune)}" data-rktune="${at}" data-fine="1" title="fine: cents between semitones"><output>${tuneTxt(x.tune)}</output></label>
     <label title="shortens the tail with a natural fade">decay <input type="range" min="0" max="100" step="1" value="${decayVal(dec)}" data-rkdecay="${at}"><output>${dec?dec.toFixed(2)+' s':'natural'}</output></label>
-    <select data-rkchoke="${at}" title="choke group: pads in the same group cut each other off, like a real hi-hat (a closed hat silences a ringing open hat)"><option value="0">no choke</option>${[1,2,3].map(g=>`<option value="${g}" ${x.choke===g?'selected':''}>choke grp ${g}</option>`).join('')}</select></div>
+    <label class="rvtype" title="choke group: pads in the same group cut each other off, like a real hi-hat (a closed hat silences a ringing open hat)">Choke<select data-rkchoke="${at}" aria-label="Choke group">${[[0,'no choke'],...[1,2,3].map(g=>[g,`group ${g}`])].map(([v,l])=>`<option value="${v}"${(x.choke||0)===v?' selected':''}>${l}</option>`).join('')}</select></label></div>
    <div class="mxrkctl">${takes}</div>
    <div class="mxrkctl"><button class="tbtn" data-rkcopy="${at}" title="copy this pad's steps (strengths, flams)">copy steps</button><button class="tbtn" data-rkpaste="${at}" ${MX.rkClip?'':'disabled'} title="this pad plays the copied steps">paste steps</button>
     <button class="tbtn" data-rkkit="${at}" title="find the rest of a kit that sounds like this pad (recorded alike): ▶ hear, ≈ more like this, ✕ the next one, ＋ add it, or take the first of each">build a kit around this</button></div></div>`}
@@ -7238,22 +7348,24 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   return `<div class="mxrkfind"><div class="mxrkctl"><b>${a?`A kit around ${esc(rkLab(a))}`:'Complete the kit'}</b><span style="flex:1"></span>${f.missing&&f.missing.length?`<button class="tbtn" data-rkfuse="${id}" title="the first suggestion of each kind listed: in place of the pad of that kind (its steps stay), or a new pad">take the first of each</button>`:''}<button class="tbtn" data-rkfclose="${id}">close</button></div>${SKP.drumFindHTML({find:f},id,'rkf')}</div>`}
  function rackHTML(id){const p=MX.slots[id];if(MX.rkOpen!==id||!p||!p.pads)return'';const n=p.n||1,q=(MX.rkQ||'').toLowerCase().trim(),in_=new Set(p.pads.map(x=>x.sample));
   const match=i=>q.split(/\s+/).every(w=>`${S[i][F_.artist]} ${S[i][F_.title]} ${S[i][F_.sub]} ${rkKind(S[i][F_.sub])} ${S[i][F_.kind]}`.toLowerCase().includes(w));
-  const found=q?rkHits().filter(i=>!in_.has(S[i][F_.path])&&match(i)).slice(0,14):[],loops=q?rkPoolNow().loops.filter(match).slice(0,4):[];
+  const full=p.pads.length>=RK_MAX,found=q&&!full?rkHits().filter(i=>!in_.has(S[i][F_.path])&&match(i)).slice(0,14):[],loops=q?rkPoolNow().loops.filter(match).slice(0,4):[];
   return `<div class="mxtrimbox mxrkbox" data-rkbox="${id}"><div class="mxrkhead"><b>Drum rack</b><span class="sub">click a step: a hit · Shift-click: softer · Alt-click: a flam · scroll: its strength</span><span style="flex:1"></span>
     <label title="delays every other 16th: 0 is straight">swing <input type="range" min="0" max="0.6" step="0.05" value="${p.swing||0}" data-rkswing="${id}"><output>${Math.round((p.swing||0)*100)}%</output></label>
     <label title="loosens timing (up to ±12 ms) and strength (up to ±15%), the same every time round and in the export">humanize <input type="range" min="0" max="1" step="0.05" value="${p.human||0}" data-rkhuman="${id}"><output>${Math.round((p.human||0)*100)}%</output></label>
     <button class="tbtn" data-rkdouble="${id}" ${n>=4?'disabled':''} title="twice as long: the pattern comes round again (1, 2, 4 bars), ready to vary">×2</button>
-    <button class="tbtn" data-rkstarter="${id}" title="a starter pattern from the pads' kinds (kick, snare, hats…)">starter</button>
+    <label title="how much of the cycle plays: down, whole runs become rests; up, rests fill with a pad">density <input type="range" min="0" max="1" step="0.05" value="${skDens(p.density)}" data-rkdens="${id}" aria-label="Density"><output>${Math.round(skDens(p.density)*100)}%</output></label>
+    <span class="trgroup skrun" title="a run: how many steps Generate stays on one pad, at least and at most"><span class="mxlab">run</span><input type="number" min="1" max="64" value="${skRun(p.run)[0]}" data-rkrun="${id}:0" aria-label="Shortest run, in steps">–<input type="number" min="1" max="64" value="${skRun(p.run)[1]}" data-rkrun="${id}:1" aria-label="Longest run, in steps"></span>
+    <button class="tbtn" data-rkstarter="${id}" title="a new pattern: one pad a step, hopping between them round a home pad, in phrases over the cycle, ${Math.round(skDens(p.density)*100)}% of it playing">generate</button>
     <button class="tbtn${MX.rkFind&&MX.rkFind.id===id&&!MX.rkFind.anchor?' on':''}" data-rkfind="${id}" title="hits for the kinds this kit is missing, that sound like they were recorded with the pads you have">complete the kit</button>
     ${(MX.rkSk||[]).length?`<select data-rksk="${id}" title="copy a saved sketch's drum lane in: its pads, their pattern, swing, takes, flams and trims"><option value="">from a sketch…</option>${MX.rkSk.map((x,j)=>`<option value="${j}">${esc(x.name)}</option>`).join('')}</select>`:''}
     <button class="tbtn" data-rkclear="${id}" title="take every hit off; the pads stay">clear steps</button><button class="tbtn" data-rkedit="${id}">done</button></div>
    ${p.pads.map((x,j)=>{const on=new Set(x.steps),pe=MX.rkPe===`${id}:${j}`;return `<div class="mxrkrow" style="--kc:${rkCol(x.kind)}"><button class="tbtn" data-rkplay="${id}:${j}" title="hear this pad">▶</button>
      <input class="mxrklab" data-rklabel="${id}:${j}" value="${esc(x.label||'')}" placeholder="${esc(x.kind)}" maxlength="24" aria-label="Pad name" title="this pad's name: shown in the lane, and its name when exported (empty: its kind)">
      <button type="button" class="mxrkname${pe?' on':''}" data-rkpe="${id}:${j}" aria-expanded="${pe}" title="${esc(x.name)}${x._err?' · '+esc(x._err):''} · this pad's settings: trim, tune, decay, choke, takes, copy, a kit around it">${pe?'▾':'▸'} ${esc(x.name)}${x.tune||x.decay||x.end||x.choke?' ✎':''}${(x.takes||[]).length?` · ${x.takes.length+1} takes`:''}</button>
-     <span class="mxrkdice"><button class="tbtn trdie" data-rkswap="${id}:${j}" title="another ${esc(x.kind)} from the same song (or the one that sounds most like this kit when it has no more)">${TR.DIE}<small>song</small></button><button class="tbtn trdie" data-rkout="${id}:${j}" title="another ${esc(x.kind)} from any other song in your library">${TR.DIE}<small>other</small></button></span>
+     <span class="mxrkdice"${rkAt().has(x.sample)?'':' style="visibility:hidden"'}><button class="tbtn trdie" data-rkswap="${id}:${j}" title="another ${esc(x.kind)} from the same song (or the one that sounds most like this kit when it has no more)">${TR.DIE}<small>song</small></button><button class="tbtn trdie" data-rkout="${id}:${j}" title="another ${esc(x.kind)} from any other song in your library">${TR.DIE}<small>other</small></button></span>
      <div class="mxrksteps" style="--n:${n*16}">${Array.from({length:n*16},(_,k)=>{const L=rkStepLook(x,k,on.has(k));return `<button class="mxst${L.cls}${k%16===0?' bar':k%4===0?' beat':''}" data-rkstep="${id}:${j}:${k}"${L.attrs} title="${rkTip(x,k,on.has(k))}"></button>`}).join('')}<i class="mxrkph" data-rkph="${id}"></i></div>
      <input type="range" min="-24" max="6" step="0.5" value="${x.db||0}" data-rkdb="${id}:${j}" aria-label="Pad volume" title="${dbv(x.db)}"><button class="tbtn${x.mute?' on':''}" data-rkmute="${id}:${j}" title="mute this pad">M</button><button class="tbtn" data-rkrm="${id}:${j}" title="take this pad out">×</button></div>${pe?rkPadHTML(id,p,x,j):''}`}).join('')}
-   <div class="mxrkadd">${p.pads.length<RK_MAX?`<input id="rkq" data-rkq="${id}" placeholder="+ pad: search your drum hits (kick, snare, hat, an artist, a song…) · a drum loop: slice it into pads" value="${esc(MX.rkQ||'')}">${found.map(i=>`<button class="tbtn" data-rkadd="${id}:${i}" title="${esc(rkName(i))}"><b>${esc(rkKind(S[i][F_.sub]))}</b> ${esc(rkName(i))}</button>`).join('')}${loops.map(i=>`<button class="tbtn" data-rkslice="${id}:${i}" title="cut ${esc(rkName(i))} at its hits: a pad a hit, each on its step (in place of these pads)"><b>loop</b> ${esc(rkName(i))} · slice into pads</button>`).join('')}${q&&!found.length&&!loops.length?'<span class="sub">no drum hit like that</span>':''}`:`<span class="sub">a rack holds ${RK_MAX} pads</span>`}</div>${rkFindHTML(id)}${rkBeatsHTML(id,p)}</div>`}
+   <div class="mxrkadd">${`<input id="rkq" data-rkq="${id}" placeholder="${full?`a rack holds ${RK_MAX} pads · a drum loop: slice it into pads, in place of these`:'+ pad: search your drum hits (kick, snare, hat, an artist, a song…) · a drum loop: slice it into pads'}" value="${esc(MX.rkQ||'')}">${found.map(i=>`<button class="tbtn" data-rkadd="${id}:${i}" title="${esc(rkName(i))}"><b>${esc(rkKind(S[i][F_.sub]))}</b> ${esc(rkName(i))}</button>`).join('')}${loops.map(i=>`<button class="tbtn" data-rkslice="${id}:${i}" title="cut ${esc(rkName(i))} at its hits: a pad a hit, each on its step (in place of these pads)"><b>loop</b> ${esc(rkName(i))} · slice into pads</button>`).join('')}${q&&!found.length&&!loops.length?'<span class="sub">nothing like that</span>':''}`}</div>${rkFindHTML(id)}${rkBeatsHTML(id,p)}</div>`}
  // the kit finder for a rack: around one pad (build a kit around this) or the whole kit (complete the kit)
  async function rkFind(id,keep,anchor){const p=MX.slots[id];if(!p?.pads)return;const prev=MX.rkFind&&MX.rkFind.id===id&&keep?MX.rkFind:{};
   const f=MX.rkFind={...prev,id,anchor:anchor!==undefined?anchor:prev.anchor||null,loading:true,missing:keep?prev.missing:null,off:keep?prev.off||{}:{},hidden:prev.hidden||new Set(),steer:prev.steer||{},all:!!prev.all};draw();
@@ -7265,12 +7377,38 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    const x=p.pads.find(x=>x.kind===m.kind&&x.sample!==f.anchor);if(x){Object.assign(x,{sample:q.path,name:rkName(i),_buf:null,_new:1});['takes','pins','order','seed','start','end','_tk','_tkk'].forEach(z=>delete x[z]);k++}
    else if(p.pads.length<RK_MAX){p.pads.push(rkPad(i));k++}});
   rkSort(p.pads);MX.rkPe=null;hpush(id);rkChanged(id,true);toast(k?`${k} pad${k===1?'':'s'} from the kit finder`:'nothing new to take')}
- // slice into pads: a drum loop cut at its hits, a pad a hit on the step where it falls (the drum lane's sliceLoop)
- async function rkSlice(id,i){const p=MX.slots[id],s=S[i];if(!p?.pads||!s)return;let r;try{r=await api('api/slices?path='+encodeURIComponent(s[F_.path])+'&n=16')}catch(e){toast("couldn't slice it: "+e.message);return}
+ // slice into pads: a drum loop cut at its hits (api/slices), a pad a hit on the step where it falls (the drum lane's
+ // sliceLoop); a full rack's pads are replaced
+ async function rkSlice(id,i){const p=MX.slots[id],s=S[i];if(!p?.pads||!s)return;
+  let r;try{r=await api('api/slices?path='+encodeURIComponent(s[F_.path])+'&n=16')}catch(e){toast("couldn't slice it: "+e.message);return}
   const bpm=s[F_.bpm]||MX.bpm||120,st=60/bpm/4,bars=s[F_.bars]||Math.round(s[F_.dur]/(st*16))||1,n=bars>2?4:bars>1?2:1,pads=[];
-  (r.slices||[]).forEach(([t0,t1],k)=>{const at=Math.round(t0/st);if(at>=16*n||pads.length>=RK_MAX)return;pads.push({sample:s[F_.path],name:rkName(i),kind:'perc',label:`slice ${k+1}`,steps:[at],vel:{},db:0,mute:false,start:+(+t0).toFixed(4),end:+(+t1).toFixed(4)})});
+  (r.slices||[]).forEach(([t0,t1],k)=>{const at=Math.round(t0/st);if(at>=16*n||pads.length>=RK_MAX)return;
+   pads.push({sample:s[F_.path],name:rkName(i),kind:'perc',label:`slice ${k+1}`,steps:[at],vel:{},db:0,mute:false,start:+(+t0).toFixed(4),end:+(+t1).toFixed(4)})});
   if(!pads.length){toast('no hits found in that loop');return}
-  if(MX.slots[id]!==p)return;Object.assign(p,{pads,n,artist:s[F_.artist]||'',title:s[F_.title]||'',_next:null});MX.rkQ='';MX.rkPe=null;hpush(id);rkChanged(id,true);toast(`${pads.length} slices, each on its step · move, retune or drop them`)}
+  if(MX.slots[id]!==p)return;Object.assign(p,{pads,n,artist:s[F_.artist]||'',title:s[F_.title]||'',_next:null});MX.rkQ='';MX.rkPe=null;hpush(id);rkChanged(id,true);
+  toast(`${pads.length} slices, each on its step · move, retune or drop them`)}
+ // Generate: static/stepgen.js (window.STEPGEN, the slicer's randomize), the pads its voices: one a step (a rest where
+ // none), a home pad, a motif in phrases over the cycle, the sound changing more often than it stays, p.run steps a run,
+ // p.density of the cycle playing (nested: moving it keeps the pattern). A drum pad leans to where its kind's starter
+ // plays (its onsets: kicks on the downbeats, snares on the backbeat); a vocal chop or a slice, anywhere. A muted pad
+ // is left out. p.rseed: the press's seed, kept with the rack. Without stepgen.js: each kind's starter pattern
+ function rkPattern(p,seed){const G=window.STEPGEN,P=p.pads||[];if(!G||!P.length)return null;const n=p.n||1,cyc=16*n;
+  return G.pattern({voices:P.length,steps:cyc,res:16,run:skRun(p.run),seed,ok:j=>!P[j].mute,
+   onsets:P.map(x=>{if(!RK_KINDS.includes(x.kind)||x.kind==='perc')return null;const o=new Array(cyc).fill(false);rkStarter(x.kind,n).steps.forEach(s=>{if(s<cyc)o[s]=true});return o})})}
+ // the rack as one line of steps: the first pad on each step (-1: a rest)
+ function rkSeq(p){const cyc=16*(p.n||1),seq=new Array(cyc).fill(-1);(p.pads||[]).forEach((x,j)=>(x.steps||[]).forEach(s=>{if(s>=0&&s<cyc&&seq[s]<0)seq[s]=j}));return seq}
+ // a line of steps onto the pads: each pad plays where the line has it (strengths, flams and pins kept on the steps it keeps);
+ // a second pad's hit on a step (set by hand) stays
+ function rkSetSeq(p,seq){const first=rkSeq(p);(p.pads||[]).forEach((x,j)=>{const keep=new Set((x.steps||[]).filter(s=>first[s]!==j));seq.forEach((v,s)=>{if(v===j)keep.add(s)});
+  x.steps=[...keep].sort((u,v)=>u-v);const on=new Set(x.steps);if(x.vel)Object.keys(x.vel).forEach(k=>{if(!on.has(+k))delete x.vel[k]});if(x.flam){x.flam=x.flam.filter(s=>on.has(s));if(!x.flam.length)delete x.flam}
+  if(x.pins)Object.keys(x.pins).forEach(k=>{if(!on.has(+k))delete x.pins[k]})})}
+ function rkGenerate(id){const p=MX.slots[id];if(!p?.pads?.length)return;const seed=1+Math.floor(Math.random()*2147483646),pat=rkPattern(p,seed);
+  if(!pat){const seen=new Set();p.pads.forEach(x=>{Object.assign(x,seen.has(x.kind)?{steps:[],vel:{}}:rkStarter(x.kind,p.n||1));delete x.flam;delete x.pins;seen.add(x.kind)});rkChanged(id);return}
+  const seq=window.STEPGEN.nest(new Array(16*(p.n||1)).fill(-1),pat,skDens(p.density),j=>!p.pads[j].mute,p.pads.length);
+  p.pads.forEach((x,j)=>{x.steps=seq.map((v,s)=>v===j?s:-1).filter(s=>s>=0);x.vel={};delete x.flam;delete x.pins});p.rseed=seed;rkChanged(id)}
+ // the density moved: the line thinned or filled along the last Generate's pattern (none yet: kept for the next press)
+ function rkDensity(id,v){const p=MX.slots[id];if(!p?.pads)return;p.density=skDens(v);const pat=p.rseed?rkPattern(p,p.rseed):null;
+  if(pat)rkSetSeq(p,window.STEPGEN.nest(rkSeq(p),pat,p.density,j=>!p.pads[j].mute,p.pads.length));rkChanged(id)}
  // the open pads' sample pictures (the drum lane's padWave), drawn after the mixer is
  function rkWaves(){if(!MX.rkPe)return;const [id,j]=MX.rkPe.split(':'),x=MX.slots[id]?.pads?.[+j],c=document.querySelector(`canvas[data-rkpc="${MX.rkPe}"]`);if(x&&x._buf&&c)SKP.padWave(c,{buf:x._buf,start:x.start||0,end:x.end||null})}
  const rkAudition=async path=>{try{const b=await decode(url(path));AC.resume();const s=AC.createBufferSource();s.buffer=b;s.connect(AC.destination);s.start()}catch(e){}};
@@ -7281,7 +7419,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.rktall){const p=MX.slots[ds.rktall];if(!p)return;p.tall=!p.tall||undefined;save();draw();return}
   if(ds.rkclear){const p=MX.slots[ds.rkclear];if(!p?.pads)return;p.pads.forEach(x=>{x.steps=[];x.vel={};delete x.flam;delete x.pins});rkChanged(ds.rkclear);return}
   if(ds.rkdouble){const p=MX.slots[ds.rkdouble];if(!p?.pads||(p.n||1)>=4)return;rkSetLen(p,(p.n||1)*2);rkChanged(ds.rkdouble);return}
-  if(ds.rkstarter){const p=MX.slots[ds.rkstarter];if(!p?.pads)return;const seen=new Set();p.pads.forEach(x=>{Object.assign(x,seen.has(x.kind)?{steps:[],vel:{}}:rkStarter(x.kind,p.n||1));delete x.flam;delete x.pins;seen.add(x.kind)});rkChanged(ds.rkstarter);return}
+  if(ds.rkstarter){rkGenerate(ds.rkstarter);return}
   if(ds.rkfind){if(MX.rkFind&&MX.rkFind.id===ds.rkfind&&!MX.rkFind.anchor){MX.rkFind=null;draw();return}rkFind(ds.rkfind,false,null);return}
   if(ds.rkfclose){MX.rkFind=null;draw();return}
   if(ds.rkfuse){rkFindUse(ds.rkfuse);return}
@@ -7329,6 +7467,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    hpush(a.id);toast(`${rkLab(x)}: ${x.name}${S[i][F_.tid]===tid?' (same song)':''} · ↶ goes back`);rkChanged(a.id,true);return}});
  // scroll over a step: its strength, a tenth at a time (to nothing: the hit is off), as in the drum lane
  L.addEventListener('wheel',e=>{if(st.tab!=='M')return;const t=e.target.closest&&e.target.closest('[data-rkstep]');if(!t)return;e.preventDefault();
+  if(e.altKey){const [id,j,k]=t.dataset.rkstep.split(':'),x=MX.slots[id]?.pads?.[+j];if(!x||!x.steps.includes(+k))return;const c=(x.cond||[])[+k]||{},w=Math.round(Math.max(0,Math.min(1,(c.w===undefined?1:c.w)+(e.deltaY<0?0.1:-0.1)))*10)/10;rkSetCond(id,[+j*1024+ +k],{w:w>=1?null:w});return}   // (⌥: its chance; the Variations)
   const [id,j,k]=t.dataset.rkstep.split(':'),x=MX.slots[id]?.pads?.[+j],s=+k;if(!x)return;const on=x.steps.includes(s),v=on?(x.vel||{})[s]??1:0,nv=Math.round(Math.max(0,Math.min(1,v+(e.deltaY<0?0.1:-0.1)))*10)/10;
   if(nv===v)return;x.vel=x.vel||{};if(nv<=0){x.steps=x.steps.filter(q=>q!==s);delete x.vel[s];if(x.flam)x.flam=x.flam.filter(q=>q!==s)}else{if(!on)x.steps=[...x.steps,s].sort((u,w)=>u-w);if(nv>=1)delete x.vel[s];else x.vel[s]=nv}rkChanged(id)},{passive:false});
  // drag the start / end lines of a pad's picture
@@ -7341,12 +7480,15 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(ds.rkq!=null){MX.rkQ=t.value;draw();const q=$('rkq');if(q){q.focus();q.setSelectionRange(q.value.length,q.value.length)}return}  // (the list is drawn again: the box keeps the cursor)
   if(ds.rkdb){const [id,j]=ds.rkdb.split(':'),x=MX.slots[id]?.pads?.[+j];if(x){x.db=+t.value;t.title=dbv(x.db)}return}
   if(ds.rkswing){const p=MX.slots[ds.rkswing];if(p){p.swing=+t.value;if(o)o.textContent=Math.round(p.swing*100)+'%'}return}  // (heard as it is scheduled)
+  if(ds.rkdens){if(o)o.textContent=Math.round(skDens(t.value)*100)+'%';return}  // (applied on release: rkDensity)
   if(ds.rkhuman){const p=MX.slots[ds.rkhuman];if(p){p.human=+t.value;if(p.human&&!p.seed)p.seed=1+Math.floor(Math.random()*99999);if(o)o.textContent=Math.round(p.human*100)+'%'}return}
   const pk=ds.rktune||ds.rkdecay;if(pk){const [id,j]=pk.split(':'),x=MX.slots[id]?.pads?.[+j];if(!x)return;
    if(ds.rktune){x.tune=tuneSet(t,x.tune);if(o)o.textContent=tuneTxt(x.tune)}else{x.decay=+decayS(+t.value).toFixed(3);if(o)o.textContent=x.decay?x.decay.toFixed(2)+' s':'natural'}}});
  L.addEventListener('change',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};
   if(ds.rkdb||ds.rktune||ds.rkdecay){rkChanged((ds.rkdb||ds.rktune||ds.rkdecay).split(':')[0]);return}
   if(ds.rkswing||ds.rkhuman){rkChanged(ds.rkswing||ds.rkhuman);return}
+  if(ds.rkdens){rkDensity(ds.rkdens,t.value);return}
+  if(ds.rkrun){const [id,i]=ds.rkrun.split(':'),p=MX.slots[id];if(!p?.pads)return;const r=skRun(p.run),v=Math.max(1,Math.min(64,Math.round(+t.value)||1));r[+i]=v;if(+i===1&&v<r[0])r[0]=v;if(+i===0&&v>r[1])r[1]=v;p.run=skRun(r);rkChanged(id);return}
   if(ds.rklabel||ds.rkkind||ds.rkchoke||ds.rkord){const k=ds.rklabel||ds.rkkind||ds.rkchoke||ds.rkord,[id,j]=k.split(':'),x=MX.slots[id]?.pads?.[+j];if(!x)return;
    if(ds.rklabel){const v=t.value.trim().slice(0,24);if(v&&v!==x.kind)x.label=v;else delete x.label}
    else if(ds.rkkind)x.kind=RK_KINDS.includes(t.value)?t.value:'perc';
@@ -7382,7 +7524,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
      if(p.warp){const r=await preApi('api/stems/oswarp',{sample:p.sample,key:ck||null,trim:osTrim(p),beats:p.warp,bpm,semis:TR.semis(p.off||0,p)});await decode(url(r.url))}
     }else{
      if(p.track==null)return;
-     const r=await preApi('api/stems/render',{track:p.track,stem:kind,bar0:p.bar0,n:p.n,k:p.k||1,bpm,semis:TR.semis(info.slots?.[id]?.semis||0,p),legacy:!!p.legacyLoop,cond:p.cond,tune:TR.tuneReq(p,ck),cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p,info)});
+     const r=await preApi('api/stems/render',TR.bounceRq(p,{track:p.track,stem:kind,bar0:p.bar0,n:p.n,k:p.k||1,bpm,semis:TR.semis(info.slots?.[id]?.semis||0,p),legacy:!!p.legacyLoop,cond:p.cond,tune:TR.tuneReq(p,ck),cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p,info)},ck));
      await decode(url(r.url))}
    }catch(e){}}));  // (a part that can't be made ready here is loaded after the switch, as before)
  }
@@ -7411,8 +7553,8 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // names, else the one the mixer is identical to. Work is kept in that snapshot when you move on.
  function resolveSel(){const w=MX._selWant;MX._selWant=null;try{MX.snapSel=w!=null&&MX.snaps[w]?w:BLEND.findSel()}catch(e){}}
  resolveSel();
- TR.init({MX,AC,role,isOS,refreshShot,checkpoint:()=>{UN.t=0},openPitch:id=>{const range=TR.pitchRanges.get(id)||[0,prLen(id,MX.slots[id])];prOpen(id,...range,true)},editorHTML:(id,mode)=>mode==='fx'?TR.fxHTML(id):mode==='shape'?trimHTML(id):prHTML(id),part:id=>MX.slots[id],apply,sync,save,mark:markSave,draw,loop:setLoop,selectSection:repeatSection,prOK,
-  fade:id=>{hpush(id);save();markSave();if(MX.on&&MX.slots[id]?._s)startSrc(id);draw()},  /* a fade changed: the loop again, faded so, from where it is */barTxt,area:prOpen,prLabels:id=>MX.info?.slots?.[id]?.pr,pitch:id=>{
+ TR.init({MX,AC,role:id=>vcPickPart(id)?'vocals':role(id),isOS,refreshShot,checkpoint:()=>{UN.t=0},openPitch:id=>{const range=TR.pitchRanges.get(id)||[0,prLen(id,MX.slots[id])];prOpen(id,...range,true)},editorHTML:(id,mode)=>mode==='fx'?TR.fxHTML(id):mode==='shape'?trimHTML(id):mode==='vary'?skVaryHTML(id):prHTML(id),part:id=>vcPickPart(id)||MX.slots[id],apply,sync,save,mark:markSave,draw,loop:(id,b,n)=>vcPickPart(id)?vcPickSet(id,b,n):setLoop(id,b,n),selectSection:repeatSection,prOK,
+  fade:id=>{hpush(id);save();markSave();if(MX.slots[id]?.loops){if(skIsVC(MX.slots[id]))sync();else skTenvAll(MX.slots[id])}   /* (a Vocal Chopper: its waveform made again, shaped on the server) */if(MX.on&&MX.slots[id]?._s)startSrc(id);draw()},  /* a fade changed: the loop again, faded so, from where it is */barTxt,area:prOpen,prLabels:id=>MX.info?.slots?.[id]?.pr,pitch:id=>{
   const p=MX.slots[id];
   hpush(id);
   const entry=MX.hist[id]?.[MX.hpos[id]];
@@ -7443,9 +7585,9 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   if(xb&&!$('mxosadd'))xb.insertAdjacentHTML('afterend',`<button id="mxosadd" data-i="${i}" title="put it in the Mashup as a one-shot: it plays at the steps you choose, shifted to the mashup's key">✦ Mashup</button>`)};
  document.addEventListener('click',e=>{const b=e.target.closest('#mxosadd');if(b)addOneShot(+b.dataset.i)});
  if(typeof scheduleRefit==='function'){const _sr=scheduleRefit;scheduleRefit=function(){if(st.tab==='M'){MX._refit=true;return}_sr()}}
- const partId=p=>p?[cutKey(p),p.stem,p.track,p.sample,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,!!p.legacyLoop,!!p.kit,p.cond||0,TR.tuneSig(p),p.hk||'',p.hup||''].join('|'):'';
+ const partId=p=>p?[cutKey(p),p.stem,p.track,p.sample,p.bar0,p.n,p.k||1,p.off||0,p.ct||0,!!p.legacyLoop,!!p.kit,Array.isArray(p.cond)?0:p.cond||0,TR.tuneSig(p),p.hk||'',p.hup||''].join('|'):'';  // (a slicer's conditions are settings: it keeps playing)
  // the fields save() leaves out when unset: a kept slot loses any the older state didn't have (Object.assign can't)
- const UNDO_OPT=['rvb','fadein','fadeout','back','half','gate','hold','swing','human','seed','tall','wide','cut','xf','hup','kit','hk','cond','tune','legacyLoop','alignOff','align','tenv','wob'];  // (not imp: a deal's record id that arrived later still belongs to the part)
+ const UNDO_OPT=['rvb','fadein','fadeout','back','half','gate','hold','swing','human','seed','tall','wide','cut','xf','hup','kit','hk','cond','tune','legacyLoop','alignOff','align','tenv','wob','pitch','pseed','formant','rseed','plen','fill','vary','drift','chops','coff','ccond','handChops','vnew','nst','clean','wauto','trans','cmode','acc','accAmt'];  // (not imp: a deal's record id that arrived later still belongs to the part)
  // one step at a time: a ⌘Z or ⌘⇧Z while the one before is still rendering waits for it (run together, the first
  // one's end landed after the second's, its note said undone over a redo, and its sync could be cut short)
  let UNQ=Promise.resolve();
@@ -7566,20 +7708,52 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  //   A lit step is a piece of its layer's audio: the chop it plays (l.order, "the chops" below) goes with it when it is moved or copied; its loop is re-cut, the gating above it unchanged.
  // what a Step Slicer's layers are: a stem, or 'low', the drums without their tops (the kit's low half) from songs that have Tops
  function skFrom(f){return ['drums','low','tops','bass','vocals','other'].includes(f)?f:'drums'}  // (declared, not const: mixNow can run before this line)
- const SK_FROMS=['drums','low','tops','bass','vocals','other'],skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f;
+ // "Save as default for <stem> slicers" (the ⋯ menu): a new Step Slicer of that stem starts with these settings. Kept on the
+ // server (mash_defaults, layers.py), loaded once at Mashup load. Settings only: count, length, step size, density, run,
+ // volume, the effects chain (eq, delay, reverb send, EQ Eight, order, room, wobble, tenv, harm, speed, tune) and the
+ // Variations' track values (vary, drift, fill, formant); never a layer's audio, the sequence, chops, conditions or p.pitch
+ function skdMap(){return skdMap.m||(skdMap.m={})}
+ function skdLoad(){skdMap.p=api('api/stems/skip_defaults',{}).then(r=>{skdMap.m=r&&r.defaults||{}}).catch(()=>{});return skdMap.p}
+ async function skdWait(){if(!skdMap.p)skdLoad();await skdMap.p}
+ function skdFor(stem){const d=skdMap()[stem];return d?JSON.parse(JSON.stringify(d)):null}
+ function skdCapture(p){const o={};['eq','dly','dt','fb','eqOn','dlyOn','rev','revOn','harm','speed','tune'].forEach(k=>{if(p[k]!==undefined)o[k]=p[k]});
+  const v={};['vary','drift','fill','formant'].forEach(k=>{if(p[k]!==undefined&&p[k]!==0&&p[k]!==null)v[k]=p[k]});
+  return JSON.parse(JSON.stringify({count:p.loops.length,n:p.n||1,res:p.res||16,run:skRun(p.run),density:skDens(p.density),db:p.db,fx:{...o,...BLEND.fxFields(p)},var:v}))}
+ function skdUntouched(p){return !!p&&Array.isArray(p.loops)&&!!p._skd0&&JSON.stringify(skdCapture(p))===p._skd0}
+ async function skdSave(id){const p=MX.slots[id];if(!p||!Array.isArray(p.loops))return;const stem=skFrom(p.from);
+  try{const r=await api('api/stems/skip_default_save',{stem,data:skdCapture(p)});skdMap.m=r&&r.defaults||skdMap();toast(`New ${stem} slicers will start like this`)}catch(e){toast('default: '+e.message)}}
+ const SK_FROMS=['drums','low','tops','bass','other'],skStem=f=>f==='low'?'drums':f,skPickStem=f=>f==='low'?'tops':f,skFromName=f=>f==='low'?'drums (low)':f;
  function skDens(d){return Number.isFinite(+d)&&d!==null&&d!==''?Math.max(0,Math.min(1,+d)):0.85}
  // level-matched loops: the loudness of what sounds (above -50 dBFS, as the sketchpad levels its lanes: skNorm) to 0.07 RMS,
  // at most ×6, the peaks held under 0.95 (stems.skip_gain is the same, so the strip and the Live set agree with the mixer)
  function skLoopGain(b){let s=0,n=0,pk=0;const g=Math.pow(10,-50/20);for(let c=0;c<b.numberOfChannels;c++){const d=b.getChannelData(c);for(let k=0;k<d.length;k+=8){const v=Math.abs(d[k]);if(v>pk)pk=v;if(v>g){s+=d[k]*d[k];n++}}}
   const rms=n?Math.sqrt(s/n):0.05;return Math.min(6,0.07/Math.max(rms,1e-4),0.95/Math.max(pk,1e-9))}
  function skRun(r){const a=Array.isArray(r)?r:[1,3],lo=Math.max(1,Math.min(64,Math.round(+a[0])||1)),hi=Math.max(lo,Math.min(64,Math.round(+a[1])||lo));return [lo,hi]}
- function skipLoops(p){return p&&Array.isArray(p.loops)?p.loops.map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,order:skIsOrder(l.order,(p.n||1)*(p.res||16))&&!skNatural(l.order)?l.order.slice():undefined,artist:l.artist||'',title:l.title||''})):undefined}
- function skipReq(p){return {groove:gProf(),from:skFrom(p.from),n:p.n||1,res:p.res||16,seq:(p.seq||[]).slice(),...skMelody(p,true),loops:(p.loops||[]).map(l=>({track:l.track,bar0:l.bar0,n:p.n||1,k:l.k||1,semis:l.semis||0,...(skOrder(p,l)?{order:l.order.slice()}:{})}))}}
+ function skipLoops(p){return p&&Array.isArray(p.loops)?p.loops.map(l=>({track:l.track,bar0:l.bar0,n:skIsVC(p)?l.n||vcBars(p):p.n||1,k:l.k||1,semis:l.semis||0,order:skIsOrder(l.order,(p.n||1)*(p.res||16))&&!skNatural(l.order)?l.order.slice():undefined,artist:l.artist||'',title:l.title||'',bounce:l.bounce||undefined})):undefined}
+ function skipReq(p){return {groove:gProf(),from:skFrom(p.from),n:p.n||1,res:p.res||16,seq:(p.seq||[]).slice(),...skMelody(p,true),...skVarOut(p),...(skIsVC(p)||(p.loops||[]).some(l=>l.bounce)?{key:skKey()}:{}),loops:(p.loops||[]).map(l=>({track:l.track,bar0:l.bar0,n:skIsVC(p)?l.n||vcBars(p):p.n||1,k:l.k||1,semis:l.semis||0,...(skOrder(p,l)?{order:l.order.slice()}:{}),...(l.bounce?{bounce:l.bounce}:{})}))}}
  // the slicer's drawn melody (static/slicetune.js): p.pitch, a note or null a step of the cycle, whichever layer plays it
  // ({n: semitones from the key's root, g: glide 0..1, w: chance, alts}), p.pseed (the seed of its per-pass draws) and
  // p.formant ('move': tape-style; else the formants kept). As saved (undefined when no step has a note), and the fields
  // a part carries (key: with the mixer's key, for a render request). The die, randomize and every chop gesture leave it be
- function skPitch(p){if(!p||!Array.isArray(p.pitch))return undefined;const cyc=(p.n||1)*(p.res||16);return window.SLICETUNE?window.SLICETUNE.clean(p.pitch,cyc):JSON.parse(JSON.stringify(p.pitch))}
+ function skPitch(p){if(!p||!Array.isArray(p.pitch))return undefined;const cyc=skPsteps(p);return window.SLICETUNE?window.SLICETUNE.clean(p.pitch,cyc):JSON.parse(JSON.stringify(p.pitch))}
+ // the melody's own length (p.plen: 1, 2, 4, 8 or 16 bars, left out when it is the slicer's): it runs round that many
+ // bars while the chops cycle, pass k singing its steps k*cyc .. (static/slicetune.js win); a recording past its end
+ // makes it longer (mdRecTick). In steps: skPsteps
+ const SK_PLENS=[1,2,4,8,16];
+ function skPlen(p){const v=+(p&&p.plen);return SK_PLENS.includes(v)?v:(p&&p.n)||1}
+ function skPsteps(p){return skPlen(p)*((p&&p.res)||16)}
+ // the Variations (static/slicetune.js vary): p.cond, a condition a step of the cycle (null, or {w: its chance, ab:
+ // the passes it plays, fx: 'stutter' | 'reverse', fw: the effect's chance, fxn: a stutter's repeats}: the lit step's,
+ // travelling with its chop), p.fill (fill every 2, 4 or 8 passes), p.vary (-100..100), p.drift (0..50 %), and the one
+ // seed of every per-pass draw, p.pseed (the melody's too). As saved (each left out when unset; cond undefined when no
+ // step has one) and as a part carries them
+ function skCond(p){if(!p||!Array.isArray(p.cond))return undefined;const cyc=(p.n||1)*(p.res||16),T=window.SLICETUNE;return T?T.conds(p.cond,cyc):p.cond.some(Boolean)?JSON.parse(JSON.stringify(p.cond)):undefined}
+ function skTrack(p){const T=window.SLICETUNE;return T?T.trackOf(p):{fill:[2,4,8].includes(+p.fill)?+p.fill:0,vary:Math.max(-100,Math.min(100,Math.round(+p.vary)||0)),drift:Math.max(0,Math.min(50,Math.round(+p.drift)||0)),seed:Math.max(1,Math.round(+p.pseed)||1)}}
+ function skVarOut(p){if(p&&Array.isArray(p.pads)){const t=skTrack(p);return {fill:t.fill||undefined,vary:t.vary||undefined,drift:t.drift||undefined,pseed:t.seed>1?t.seed:undefined}}   // (a rack's: its steps' conditions are its pads')
+  if(!p||!Array.isArray(p.loops))return {};const t=skTrack(p),pl=SK_PLENS.includes(+p.plen)&&+p.plen!==(p.n||1)?+p.plen:undefined;
+  return {cond:skCond(p),fill:t.fill||undefined,vary:t.vary||undefined,drift:t.drift||undefined,pseed:t.seed>1?t.seed:undefined,plen:pl,...(skIsVC(p)?vcOut(p):skFeelOut(p))}}  // (a chopper's own: vcOut; a slicer's feel: skFeelOut)
+ // the same as a signature's part (BL.skipSig; mix/strip.py _skip_vsig): null when the slicer has none
+ function skVarSig(p){const v=skVarOut(p),vc=skIsVC(p)?[v.chops||null,v.wauto||null,v.autotune===false?0:1,v.acc||null,v.accAmt??50,v.ctgt||null,v.formant||0,v.trans||0,v.tune||null,v.coff||null,...(v.handChops?[1]:[]),...(v.nst?[['nst',v.nst]]:[]),...(v.clean===false?[['clean',0]]:[]),...(v.ccond?[['ccond',v.ccond]]:[])]:null,fe=!vc&&(v.acc||v.accAmt!=null)?['feel',v.acc||null,v.accAmt??50]:null;return v.cond||v.fill||v.vary||v.drift||v.plen||vc||fe?[v.cond||null,v.fill||0,v.vary||0,v.drift||0,v.pseed||1,v.plen||0,...(vc?[vc]:[]),...(fe?[fe]:[])]:null}
  function skMelody(p,key){const t=skPitch(p);return t?{pitch:t,pseed:p.pseed>1?p.pseed:undefined,formant:p.formant==='move'?'move':undefined,...(key&&skFrom(p.from)==='vocals'?{key:skKey()}:{})}:{}}
  function skKey(){return MX.key||(MX.info&&MX.info.key)||''}
  // the chops: each layer's loop re-cut in another order. l.order[s] is the chop (the loop's own step) that plays at step s
@@ -7599,13 +7773,61 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  const skSetOrder=(l,o)=>{if(skNatural(o))delete l.order;else l.order=o};
  // the chop layer j plays at step s; one put there (the order made, or dropped when it is the song's own again)
  const skChopAt=(p,j,s)=>{const o=skOrder(p,p.loops[j]);return o?o[s]:s};
- function skPutChop(p,j,s,c){const l=p.loops[j];if(!l)return;const o=skOrder(p,l)?l.order.slice():Array.from({length:(p.n||1)*(p.res||16)},(_,k)=>k);o[s]=c;skSetOrder(l,o)}
+ function skPutChop(p,j,s,c){if(skIsVC(p))return;const l=p.loops[j];if(!l)return;const o=skOrder(p,l)?l.order.slice():Array.from({length:(p.n||1)*(p.res||16)},(_,k)=>k);o[s]=c;skSetOrder(l,o)}
  // every place a layer does not play back to its own chop, so what an empty cell would put there is what is drawn under it
- function skTidy(p){(p.loops||[]).forEach((l,j)=>{const o=skOrder(p,l);if(o)skSetOrder(l,o.map((c,s)=>(p.seq||[])[s]===j?c:s))})}
+ // Generate (its button; a chopper's 🎲, a new chopper and Find chops run it too): a new seed, its pattern (skGen; a
+ // chopper's, vcGen), its runs its notes, its feel
+ function skGenerate(p){p.rseed=1+Math.floor(Math.random()*2147483646);p.seq=skGen(p,p.rseed);delete p.nst;vcFeel(p,p.rseed);MX.skSel=null}
+ function skTidy(p){(p.loops||[]).forEach((l,j)=>{const o=skOrder(p,l);if(o)skSetOrder(l,o.map((c,s)=>(p.seq||[])[s]===j?c:s))});vcNstTidy(p)}
+ // a chopper's notes (THE RULE: the roll holds notes, not runs): p.nst[s] 1 where a note begins; a lit step without it
+ // goes on with the note before (the same chop there), else it begins one. Without p.nst (saved before, or a fresh
+ // Generate) every run of one chop is one note. vcStartsOf: whether each step begins a note
+ function vcStartsOf(p){const q=p&&p.seq||[],n=Array.isArray(p&&p.nst)?p.nst:null;return q.map((j,s)=>j>=0&&(s===0||q[s-1]!==j||(n?!!n[s]:false)))}
+ // p.nst made whole (from the notes as they are) before an edit writes a start
+ function vcNst(p){const cyc=(p.seq||[]).length;if(!Array.isArray(p.nst)||p.nst.length!==cyc)p.nst=vcStartsOf(p).map(b=>b?1:0);return p.nst}
+ function skPutStart(p,s,v){if(!skIsVC(p))return;const n=vcNst(p);if(s>=0&&s<n.length)n[s]=v?1:0}
+ // kept only where it says something: 1 at every note's start, dropped when no note begins right after the same chop's
+ function vcNstTidy(p){if(!skIsVC(p)||!Array.isArray(p.nst))return;const q=p.seq||[],st=vcStartsOf(p);p.nst=st.map(b=>b?1:0);if(!q.some((j,s)=>s>0&&j>=0&&q[s-1]===j&&p.nst[s]))delete p.nst}
  // a shuffle: every chop once, in a random order
  function skShuffled(cyc){const a=Array.from({length:cyc},(_,s)=>s);for(let i=a.length-1;i>0;i--){const r=Math.floor(Math.random()*(i+1));[a[i],a[r]]=[a[r],a[i]]}return a}
+ // the empty chops: which of a layer's own steps hold nothing to hear (a gap, a breath, a reverb tail, the end of a word
+ // that stopped, another stem's bleed). Vocals: a chop sounds when at least a quarter of its 5 ms frames are within
+ // 16 dB of the loop's loud level (the level 10% of its frames reach, or 10 dB under the loudest 1% when less of it is
+ // sung) and above -60 dBFS. Every other stem: when at least one 5 ms frame is within 16 dB of the loop's sounding level
+ // (skLoopGain's: the loudness of what is above -50 dBFS): a hit, and the loud part of its decay; not in the chop's last
+ // 4 ms, faded out at the line (a hit's first ms there, early or smeared by the stretch, are the next chop's). Measured on real
+ // layers of every stem (vocals at 1/8 and 1/16). An array by chop (true: empty), made once per loop as rendered and
+ // step size; null until the loop is in
+ const SK_EMPTY_ANY=[-16,1];
+ function skEmpty(p,l){if(!l||!l._buf||l._bn!==(p.n||1))return null;const cyc=(p.n||1)*(p.res||16),key=l._bk+'|'+cyc;if(l._eb===l._buf&&l._ek===key)return l._em;
+  const b=l._buf,N=b.length,C=b.numberOfChannels,chs=Array.from({length:C},(_,c)=>b.getChannelData(c)),g=Math.pow(10,-50/20),out=new Array(cyc).fill(true),fl=Math.max(1,Math.floor(0.005*b.sampleRate));
+  if(skFrom(p.from)==='vocals'){const nf=Math.floor(N/fl),db=new Float64Array(nf);
+   for(let f=0;f<nf;f++){let s=0;const i0=f*fl;for(const d of chs)for(let k=i0;k<i0+fl;k++)s+=d[k]*d[k];db[f]=10*Math.log10(s/(fl*C)+1e-20)}
+   const live=Array.from(db).filter(x=>x>-60).sort((x,y)=>x-y);
+   if(live.length){const q=r=>live[Math.min(live.length-1,Math.floor(r*live.length))],thr=Math.max(Math.max(q(0.9),q(0.99)-10)-16,-60);
+    for(let c=0;c<cyc;c++){const f0=Math.floor(Math.round(c*N/cyc)/fl),f1=Math.min(nf,Math.max(f0+1,Math.floor(Math.round((c+1)*N/cyc)/fl)));let k=0;for(let f=f0;f<f1;f++)if(db[f]>thr)k++;out[c]=k<0.25*Math.max(1,f1-f0)}}}
+  else{let s2=0,n=0;for(const d of chs)for(let k=0;k<N;k+=8){const v=d[k];if(v>g||v<-g){s2+=v*v;n++}}
+   if(n){const [T,D]=SK_EMPTY_ANY,thr=Math.max(s2/n*Math.pow(10,T/10),1e-6)*fl*C;
+    for(let c=0;c<cyc;c++){const a=Math.round(c*N/cyc),e=Math.round((c+1)*N/cyc)-Math.round(0.004*b.sampleRate);let hit=0;
+     for(let i=a;i+fl<=e&&hit<D;i+=fl){let s=0;for(const d of chs)for(let k=i;k<i+fl;k++)s+=d[k]*d[k];if(s>thr)hit++}
+     out[c]=hit<D}}}
+  l._eb=b;l._ek=key;l._em=out;return out}
+ // whether layer j sounds at step s (its chop there is not empty); a layer not in yet sounds, unless known: then it doesn't
+ function skOk(p,known){if(skIsVC(p)){const n=vcChops(p).length;return j=>j>=0&&j<n}return (j,s)=>{const l=p.loops&&p.loops[j];if(!l)return false;const e=skEmpty(p,l);if(!e)return !known;const c=skChopAt(p,j,s);return c>=0&&!e[c]}}
+ // the sound changes more often than not (Colin: "a slight probabilistic preference for changing the sound", so no
+ // clusters of six of one sample): when a layer is drawn, the one just left weighs SK_STAY of another's (with two layers
+ // and a run of 1, it stays one time in three, never none), halved again for every run it has already stayed
+ const SK_STAY=0.5,skStay=k=>SK_STAY*Math.pow(0.5,Math.max(0,k-1));
+ // a draw by weight (r: a number in [0, 1), Math.random's by default); -1 when nothing weighs
+ function skPickW(w,r){const t=w.reduce((a,x)=>a+x,0);if(!(t>0))return -1;let x=(r??Math.random())*t;for(let i=0;i<w.length;i++){x-=w[i];if(x<0)return i}return w.length-1}
+ // another layer for step s where j is silent: any that sounds there, the layers next to it (prefs) down-weighted as the
+ // one just left is (skStay); else a rest
+ function skAlt(ok,count,j,s,prefs){const w=[];for(let q=0;q<count;q++)w.push(q!==j&&ok(q,s)?((prefs||[]).includes(q)?SK_STAY:1):0);return skPickW(w)}
+ // a shuffle of a layer's sounding chops over the places it plays: each at most once while there are enough, then again
+ function skDealChops(cyc,snd,places){const o=Array.from({length:cyc},(_,s)=>s);let bag=[];
+  for(const s of places){if(!bag.length){bag=snd.slice();for(let i=bag.length-1;i>0;i--){const r=Math.floor(Math.random()*(i+1));[bag[i],bag[r]]=[bag[r],bag[i]]}}o[s]=bag.pop()}return o}
  // what the lane's gestures edit: the sequence, a row a layer
- function skGrid(id){const p=MX.slots[id];return p?.loops?{p,arr:p.seq,rows:p.loops.length}:null}
+ function skGrid(id){const p=MX.slots[id];return p?.loops?{p,arr:p.seq,rows:skIsVC(p)?vcChops(p).length:p.loops.length}:null}  // (a chopper's rows: its chops)
  const skEdited=id=>skChanged(id);
  // an order as runs of chops that follow each other in the loop: [[first step, steps, the chop it starts at]]; a place with
  // no chop is no run; a run over the cycle's end joins the one at its start, so one run over the whole cycle (the song's
@@ -7629,150 +7851,817 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // asked of the worker passes ahead; a pass whose bake is not back in time plays as it is, never late. Passes that
  // resolve the same share a bake.
  // SKT.slow: milliseconds the worker waits before each bake (a test's slow worker); SKT.log: the passes as scheduled
- const SKT={worker:null,jobs:new Map(),reg:new Set(),job:0,slow:0,log:[]};
+ const SKT={worker:null,jobs:new Map(),reg:new Set(),job:0,slow:0,log:[],cuts:0,flog:[]};  // (flog: the feel's runs as scheduled, skipTick)  // (cuts: per-pass buffers made, skCutBuf)
  {const base=((document.currentScript&&document.currentScript.src)||'').replace(/studio\.js(\?.*)?$/,'')||'studio/';
   try{const s=document.createElement('script');s.src=base+'slicetune.js';document.head.appendChild(s)}catch(e){}
+  try{const s=document.createElement('script');s.src=base+'stepgen.js';document.head.appendChild(s)}catch(e){}   // (randomize's generator: skPattern)
   try{SKT.worker=new Worker(base+'slicetune.js');SKT.worker.onmessage=e=>skTuneDone(e.data);SKT.worker.onerror=()=>{SKT.worker=null}}catch(e){SKT.worker=null}}
  function skTunes(p){return skFrom(p.from)==='vocals'&&!!skPitch(p)}
  // the song's pitch on the layer's own loop (api/stems/contour, the render's request): asked once per render; null until it is in
  function skContour(l){if(!l._bk||!l._rq)return null;if(l._ct&&l._ct.key===l._bk)return l._ct.hz?l._ct:null;
-  const c=l._ct={key:l._bk,hz:null};api('api/stems/contour',l._rq).then(r=>{if(l._ct===c){c.hop=r.hop;c.hz=Float64Array.from(r.hz);mdSoon()}}).catch(e=>{if(l._ct===c)c.err=e.message});return null}
+  const c=l._ct={key:l._bk,hz:null};api('api/stems/contour',l._rq).then(r=>{if(l._ct!==c)return;if(r.pending){setTimeout(()=>{if(l._ct===c)l._ct=null},2500);return}c.hop=r.hop;c.hz=Float64Array.from(r.hz)}).catch(e=>{if(l._ct===c)c.err=e.message});return null}
  // pass k of layer l, tuned: its bake when it is back, else null (asked for now, if it hasn't been)
- function skTuneFor(p,l,k){const T=window.SLICETUNE;if(!T||!SKT.worker||!l._buf||!skTunes(p))return null;const ct=skContour(l);if(!ct)return null;
+ // c: the pass's cut ({o, fx}: skCutOf, with Variations), else the layer's own order
+ function skTuneFor(p,l,k,c){const T=window.SLICETUNE;if(!T||!SKT.worker||!l._buf||!skTunes(p))return null;const ct=skContour(l);if(!ct)return null;
   const cyc=(p.n||1)*(p.res||16),root=T.rootOf(skKey());if(ct.root!==root){ct.root=root;ct.anc=T.anchor(ct.hz,root)}
-  const res=T.resolve(p.pitch,p.pseed||1,cyc,k,ct.anc);if(!res)return null;
-  const mode=p.formant==='move'?'move':'keep',B=skBuf(p,l),o=skOrder(p,l),bk=l._bk+'|'+(o?o.join(','):''),h=bk+'#'+mode+T.sig(res),C=l._tc||(l._tc=new Map());
+  const res=T.resolveAt(p.pitch.length===skPsteps(p)?p.pitch:skPitch(p),p.pseed||1,cyc,k,ct.anc);if(!res)return null;
+  const o=c?c.o:skOrder(p,l),fx=c&&c.fx||null,mode=p.formant==='move'?'move':'keep',B=c&&skCutBuf(p,l,c)||skBuf(p,l),bk=l._bk+'|'+(o?o.join(','):'')+(fx?'|'+T.fxSig(fx):''),h=bk+'#'+mode+T.sig(res),C=l._tc||(l._tc=new Map());
   if(C.has(h)){const v=C.get(h);C.delete(h);C.set(h,v);return v.buf||null}
   if(!SKT.reg.has(bk)){if(!ct.m)ct.m=T.prep(ct.hz);const chs=[];for(let c=0;c<B.numberOfChannels;c++)chs.push(B.getChannelData(c).slice());
-   SKT.worker.postMessage({type:'buf',key:bk,chs,sr:B.sampleRate,m:T.reorder(ct.m,ct.hop,B.sampleRate,B.length,o),hop:ct.hop},chs.map(c=>c.buffer));if(SKT.reg.size>64)SKT.reg.clear();SKT.reg.add(bk)}
+   SKT.worker.postMessage({type:'buf',key:bk,chs,sr:B.sampleRate,m:T.reorder(ct.m,ct.hop,B.sampleRate,B.length,o,fx),hop:ct.hop},chs.map(c=>c.buffer));if(SKT.reg.size>64)SKT.reg.clear();SKT.reg.add(bk)}
   const job=++SKT.job,v={buf:null,job};C.set(h,v);while(C.size>8)C.delete(C.keys().next().value);
   SKT.jobs.set(job,{l,h,v,sr:B.sampleRate});SKT.worker.postMessage({type:'bake',job,key:bk,res,mode,delay:SKT.slow||0});return null}
  // for the console and the tests: CRATE.skTune.set(id, steps) gives a slicer its melody (steps[s]: null, or {n, g, w,
  // alts}) and keeps it as an edit does (saved, undoable); resolve(id, j, pass): layer j's targets that pass
  SKT.set=(id,steps)=>{const p=MX.slots[id];if(!p?.loops)return false;const t=window.SLICETUNE?window.SLICETUNE.clean(steps,(p.n||1)*(p.res||16)):steps;if(t)p.pitch=t;else delete p.pitch;skChanged(id);return true};
- SKT.resolve=(id,j,k)=>{const p=MX.slots[id],l=p?.loops?.[j],T=window.SLICETUNE,ct=l&&skContour(l);return ct&&T?T.resolve(p.pitch,p.pseed||1,(p.n||1)*(p.res||16),k,T.anchor(ct.hz,T.rootOf(skKey()))):null};
+ SKT.resolve=(id,j,k)=>{const p=MX.slots[id],l=p?.loops?.[j],T=window.SLICETUNE,ct=l&&skContour(l);return ct&&T?T.resolveAt(p.pitch,p.pseed||1,(p.n||1)*(p.res||16),k,T.anchor(ct.hz,T.rootOf(skKey()))):null};
+ // ---- the Variations as they play (static/slicetune.js vary): each pass of the slicer resolved from p.pseed, once while
+ // nothing it rests on changes (the sequence, the conditions, the settings, the layers' orders and which of their chops
+ // are known to be empty: skEmpty, unknown ones counted as sounding). skVarNow: that input, or null when the slicer has
+ // no Variations (the gate reads p.seq as before)
+ // the feel on a slicer (Generate's accent a step: skFeelOut); its run starting at step s of pass P, as
+ // SLICETUNE.feelRuns gives it on that pass's line ([s, L, layer, velocity]), or null
+ function skFeelOn(p){const T=window.SLICETUNE;return !!T&&!skIsVC(p)&&T.feelOn(p,(p.n||1)*(p.res||16))}
+ function skFeelAt(p,VV,P,s,F){const T=window.SLICETUNE,cyc=(p.n||1)*(p.res||16),line=VV?skPassOf(VV,P).seq:(p.seq||[]).slice(0,cyc),key=JSON.stringify([line,F]),C=p._fr||(p._fr=new Map());
+  let r=C.get(key);if(!r){r=T.feelRuns(line,F);C.set(key,r);while(C.size>16)C.delete(C.keys().next().value)}return r.find(x=>x[0]===s)||null}
+ function skVarOn(p){const t=skTrack(p);return !!(t.fill||t.vary||t.drift||skCond(p))}
+ function skVarNow(p){if(!window.SLICETUNE||!p.loops||!skVarOn(p)){p._vv=null;return null}
+  const ems=p.loops.map(l=>skEmpty(p,l)),t=skTrack(p),cond=skCond(p),key=JSON.stringify([p.seq,cond,t,p.loops.map(l=>skOrder(p,l)),ems.map((e,j)=>e?p.loops[j]._bk:0)]);
+  if(p._vv&&p._vv.key===key)return p._vv;
+  p._vv={key,cache:new Map(),V:{...t,seq:(p.seq||[]).slice(),cond,layers:p.loops.map((l,j)=>({order:skOrder(p,l)?l.order.slice():null,em:ems[j]}))}};return p._vv}
+ function skPassOf(VV,k){const C=VV.cache;if(C.has(k))return C.get(k);const T=window.SLICETUNE,r=T.repeats?T.repeats(T.vary(VV.V,k),VV.V):T.vary(VV.V,k);/* (its own seeded pick of another layer: skAlt draws at random, so the server's passes would differ) */C.set(k,r);while(C.size>24)C.delete(C.keys().next().value);return r}
+ // the layer playing absolute step k: its pass's (Variations), else the sequence's
+ function skLayerAt(p,VV,k,cyc){if(!VV)return p.seq[((k%cyc)+cyc)%cyc];const P=Math.floor(k/cyc);return skPassOf(VV,P).seq[k-P*cyc]}
+ // whether its layers play a pass at a time: sung (a melody), or their chops vary, or a step has an effect
+ function skPerPass(p,VV){return skTunes(p)||!!(VV&&(VV.V.vary||(VV.V.cond||[]).some(c=>c&&c.fx)))}
+ // pass k of layer j: its chops that pass and that pass's effects on the steps it plays ({o, fx}; o: its own order when not varied)
+ function skCutOf(p,VV,l,j,k){let o=skOrder(p,l),fx=null;if(VV){const r=skPassOf(VV,k);if(r.orders[j])o=r.orders[j];const f=r.fx.map((x,s)=>x&&r.seq[s]===j?x:null);if(f.some(Boolean))fx=f}return {o,fx}}
+ // that as audio: the layer's loop cut so (SLICETUNE.cut), made once per order and effects (a few kept); null when it is the layer as placed (skBuf)
+ function skCutBuf(p,l,c){const T=window.SLICETUNE,pl=skOrder(p,l);if(!T||!l._buf||!c.fx&&(c.o===pl||c.o&&pl&&c.o.join()===pl.join()))return null;
+  const key=l._bk+'|'+(c.o?c.o.join(','):'')+'|'+T.fxSig(c.fx),M=l._vb||(l._vb=new Map());if(M.has(key))return M.get(key);
+  const b=l._buf,chs=[];for(let ch=0;ch<b.numberOfChannels;ch++)chs.push(b.getChannelData(ch));const out=T.cut(chs,b.sampleRate,c.o,skXin(skFrom(p.from)),c.fx),B=AC.createBuffer(out.length,b.length,b.sampleRate);out.forEach((x,ch)=>B.copyToChannel(x,ch));
+  M.set(key,B);while(M.size>8)M.delete(M.keys().next().value);SKT.cuts++;return B}
+ // what pass k of layer j plays: its bake when it is sung and the bake is back, else its cut, else null (the layer as placed)
+ function skPassBuf(p,VV,l,j,k){const c=skCutOf(p,VV,l,j,k);if(skTunes(p)){const tb=skTuneFor(p,l,k,c);if(tb)return {buf:tb,tuned:true}}const B=skCutBuf(p,l,c);return B?{buf:B,tuned:false}:null}
  function skTuneDone(d){const j=SKT.jobs.get(d.job);SKT.jobs.delete(d.job);if(!j)return;
   if(d.missing){SKT.reg.delete(d.key);if(j.l._tc&&j.l._tc.get(j.h)===j.v)j.l._tc.delete(j.h);return}   // (the worker let the audio go: sent again next time)
   const b=AC.createBuffer(d.chs.length,d.chs[0].length,j.sr);d.chs.forEach((c,i)=>b.copyToChannel(c,i));j.v.buf=b;j.v.ms=d.ms}
- // a new sequence: runs of run[0]..run[1] steps, each on a layer drawn at random (the one just left included: with two
- // layers and a run of 1 every 16th is a coin toss, not an alternation), then
- // thinned to the density
- function skipRandom(count,steps,run,dens){const [lo,hi]=skRun(run),seq=[];
-  while(seq.length<steps){const len=lo+Math.floor(Math.random()*(hi-lo+1)),j=count>0?Math.floor(Math.random()*count):-1;
-   for(let i=0;i<len&&seq.length<steps;i++)seq.push(j)}
-  return skDensify(seq,count,skDens(dens))}
+ // a new sequence: static/stepgen.js's pattern (STEPGEN.generate: the layers its voices; res: steps a bar; seed: a new
+ // one when not given). ok(j, s): whether layer j sounds at step s (skOk). Until stepgen.js is in: runs of run[0]..run[1]
+ // steps, each on a layer drawn at random, the one just left down-weighted, not left out (skStay), a step where its
+ // layer is silent to another that sounds there (skAlt), else a rest, thinned to the density
+ function skipRandom(count,steps,run,dens,ok,res,seed){const G=window.STEPGEN;if(G)return G.generate({voices:count,steps,res:res||16,density:skDens(dens),run:skRun(run),seed:seed||1+Math.floor(Math.random()*2147483646),ok}).seq;
+  const [lo,hi]=skRun(run),seq=[];ok=ok||(()=>true);let pj=-1,k=0;
+  while(seq.length<steps){const len=lo+Math.floor(Math.random()*(hi-lo+1)),j=count>0?skPickW(Array.from({length:count},(_,q)=>q===pj?skStay(k):1)):-1;k=j===pj?k+1:1;pj=j;
+   for(let i=0;i<len&&seq.length<steps;i++){const s=seq.length;seq.push(j<0||ok(j,s)?j:skAlt(ok,count,j,s,[seq[s-1]]))}}
+  return skDensify(seq,count,skDens(dens),ok)}
  // the runs of a sequence: [[start, length, loop], ...]
  const skRuns=seq=>{const out=[];for(let s=0;s<seq.length;s++){const l=out[out.length-1];if(l&&l[2]===seq[s])l[1]++;else out.push([s,1,seq[s]])}return out};
  // the share of the cycle that plays, kept in whole runs: too many hits and runs go to rests (the one that would
- // overshoot cut at its end); too few and rests fill with a loop, not the one either side when there is a choice
- function skDensify(seq,count,dens){const out=seq.slice(),target=Math.round(dens*out.length);if(count<1){out.fill(-1);return out}
+ // overshoot cut at its end); too few and rests fill with a loop, the ones either side down-weighted (skStay).
+ // What counts is what sounds (ok, as skipRandom's): a lit step on a silent chop (put there by hand) is neither counted
+ // nor cut, and a rest fills only with a layer that sounds at that step; where none does it stays a rest, so a target
+ // more than the layers can sound is filled as far as it can be. cap: fill only, at most that many steps (a deal's repair)
+ function skDensify(seq,count,dens,ok,cap){const out=seq.slice(),target=Math.round(dens*out.length);if(count<1){out.fill(-1);return out}
   const shuffle=a=>{for(let i=a.length-1;i>0;i--){const r=Math.floor(Math.random()*(i+1));[a[i],a[r]]=[a[r],a[i]]}return a};
-  let h=out.filter(j=>j>=0).length;
-  if(h>target)for(const [a,len] of shuffle(skRuns(out).filter(r=>r[2]>=0))){if(h<=target)break;const cut=Math.min(len,h-target);for(let s=a+len-cut;s<a+len;s++)out[s]=-1;h-=cut}
-  else if(h<target)for(const [a,len] of shuffle(skRuns(out).filter(r=>r[2]<0))){if(h>=target)break;const fill=Math.min(len,target-h),before=out[a-1],after=out[a+len];let j,tries=0;do{j=Math.floor(Math.random()*count)}while(count>1&&(j===before||j===after)&&tries++<8);for(let s=a;s<a+fill;s++)out[s]=j;h+=fill}
+  ok=ok||(()=>true);const snd=s=>out[s]>=0&&ok(out[s],s);
+  let h=0;for(let s=0;s<out.length;s++)if(snd(s))h++;
+  if(h>target&&cap==null)for(const [a,len] of shuffle(skRuns(out).filter(r=>r[2]>=0))){if(h<=target)break;for(let s=a+len-1;s>=a&&h>target;s--)if(snd(s)){out[s]=-1;h--}}
+  else if(h<target){let room=cap==null?target-h:Math.min(cap,target-h);
+   for(const [a,len] of shuffle(skRuns(out).filter(r=>r[2]<0))){if(room<=0)break;const before=out[a-1],after=out[a+len],near=q=>q===before||q===after?SK_STAY:1,j=skPickW(Array.from({length:count},(_,q)=>near(q)));
+    for(let s=a,cur=j;s<a+len&&room>0;s++){let k=ok(cur,s)?cur:ok(j,s)?j:-1;
+     if(k<0)k=skPickW(Array.from({length:count},(_,q)=>ok(q,s)?near(q):0));
+     if(k<0)continue;out[s]=k;cur=k;room--}}}
   return out}
+ // ---------- randomize: static/stepgen.js (window.STEPGEN, a voice-agnostic step generator: a motif,
+ // a home layer, phrases over longer cycles, the sound changing more often than it stays, a fixed rank the density
+ // keeps the top of), with the layers as its voices, skOk as which sound where and skOnChops as their onsets. p.rseed:
+ // the press's seed, kept with the slicer (↶ ↷, ⌘Z and saving give the same pattern back)
+ // the attacks in a loop (the sketchpad's skOnsets, round the loop, a little keener: a sung syllable rises less than a
+ // hit): where the level rises 3 dB or more over 20 ms,
+ // within 30 dB of its peak, 90 ms apart at least. -> seconds
+ function skAttacks(b){const sr=b.sampleRate,hop=256,n=Math.floor(b.length/hop),e=new Float32Array(n),chs=Array.from({length:b.numberOfChannels},(_,c)=>b.getChannelData(c));
+  for(let i=0;i<n;i++){let s=0;for(const d of chs)for(let k=i*hop;k<(i+1)*hop;k++)s+=d[k]*d[k];e[i]=10*Math.log10(1e-12+s/(hop*chs.length))}
+  let pk=-200;for(let i=0;i<n;i++)pk=Math.max(pk,e[i]);const floor=pk-30,w=Math.max(1,Math.round(0.02*sr/hop)),gap=Math.round(0.09*sr/hop),f=new Float32Array(n);
+  for(let i=0;i<n;i++){let pre=-200;for(let k=1;k<=w;k++)pre=Math.max(pre,e[(i-k+n)%n]);f[i]=e[i]>floor?Math.max(0,e[i]-pre):0}
+  const v=[];let last=-1e9;for(let i=0;i<n;i++){const a=f[(i-1+n)%n],c=f[(i+1)%n];if(f[i]>=3&&f[i]>=a&&f[i]>=c){if(i-last>gap){v.push(i*hop/sr);last=i}else if(f[i]>f[Math.round(v[v.length-1]*sr/hop)]){v[v.length-1]=i*hop/sr;last=i}}}
+  return v}
+ // a layer's chops that start a syllable or a hit: an attack from 30 ms before the step's line to a third into it.
+ // Made once per loop as rendered and step size; null until the loop is in
+ function skOnChops(p,l){if(!l||!l._buf||l._bn!==(p.n||1))return null;const cyc=(p.n||1)*(p.res||16),key=l._bk+'|'+cyc;if(l._ob===l._buf&&l._ok2===key)return l._oc;
+  const sl=l._buf.duration/cyc,out=new Array(cyc).fill(false);
+  skAttacks(l._buf).forEach(t=>{const c=Math.floor((t+0.03)/sl);if(c>=0&&c<cyc&&t<=c*sl+sl/3)out[c]=true});l._ob=l._buf;l._ok2=key;l._oc=out;return out}
+ // the slicer's pattern for a seed (STEPGEN.pattern: {lay, rank, order, seed}); null while stepgen.js is not in
+ function skPattern(p,seed){if(skIsVC(p))return vcPattern(p,seed);const G=window.STEPGEN,L=p.loops||[];if(!G)return null;const R=p.res||16;
+  return G.pattern({voices:L.length,steps:(p.n||1)*R,res:R,run:skRun(p.run),seed,ok:skOk(p),onsets:L.map(l=>skOnChops(p,l))})}
+ // the density on a sequence and its pattern (STEPGEN.nest: nested; steps changed by hand stay where they can); without
+ // a pattern, skDensify
+ function skNest(p,seq,pat,dens){if(skIsVC(p)){const n=vcChops(p).length;return pat&&window.STEPGEN?window.STEPGEN.nest(seq,pat,skDens(dens),()=>true,n):skDensify(seq,n,skDens(dens),()=>true)}const L=p.loops||[];return pat&&window.STEPGEN?window.STEPGEN.nest(seq,pat,skDens(dens),skOk(p),L.length):skDensify(seq,L.length,skDens(dens),skOk(p))}
+ // a press of randomize: its pattern at the density (skipRandom's runs while stepgen.js is not in)
+ function skGen(p,seed){if(skIsVC(p))return vcGen(p,seed);const pat=skPattern(p,seed),cyc=(p.n||1)*(p.res||16);return pat?skNest(p,new Array(cyc).fill(-1),pat,p.density):skipRandom((p.loops||[]).length,cyc,skRun(p.run),skDens(p.density),skOk(p),p.res||16,seed)}
  // the mixer's state with this track's loops in it as drums parts, so the dice leaves their songs out as it does the other tracks'
  function skipState(id,loops,from){const s=state();loops.forEach((l,i)=>{s.slots[id+'~'+i]={stem:skStem(skFrom(from)),track:l.track,bar0:l.bar0,n:l.n||1,k:l.k||1,off:0}});return s}
  const skLoopOf=(q,n,speed=1)=>({track:q.track,bar0:q.bar0,n,k:(q.k||1)*speed,semis:q.semis||0,artist:q.artist||'',title:q.title||''});
  async function skipDeal(id,count,n,rec,via,have,from,speed){const loops=have.slice();speed=speed||1;from=skFrom(from);
-  for(let i=loops.length;i<count;i++){let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:skipState(id,loops,from),avoid:rec.filter(Number.isInteger).slice(-60),n,deal:via,fav:!!MX.favOnly})}catch(e){toast('mashup: '+e.message);loops.err=true;break}
+  for(let i=loops.length;i<count;i++){let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:skipState(id,loops,from),avoid:rec.filter(Number.isInteger).slice(-60),n,deal:via,fav:!!MX.favOnly,...(from==='vocals'?{free_tempo:true}:{})})}catch(e){toast('mashup: '+e.message);loops.err=true;break}
    if(!r||!r.part){if(r&&r.favs!=null)loops.favs=r.favs;break}const q=r.part;loops.push(skLoopOf(q,n,speed));rec.push(q.track);if(rec.length>80)rec.splice(0,rec.length-80)}
   try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
   return loops}
  // one row's die: another loop of the stem for that row alone (the others, and the sequence, stay)
  async function skipDealOne(id,j){const p=MX.slots[id];if(!p?.loops||!p.loops[j]||p.lock)return;const rec=MX.recent[id]||(MX.recent[id]=[]),from=skFrom(p.from);
-  let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:state(),avoid:rec.filter(Number.isInteger).slice(-60),n:p.n||1,deal:'dice',fav:!!MX.favOnly})}catch(e){toast('mashup: '+e.message);return}
+  let r;try{r=await api('api/stems/pick',{stem:skPickStem(from),slot:id,state:state(),avoid:rec.filter(Number.isInteger).slice(-60),n:skIsVC(p)?vcDealN(p):p.n||1,deal:'dice',fav:!!MX.favOnly,...(skIsVC(p)?{free_tempo:true}:{})})}catch(e){toast('mashup: '+e.message);return}
   if(MX.slots[id]!==p||!p.loops[j])return;if(!r||!r.part){toast(r&&r.favs!=null?favMiss(id,r.favs):`no other ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}`);return}
-  const o=p.loops[j].order;p.loops[j]=skLoopOf(r.part,p.n||1,TR.speedOf(p));if(o)p.loops[j].order=o;rec.push(r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
+  const o=p.loops[j].order;p.loops[j]=skLoopOf(r.part,skIsVC(p)?vcBars(p):p.n||1,TR.speedOf(p));vcAll(p,[p.loops[j]]);if(skIsVC(p))p._roll1=1;if(o)p.loops[j].order=o;p.loops[j]._deal=1;rec.push(r.part.track);if(rec.length>80)rec.splice(0,rec.length-80);try{localStorage.setItem('dcStemsRecent',JSON.stringify(MX.recent))}catch(e){}
   if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}hpush(id);await sync()}
  // a row taken out (×): the loops after it move up, its steps fill back to the density with the loops that stay
  function skipRemoveLoop(id,j){const p=MX.slots[id];if(!p?.loops||p.loops.length<2||!p.loops[j])return;p.loops.splice(j,1);
-  p.seq=skDensify((p.seq||[]).map(x=>x===j?-1:x>j?x-1:x),p.loops.length,skDens(p.density));if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skSel=null;hpush(id);skChanged(id)}
+  if(skIsVC(p)){if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skMenu=null;hpush(id);skChanged(id,true);return}  // (a chopper: its waveform made again, its chops found again)
+  p.seq=skDensify((p.seq||[]).map(x=>x===j?-1:x>j?x-1:x),p.loops.length,skDens(p.density),skOk(p));if(j===0){p.artist=p.loops[0].artist;p.title=p.loops[0].title}MX.skSel=null;hpush(id);skChanged(id)}
  // the die: new loops (as many as before), the sequence kept, as a rack keeps its pattern through a new kit
- async function skipRoll(id,quiet,via){const old=MX.slots[id];if(old&&old.lock&&via!=='role'&&via!=='from')return;
-  const rec=MX.recent[id]||(MX.recent[id]=[]),n=old&&old.loops&&old.n>0?old.n:1,speed=TR.speedOf(old),res=old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(old&&old.run),dens=skDens(old&&old.density),from=skFrom(old&&old.from),count=old&&old.loops&&old.loops.length?old.loops.length:4;  // (a slicer left empty deals four again)
-  const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,speed:old.speed,_c:old._c,...(old.loops&&old.n===n?skMelody(old):{})}:{db:-2};  // (the melody too: the die deals new voices to sing it)
-  if(has(old)&&!(MX.hist[id]||[]).length)hpush(id);
-  const loops=await skipDeal(id,count,n,rec,via||'dice',[],from,speed);
-  if(MX.slots[id]!==old)return;  // (the track went or changed while the loops were picked)
+ async function skipRoll(id,quiet,via,dflt){if(!MX.slots[id])await skdWait();const old=MX.slots[id],D=dflt===undefined?(old?null:skdFor(skFrom(old&&old.from))):dflt||null;  // (D: the stem's saved default, for a new slicer or one whose stem changed while still untouched)
+  if(old&&old.lock&&via!=='role'&&via!=='from')return;
+  const rec=MX.recent[id]||(MX.recent[id]=[]),n=D?D.n:old&&old.loops&&old.n>0?old.n:1,speed=D&&D.fx.speed||TR.speedOf(old),res=D?D.res:old&&[8,16,32].includes(old.res)?old.res:16,run=skRun(D?D.run:old&&old.run),dens=skDens(D?D.density:old&&old.density!=null?old.density:0.875),from=skFrom(old&&old.from),count=D?D.count:old&&old.loops&&old.loops.length?old.loops.length:skIsVC(old)?2:4;  // (a slicer left empty deals four again; a Vocal Chopper starts with two)
+  const keep=old?{db:old.db,mute:old.mute,solo:old.solo,...BLEND.fxFields(old),eq:old.eq,dly:old.dly,dt:old.dt,fb:old.fb,eqOn:old.eqOn,dlyOn:old.dlyOn,rev:old.rev,revOn:old.revOn,speed:old.speed,_c:old._c,...(old.loops&&old.n===n?skMelody(old):{}),...(old.loops&&old.n===n?skVarOut(old):{})}:{db:-2};
+  if(D)Object.assign(keep,D.db!==undefined?{db:D.db}:{},D.fx,D.var);  // (the melody too: the die deals new voices to sing it)
+  if(has(old)&&!(Array.isArray(old.loops)&&!old.loops.length)&&!(MX.hist[id]||[]).length)hpush(id);  // (not a new Vocal Chopper's empty start)
+  const loops=await skipDeal(id,count,skIsVC(old)?vcDealN(old):n,rec,via||'dice',[],from,speed);   // (a chopper's loops: its Bars each)
+  if(MX.slots[id]!==old)return;vcAll(old,loops);const fresh0=skIsVC(old)&&via!=='from';   // (a chopper's 🎲: new loops, new chops (even chopped by hand before) and Generate)  // (the track went or changed while the loops were picked)
   if(!loops.length&&loops.favs!=null){if(!quiet)toast(favMiss(id,loops.favs));return 'fav'}  // (favorites only, none fits: the slicer keeps its loops)
   if(!loops.length&&!quiet&&!loops.err)toast(`no ${skFromName(from)} part fits this tempo${PITCHED.has(from)?' and key':''}: try another tempo, or prepare more songs${from==='low'||from==='tops'?' (digitalcrate stems --tops-only makes Tops for songs that lack them)':''}`);
-  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc&&old.seq.some(j=>j>=0&&j<loops.length)?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens);
-  loops.forEach((l,j)=>{const o=old?.loops?.[j]?.order;if(skIsOrder(o,cyc)&&!skNatural(o))l.order=o.slice()});  // (each row's order kept through the deal, as the sequence is)
+  const cyc=n*res,seq=old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc&&old.seq.some(j=>j>=0&&j<loops.length)?old.seq.map(j=>j<loops.length?j:-1):skipRandom(loops.length,cyc,run,dens,null,res),fresh=!(old&&old.loops&&Array.isArray(old.seq)&&old.seq.length===cyc&&old.seq.some(j=>j>=0&&j<loops.length));  // (fresh: no sequence to keep; its own is drawn (skGen) once the audio is in)
+  loops.forEach((l,j)=>{const o=old?.loops?.[j]?.order;if(skIsOrder(o,cyc)&&!skNatural(o))l.order=o.slice();l._deal=1});  // (each row's order kept through the deal, as the sequence is; _deal: its steps repaired once its audio is in, skRepair)
   stopSrc(id);  // (the old loops played on while the new ones were picked; their voices go with their slot)
-  MX.slots[id]=Object.assign(keep,{stem:'skip',from,loops,seq,res,n,run,density:dens,artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});
+  MX.slots[id]=Object.assign(keep,{...(skIsVC(old)&&old.vbars?{vbars:old.vbars}:{}),...(fresh0?{_find:1}:{}),stem:'skip',from,loops,seq,res,n,run,density:dens,ck:1,...(fresh?{rseed:1+Math.floor(Math.random()*2147483646),_gen:1}:old?.rseed?{rseed:old.rseed}:{}),artist:loops[0]?.artist||'',title:loops[0]?.title||'',since:performance.now(),_next:null});
+  if(!old||(via==='from'&&D))MX.slots[id]._skd0=JSON.stringify(skdCapture(MX.slots[id]));  // (what "untouched" is compared with)
   MX.skSel=null;hpush(id);await sync()}
+ // a deal's repair, once every layer's audio is in: each lit step of a dealt layer (_deal) whose chop is empty there
+ // goes to the layer next to it if that sounds there, else to another that does, else it rests; the density then fills
+ // back as many as went to rests, with layers that sound. Part of the deal's step (↶ ↷ and ⌘Z), not one of its own;
+ // the other layers' chops and the melody stay
+ function skRepair(id,p){const L=p.loops||[],old=!p.ck;if(!(old||p._gen||L.some(l=>l._deal))||!L.every(l=>l._buf||l._err)||!L.some(l=>l._buf))return;
+  if(p._gen){delete p._gen;L.forEach(l=>{delete l._deal});p.ck=1;save();UN.t=performance.now();p.seq=skGen(p,p.rseed);vcFeel(p,p.rseed);skChanged(id);return}  // (a fresh slicer: randomize's pattern, in the deal's step)
+  const dealt=new Set();L.forEach((l,j)=>{if((old||l._deal)&&l._buf)dealt.add(j);delete l._deal});p.ck=1;  // (ck: its steps checked; a slicer saved before there was a check has every layer's checked once, as a deal's are)
+  const ok=skOk(p,true),seq=(p.seq||[]).slice();let lost=0,moved=0;
+  for(let s=0;s<seq.length;s++){const j=seq[s];if(!(j>=0)||!dealt.has(j)||ok(j,s))continue;const k=skAlt(ok,L.length,j,s,[seq[s-1],seq[s+1]]);seq[s]=k;if(k<0)lost++;else moved++}
+  if(!lost&&!moved)return;
+  save();UN.t=performance.now();  // (the deal as it came noted first, then this change folded into that step)
+  p.seq=lost?skDensify(seq,L.length,skDens(p.density),ok,lost):seq;skChanged(id)}
  // each loop rendered at the tempo, the whole kit, n bars (stems.render), decoded once per tempo and length
- async function syncSkip(id,p,current,info){const owns=()=>current()&&MX.slots[id]===p;p.err=null;const bpm=MX.bpm,n=p.n||1,from=skFrom(p.from),pitched=PITCHED.has(from);
+ async function syncSkip(id,p,current,info){if(skIsVC(p))return vcSync(id,p,current,info);const owns=()=>current()&&MX.slots[id]===p;p.err=null;const bpm=MX.bpm,n=p.n||1,from=skFrom(p.from),pitched=PITCHED.has(from);
   p.loops.forEach((l,i)=>{const s=info&&info.slots&&info.slots[id+'~'+i];if(s&&Number.isFinite(+s.semis))l.semis=+s.semis});
-  const gp=gProf(null,info),want=l=>[from,l.track,l.bar0,n,l.k||1,pitched?l.semis||0:0,bpm].join('|')+gSig(gp);
+  const gp=gProf(null,info),want=l=>[from,l.track,l.bar0,n,l.k||1,pitched?l.semis||0:0,bpm].join('|')+(l.bounce?'|b'+l.bounce+'|'+(MX.key||(info&&info.key)||''):'')+gSig(gp);
   if(p.loops.some(l=>!(l._buf&&l._bk===want(l)))){p._loading=true;hint(id)}
   await Promise.all(p.loops.map(async l=>{const key=want(l);if(l._buf&&l._bk===key)return;
-   const rq={track:l.track,stem:skStem(from),bar0:l.bar0,n,k:l.k||1,bpm,semis:pitched?l.semis||0:0,whole:from==='drums'||undefined,groove:gp};
-   try{const r=await api('api/stems/render',rq);const b=await decode(url(r.url));if(owns()&&want(l)===key){l._buf=b;l._bk=key;l._rq=rq;l._gain=skLoopGain(b);delete l._err}}catch(e){if(owns())l._err=e.message}}));
+   const rq=l.bounce?{track:l.track,stem:skStem(from),bar0:l.bar0,n,bpm,bounce:l.bounce,key:MX.key||(info&&info.key)||undefined}:{track:l.track,stem:skStem(from),bar0:l.bar0,n,k:l.k||1,bpm,semis:pitched?l.semis||0:0,whole:from==='drums'||undefined,groove:gp};
+   try{const r=await api('api/stems/render',rq);const b=await decode(url(r.url));if(owns()&&want(l)===key){l._raw=b;l._buf=skTenvBuf(p,l);l._bk=key;l._bn=n;l._rq=l.bounce?null:rq;l._gain=skLoopGain(b);delete l._err}}catch(e){if(owns())l._err=e.message}}));
   if(skTunes(p))p.loops.forEach(l=>skTuneFor(p,l,0));   // (a sung layer's contour, and its first pass, asked before it plays)
-  if(owns()){p._loading=false;if(p._c)apply(id)}}
+  if(owns()){p._loading=false;skRepair(id,p);if(p._c)apply(id)}}
  // the voices (osTick calls this): a looping source a loop, started on the mixer's phase through the track's chain,
  // its gain gated on the step clock a little ahead: open where its loop owns the step, shut elsewhere; it shuts over the
  // 4 ms before a line it loses and opens from a line it takes (skXin), as the server's render does. A loop that went, or
  // whose audio or the clock changed, is dropped; a new one joins
- function skipTick(now){MX.order.forEach(id=>{const p=MX.slots[id];if(role(id)!=='skip'||!p||!p.loops||!(p.seq||[]).length)return;
-   if(!p._c){chain(id);apply(id)}const res=p.res||16,sl=barLenM()/res,cyc=p.seq.length,X=0.004,XI=skXin(skFrom(p.from)),S=p._sk||(p._sk=[]);
-   for(let i=S.length-1;i>=0;i--){const e=S[i];if(!p.loops.includes(e.l)||e.buf!==skBuf(p,e.l)||e.sl!==sl||e.t0!==MX.t0||!!e.passes!==skTunes(p)){skVoiceStop(e);S.splice(i,1)}}
-   p.loops.forEach((l,i)=>{if(!l._buf||S.some(e=>e.l===l))return;const B=skBuf(p,l),when=Math.max(now+0.03,MX.t0),d=B.duration,g=AC.createGain(),tuned=skTunes(p);
-    const norm=AC.createGain();norm.gain.value=l._gain||1;g.connect(norm);norm.connect(p._c.in);const k=Math.floor((when-MX.t0)/sl+1e-6),v=k>=0&&p.seq[((k%cyc)+cyc)%cyc]===i?1:0;
-    g.gain.setValueAtTime(v,when);if(tuned){S.push({l,g,buf:B,v,k,t:when,sl,t0:MX.t0,passes:new Map()});return}   // (its passes: below)
-    const src=AC.createBufferSource();src.buffer=B;src.loop=true;src.connect(g);try{src.start(when,(((when-MX.t0)%d)+d)%d)}catch(e){return}S.push({l,src,g,buf:B,v,k,t:when,sl,t0:MX.t0})});
+ function skipTick(now){MX.order.forEach(id=>{const p=MX.slots[id];if(role(id)!=='skip'||!p||!p.loops||!(p.seq||[]).length)return;if(skIsVC(p)){vcTick(id,p,now);return}
+   if(!p._c){chain(id);apply(id)}const res=p.res||16,sl=barLenM()/res,cyc=p.seq.length,X=0.004,XI=skXin(skFrom(p.from)),S=p._sk||(p._sk=[]),VV=skVarNow(p),per=skPerPass(p,VV);
+   for(let i=S.length-1;i>=0;i--){const e=S[i];if(!p.loops.includes(e.l)||e.buf!==skBuf(p,e.l)||e.sl!==sl||e.t0!==MX.t0||!!e.passes!==per){skVoiceStop(e);S.splice(i,1)}}
+   p.loops.forEach((l,i)=>{if(!l._buf||S.some(e=>e.l===l))return;const B=skBuf(p,l),when=Math.max(now+0.03,MX.t0),d=B.duration,g=AC.createGain(),tuned=per;
+    const norm=AC.createGain(),fg=AC.createGain();norm.gain.value=l._gain||1;g.connect(fg);fg.connect(norm);norm.connect(p._c.in);const k=Math.floor((when-MX.t0)/sl+1e-6),v=k>=0&&skLayerAt(p,VV,k,cyc)===i?1:0;   // (fg: the feel's accent, 1 without it)
+    g.gain.setValueAtTime(v,when);if(tuned){S.push({l,g,fg,buf:B,v,k,t:when,sl,t0:MX.t0,passes:new Map()});return}   // (its passes: below)
+    const src=AC.createBufferSource();src.buffer=B;src.loop=true;src.connect(g);try{src.start(when,(((when-MX.t0)%d)+d)%d)}catch(e){return}S.push({l,src,g,fg,buf:B,v,k,t:when,sl,t0:MX.t0})});
    // a sung layer (the slicer has a melody): each pass of its cycle its own source, started on the pass's line (or where the voice joins) and
    // stopped on the next, playing that pass's bake when it is back and the layer as it is when not; bakes asked 2 passes ahead
    S.forEach(e=>{if(!e.passes)return;const d=e.buf.duration,j=p.loops.indexOf(e.l),k0=Math.floor((Math.max(e.t,now)-MX.t0)/d),k1=Math.floor((now+0.25-MX.t0)/d);
     for(let k=k0;k<=k1;k++){if(e.passes.has(k))continue;const ps=MX.t0+k*d,pe=ps+d,st=Math.max(ps,e.t,AC.currentTime+0.005);if(st>=pe-0.001)continue;
-     const tb=skTuneFor(p,e.l,k),src=AC.createBufferSource();src.buffer=tb||e.buf;src.connect(e.g);try{src.start(st,st-ps);src.stop(pe)}catch(x){continue}
-     e.passes.set(k,{src,tuned:!!tb,end:pe});SKT.log.push({id,j,pass:k,tuned:!!tb,at:st});if(SKT.log.length>400)SKT.log.shift()}
-    for(let k=k0;k<=k0+2;k++)skTuneFor(p,e.l,k);
+     const pb=skPassBuf(p,VV,e.l,j,k),src=AC.createBufferSource();src.buffer=pb?pb.buf:e.buf;src.connect(e.g);try{src.start(st,st-ps);src.stop(pe)}catch(x){continue}
+     e.passes.set(k,{src,tuned:!!pb&&pb.tuned,end:pe});SKT.log.push({id,j,pass:k,tuned:!!pb&&pb.tuned,cut:!!pb&&!pb.tuned,at:st});if(SKT.log.length>400)SKT.log.shift()}
+    for(let k=k0;k<=k0+2;k++)skPassBuf(p,VV,e.l,j,k);   // (made 2 passes ahead)
     e.passes.forEach((x,k)=>{if(x.end<now-0.1)e.passes.delete(k)})});
-   const K=Math.ceil((now+0.25-MX.t0)/sl);
-   S.forEach(e=>{const i=p.loops.indexOf(e.l);for(let k=e.k+1;k<=K;k++){if(k<0)continue;const want=p.seq[((k%cyc)+cyc)%cyc]===i?1:0;if(want===e.v)continue;const t=MX.t0+k*sl;
-     if(want){const t0=Math.max(e.t,t);e.g.gain.setValueAtTime(0,t0);e.g.gain.linearRampToValueAtTime(1,t0+XI)}else{const t0=Math.max(e.t,t-X);e.g.gain.setValueAtTime(1,t0);e.g.gain.linearRampToValueAtTime(0,Math.max(t0+0.0005,t))}e.v=want}e.k=Math.max(e.k,K)})})}
+   const K=Math.ceil((now+0.25-MX.t0)/sl),FE=skFeelOn(p)?skFeelOut(p):null;   // (the feel: each run at its accent's level, as long as its note)
+   // the feel (Generate's: SLICETUNE.feelRuns on each pass's line): where a layer's run starts, its accent's level over the
+   // run, which sounds as long as it is (the note's length); the server's render does the same
+   S.forEach(e=>{const i=p.loops.indexOf(e.l);if(!FE&&e.fgOn){e.fg.gain.cancelScheduledValues(0);e.fg.gain.setValueAtTime(1,Math.max(e.t,now));e.fgOn=false}
+    for(let k=e.k+1;k<=K;k++){if(k<0)continue;const want=skLayerAt(p,VV,k,cyc)===i?1:0,s=((k%cyc)+cyc)%cyc;
+     if(FE&&want&&(s===0||skLayerAt(p,VV,k-1,cyc)!==i)){let L=1;while(s+L<cyc&&skLayerAt(p,VV,k+L,cyc)===i)L++;const P=Math.floor(k/cyc),f=skFeelAt(p,VV,P,s,FE),t=Math.max(e.t,MX.t0+k*sl);
+      if(f){e.fg.gain.setValueAtTime(f[3],t);e.fgOn=true;
+       SKT.flog.push({id,j:i,k,s,L,vel:f[3]});if(SKT.flog.length>400)SKT.flog.shift()}}
+     if(want===e.v)continue;const t=MX.t0+k*sl;
+     if(want){const t0=Math.max(e.t,t);e.g.gain.setValueAtTime(0,t0);e.g.gain.linearRampToValueAtTime(1,t0+XI)}else{const t0=Math.max(e.t,t-X);e.g.gain.setValueAtTime(1,t0);e.g.gain.linearRampToValueAtTime(0,Math.max(t0+0.0005,t))}e.v=want}e.k=Math.max(e.k,K)});
+   if(MX.mdRec&&MX.mdRec.id===id)mdRecTick(id,p,now,sl)})}
  const skVoiceStop=(e,t=AC.currentTime)=>{try{e.g.gain.cancelScheduledValues(t);e.g.gain.setTargetAtTime(0,t,0.006);if(e.src)e.src.stop(t+0.05)}catch(x){}
   if(e.passes)e.passes.forEach(x=>{try{x.src.stop(t+0.05)}catch(_){}})};
  function skipStop(p,when){if(!p||!p._sk)return;const t=when||AC.currentTime;p._sk.forEach(e=>skVoiceStop(e,t));p._sk=null}
  const skTip=(res,k)=>`bar ${Math.floor(k/res)+1}, beat ${Math.floor(k%res/(res/4))+1}${k%(res/4)?' + '+(k%(res/4))+'/'+res:''}`;
+ // the bars the lane shows: the cycle's, or a vocals slicer's melody's own when longer (zoomed out: rackPlayhead too)
+ function skLaneBars(p){return skFrom(p.from)==='vocals'&&skPlen(p)>(p.n||1)?skPlen(p):(p.n||1)}
  function skSel(id){const s=MX.skSel;return s&&s.id===id?s.steps:new Set()}
  function skSetSel(id,steps){MX.skSel=steps&&steps.size?{id,steps}:null}
- function skipRow(id,p,{open,name,die,more,shut}){const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],run=skRun(p.run),dens=skDens(p.density),from=skFrom(p.from),mn=MX.skMenu&&MX.skMenu.id===id&&L_[MX.skMenu.j]?MX.skMenu.j:null,recut=L_.filter(l=>skOrder(p,l)).length,sel=skSel(id);
+// a header number for the slicer (length, layers, step): the drag number's look and feel, over a short list of values (index units).
+// It carries data-sk<kind> and a .value, so the change handler below reads it as it did the select it replaced.
+function skNum(kind,id,label,vals,cur,tip,def,show){vals=vals.map(x=>[String(x[0]),x[1]]);const i=Math.max(0,vals.findIndex(x=>x[0]===String(cur)));
+ return `<span class="trnum sknum" tabindex="0" role="spinbutton" data-${kind}="${id}" data-skdef="${def}" data-skvals="${vals.map(x=>x[0]+'='+x[1]).join('|')}" data-skix="${i}" aria-label="${label}" aria-valuemin="1" aria-valuemax="${vals.length}" aria-valuenow="${i+1}" aria-valuetext="${vals[i][1]}" title="${tip} · drag up or right for more (hold ⇧ for fine) · click to type a value · ↑ ↓ step · double-click to reset">${show?`<span>${label}</span>`:''}<output>${vals[i][1]}</output></span>`}
+(()=>{
+ const vals=el=>el.dataset.skvals.split('|').map(x=>{const [v,...t]=x.split('=');return [v,t.join('=')]});
+ const kindOf=el=>['sklen','skcount','skres','vcbars','vcsemi','vcnew','skvab','skvfx','rklen','rkevery','rkchoke'].find(k=>el.dataset[k]!=null);
+ const commit=(el,v)=>{el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}))};
+ let drag=null,typeT=0;
+ const show=(el,i)=>{const o=el.querySelector('output'),v=vals(el)[i];if(o&&v)o.textContent=v[1];el.setAttribute('aria-valuenow',i+1);el.setAttribute('aria-valuetext',v[1])};
+ const typeIn=el=>{if(el.querySelector('input'))return;const o=el.querySelector('output'),box=document.createElement('input'),vs=vals(el);
+  box.type='text';box.inputMode='numeric';box.className='trtype';box.value=vs[+el.dataset.skix][0];box.setAttribute('aria-label',el.getAttribute('aria-label'));
+  o.hidden=true;el.appendChild(box);box.focus();box.select();let done=false;
+  const close=ok=>{if(done)return;done=true;const tx=box.value.trim().toLowerCase(),m=tx.match(/(\d+)\s*$/);box.remove();o.hidden=false;const hit=vs.find(x=>x[0].toLowerCase()===tx||x[1].toLowerCase()===tx)||(m&&vs.find(x=>x[0]===m[1]));if(ok&&hit&&hit[0]!==vs[+el.dataset.skix][0])commit(el,hit[0])};
+  box.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')close(true);else if(e.key==='Escape')close(false)});box.addEventListener('blur',()=>close(true))};
+ document.addEventListener('pointerdown',e=>{const el=e.target.closest&&e.target.closest('.sknum');if(!el||e.button!==0||e.target.closest('input'))return;
+  e.preventDefault();el.focus({preventScroll:true});const i=+el.dataset.skix;drag={el,id:e.pointerId,x:e.clientX,y:e.clientY,i0:i,raw:i,i,far:0,moved:false}});
+ window.addEventListener('pointermove',e=>{const d=drag;if(!d||e.pointerId!==d.id)return;const dy=(d.y-e.clientY)+(e.clientX-d.x);d.y=e.clientY;d.x=e.clientX;if(!dy)return;d.far+=Math.abs(dy);if(d.far<3)return;d.moved=true;
+  d.raw=Math.max(0,Math.min(vals(d.el).length-1,d.raw+dy/(e.shiftKey?120:24)));const i=Math.round(d.raw);if(i!==d.i){d.i=i;show(d.el,i)}});
+ const finish=e=>{const d=drag;if(!d||e.pointerId!==d.id)return;drag=null;
+  if(e.type==='pointerup'&&d.moved&&d.i!==d.i0)commit(d.el,vals(d.el)[d.i][0]);
+  else if(e.type==='pointerup'&&!d.moved){clearTimeout(typeT);const k=kindOf(d.el),i=d.el.dataset[k];typeT=setTimeout(()=>{const el=d.el.isConnected?d.el:document.querySelector(`[data-${k}="${i}"]`);if(el)typeIn(el)},280)}
+  else show(d.el,d.i0)};
+ window.addEventListener('pointerup',finish);window.addEventListener('pointercancel',finish);
+ window.addEventListener('keydown',e=>{if(e.key==='Escape'&&drag){const d=drag;drag=null;show(d.el,d.i0);e.preventDefault()}},true);
+ document.addEventListener('keydown',e=>{const el=e.target.closest&&e.target.closest('.sknum');if(!el||(e.key!=='ArrowUp'&&e.key!=='ArrowDown'&&e.key!=='ArrowRight'&&e.key!=='ArrowLeft'))return;
+  e.preventDefault();e.stopPropagation();const vs=vals(el),i=Math.max(0,Math.min(vs.length-1,+el.dataset.skix+(e.key==='ArrowUp'||e.key==='ArrowRight'?1:-1)));if(i!==+el.dataset.skix)commit(el,vs[i][0])});
+ document.addEventListener('dblclick',e=>{const el=e.target.closest&&e.target.closest('.sknum');if(!el)return;clearTimeout(typeT);const to=el.dataset.skdef;if(vals(el)[+el.dataset.skix][0]!==to)commit(el,to)});
+})();
+// every slider follows vertical motion, as Live's knobs do: drag up for more, down for less (200 px for the whole range, ⇧ five times finer).
+// A click on the track still jumps there, the keys, the wheel and each slider's own double-click are left alone.
+(()=>{let d=null;
+ const fire=(el,t)=>el.dispatchEvent(new Event(t,{bubbles:true}));
+ const put=(d,v)=>{const el=d.el;v=Math.max(d.min,Math.min(d.max,d.step>0?d.min+Math.round((v-d.min)/d.step)*d.step:v));v=+v.toFixed(6);if(String(v)===el.value)return;el.value=v;fire(el,'input')};
+ document.addEventListener('mousedown',e=>{const el=e.target.closest&&e.target.closest('input[type=range]');if(el&&e.button===0&&!el.disabled)e.preventDefault()},true);
+ document.addEventListener('pointerdown',e=>{const el=e.target.closest&&e.target.closest('input[type=range]');if(!el||e.button!==0||el.disabled)return;
+  const min=+el.min||0,max=el.max===''?100:+el.max,step=+el.step>0?+el.step:1,r=el.getBoundingClientRect();
+  d={el,id:e.pointerId,x:e.clientX,y:e.clientY,y0:e.clientY,min,max,step,v0:+el.value,raw:+el.value,start:el.value,far:0,moved:false,r};
+  el.focus({preventScroll:true});try{el.setPointerCapture(e.pointerId)}catch(_){}});
+ window.addEventListener('pointermove',e=>{if(!d||e.pointerId!==d.id)return;const dy=d.y-e.clientY;d.y=e.clientY;d.far+=Math.abs(dy)+Math.abs(e.clientX-d.x);d.x=e.clientX;
+  if(!d.moved){if(d.far<3)return;d.moved=true;document.body.classList.add('vdragging')}
+  d.raw=Math.max(d.min,Math.min(d.max,d.raw+dy*(d.max-d.min)/(200*(e.shiftKey?5:1))));put(d,d.raw)});
+ const end=e=>{if(!d||e.pointerId!==d.id)return;const c=d;d=null;document.body.classList.remove('vdragging');
+  if(!c.moved&&e.type==='pointerup'){const r=c.r,th=6,f=Math.max(0,Math.min(1,(e.clientX-r.left-th)/Math.max(1,r.width-2*th)));const on=Math.abs(c.v0-c.min)/((c.max-c.min)||1);   // (a click on the thumb itself changes nothing)
+   if(Math.abs(f-on)*(r.width-2*th)>7){c.raw=c.min+f*(c.max-c.min);put(c,c.raw)}}
+  else if(c.moved&&e.type==='pointercancel'){c.el.value=c.start;fire(c.el,'input')}
+  if(c.el.value!==c.start)fire(c.el,'change')};
+ window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end);
+})();
+ // ---------- the Vocal Chopper (＋ Add a track: Vocal Chopper).
+ // THE RULE (Colin): with Tune on, the tuning steps everything. Every pitch movement a chopper makes (the wheel, the
+ // glide effect, Transpose, a chop's own offset, Record's line, anything added later) moves from a note of the key to a
+ // note of the key, a step at a time, the Tune card's Glide between steps; never a smooth sweep through the notes between.
+ // Tune off: whole semitones. The server's render (mix/vchop.py) does the same. Don't add a smooth path.
+ // THE RULE (Colin): pitch moves live. Every pitch control (the wheel, a chop's own line, a song's pitch, Transpose, Chop
+ // notes, Tune on / off, Strength, Glide, Voice, the key) re-targets every voice of the chopper sounding now, as it moves
+ // (on input, not on release), through vcRetune: each voice's detune, stepped in the key with the Tune's Glide. A bake
+ // for the new note is asked for at once; until it is back the voice gets there by detune, the next hit uses it.
+ // A Step Slicer whose stem is vocals, as its own track:
+ // its loops (dealt as a slicer's layers are: the die, a die and × a loop, Use… for another vocal) joined by the server
+ // into one waveform, their empty parts cut out (mix/vchop.py material: the slicer's silent-step measure). Highlighted
+ // sections of it are its chops (p.chops: [start, end] as fractions of that waveform, proposed at its syllables and
+ // words, moved, stretched, added and taken out by hand), each a row of the piano roll under it; p.seq[s] is the chop
+ // step s plays (one a step, -1 a rest). Generate is static/stepgen.js with the chops as its voices (and its feel: each
+ // step's accent, p.acc; a hit sounds as long as its note, the run of steps it holds, on its chop's note); the Variations are SLICETUNE.chopPass (the slicer's own vary,
+ // unchanged). Every hit is tuned to the mixer's key by the slicer's engine (on unless p.autotune is false), moved by
+ // the wheel, a pitch bend that springs back to 0 (p.wheel while held: -7..7 semitones; p.wauto: what Record wrote of it, a value a melody step) and by the Pitch
+ // tab's notes (p.pitch). Its keys play the chops: 1 2 3 4 Q W E R A S D F Z X C V and MIDI notes from chop pad 1 up.
+ // p.vsig: the loops its chops were found on (other loops: found again, and a new sequence)
+ function skIsVC(p){return !!p&&Array.isArray(p.loops)&&skFrom(p.from)==='vocals'}
+ function vcChops(p){return Array.isArray(p&&p.chops)?p.chops:[]}
+ // (declared, not const: a draw can run before these lines)
+ var VC_MAX=32,VC_KEYS='awsedftgyhujkolp;'.split(''),vcMatN=0;   // (Live's computer MIDI keyboard: A is C, W C#, S D … ; the E above)
+ // the computer keyboard's octave (Z down, X up: MX.vcOct, 0 is C3, chop 1) and velocity (C down, V up by 20: MX.vcVel)
+ function vcOct(){return Math.max(-2,Math.min(8,MX.vcOct|0))}
+ function vcVelNow(){const v=MX.vcVel==null?100:+MX.vcVel;return Math.max(1,Math.min(127,v))}
+ // the computer key that plays chop j now ('' when its key is out of the keyboard's range)
+ function vcKeyFor(j){const k=j-12*vcOct();return k>=0&&k<VC_KEYS.length?VC_KEYS[k]:''}
+ function vcKeysText(){const a=VC_KEY0+12*vcOct();return `Keys ${vcName(a)}–${vcName(a+VC_KEYS.length-1)} · vel ${vcVelNow()}`}
+ function vcCol(j){return `hsl(${Math.round((j*137.508+18)%360)} 62% 60%)`}
+ function vcLoopCol(i){return `hsl(${Math.round((i*97+205)%360)} 32% 46%)`}
+ function vcSrcSig(p){return JSON.stringify([p.res||16,(p.loops||[]).map(l=>vcLoopSig(p,l))])}
+ function vcLoopSig(p,l){return [l.track??null,l.bar0||0,l.bounce?l.k||1:1,0,l.bounce||0,l.n||vcBars(p)]}   // (a song's bars play as they are: its pitch, l.semis, moves its chops, not the waveform; a bounce's speed is its own)
+ // how many bars of its song each loop takes (the header's Bars: 1, 2, 4 or 8; 4 to start); a loop picked on its song
+ // keeps its own (l.n)
+ // Bars: how much of its song each loop takes: 1 to 16 bars, or all of it (VC_ALL: the whole song's vocal, a new chopper's
+ // start; a chopper saved before, unset: 4). A deal picks its songs on 4 bars, then takes all of each (vcAll)
+ var VC_ALL=999,VC_PROPOSE_N=5,VC_RECORD=false;   // (VC_RECORD: the chopper's Record (its keys and wheel into the roll and a line) shelved: hidden, a saved line not played)   // (VC_PROPOSE_N: the chops a new vocal brings, mix/vchop.py VC_PROPOSE)
+ function vcBars(p){const v=+(p&&p.vbars);return [1,2,4,8,16,VC_ALL].includes(v)?v:4}
+ function vcDealN(p){const b=vcBars(p);return b>=VC_ALL?4:b}
+ function vcAll(p,loops){if(skIsVC(p)&&vcBars(p)>=VC_ALL)(loops||[]).forEach(l=>{if(l&&l.track!=null&&!l.bounce){l.n=VC_ALL;l.bar0=0}})}
+ // a chopper's Tune: the Vocals track's own p.tune {amt: Strength 0..1, spd: Glide ms, off}; on (all the way, hard) until
+ // set; p.autotune false (saved before): off
+ function vcTuneOn(p){return p&&p.tune?!p.tune.off&&(p.tune.amt??1)>0:!(p&&p.autotune===false)}
+ function vcTuneAmt(p){return p&&p.tune&&Number.isFinite(+p.tune.amt)?Math.max(0,Math.min(1,+p.tune.amt)):1}
+ function vcGlide(p){return p&&p.tune&&Number.isFinite(+p.tune.spd)?Math.max(0,Math.min(300,+p.tune.spd)):0}
+ function vcWheel(p){return Math.max(-7,Math.min(7,Math.round(+(p&&p.wheel)||0)))}
+ // the wheel's recorded line, as long as the melody (skPsteps), made when Record first writes it
+ function vcWauto(p){const PS=skPsteps(p);if(!Array.isArray(p.wauto))p.wauto=[];while(p.wauto.length<PS)p.wauto.push(null);p.wauto.length=PS;return p.wauto}
+ function vcAccAmt(p){const v=p&&p.accAmt!=null?+p.accAmt:50;return Number.isFinite(v)?Math.max(0,Math.min(100,v)):50}
+ // what a chopper keeps beyond a slicer's (saved, in its history, sent to the strip, the bounce and the Live set; skVarOut)
+ // a slicer's feel as kept (Generate's accent a step, and Accent; each left out when unset, so a slicer saved
+ // before it saves and sounds as it did)
+ function skFeelOut(p){const cyc=(p.n||1)*(p.res||16),arr=(a,ok)=>Array.isArray(a)&&a.length===cyc&&a.every(ok)?a.slice():undefined;
+  return {acc:arr(p.acc,x=>x===0||x===1),accAmt:vcAccAmt(p)!==50?vcAccAmt(p):undefined}}
+ function vcOut(p){const cyc=(p.n||1)*(p.res||16),arr=(a,ok)=>Array.isArray(a)&&a.length===cyc&&a.every(ok)?a.slice():undefined,W=p.wauto;
+  return {chops:vcChops(p).length?vcChops(p).map(c=>[c[0],c[1]]):undefined,vsig:p.vsig||undefined,
+   wauto:Array.isArray(W)&&W.some(x=>Number.isFinite(x))?W.map(x=>Number.isFinite(x)?Math.max(-7,Math.min(7,Math.round(x))):null):undefined,
+   vbars:vcBars(p)!==4?vcBars(p):undefined,trans:vcTrans(p)||undefined,tune:p.tune?{amt:vcTuneAmt(p),spd:vcGlide(p),...(p.tune.off?{off:true}:{})}:p.autotune===false?{amt:1,spd:0,off:true}:undefined,formant:p.formant==='keep'?'keep':undefined,cmode:p.cmode==='sung'?'sung':undefined,
+   coff:vcChops(p).some((c,j)=>vcCoff(p,j))?vcChops(p).map((c,j)=>vcCoff(p,j)):undefined,ctgt:vcChops(p).some((c,j)=>vcTargetOf(p,j)!=null)?vcChops(p).map((c,j)=>vcTargetOf(p,j)):undefined,acc:arr(p.acc,x=>x===0||x===1),
+   accAmt:vcAccAmt(p)!==50?vcAccAmt(p):undefined,nst:Array.isArray(p.nst)&&p.nst.length===cyc?p.nst.slice():undefined,clean:p.clean===false?false:undefined,ccond:Array.isArray(p.ccond)&&p.ccond.some(Boolean)?p.ccond.map(c=>c||null):undefined,handChops:p.handChops?true:undefined,vnew:vcNewOf(p)!=='1/8'?vcNewOf(p):undefined}}
+ // the material's request (api/stems/vchop): the loops as the slicer renders them, the mixer's tempo, key and groove
+ function vcReq(p,info){const n=vcBars(p),tv=100;   // (a chopper has no Transients: one saved before is not read)
+ return {loops:(p.loops||[]).map(l=>({track:l.track??null,bar0:l.bar0||0,n:l.n||n,...(l.bounce?{bounce:l.bounce,k:l.k||1}:{})})),...(p.clean===false?{clean:false}:{}),n,res:p.res||16,bpm:MX.bpm,key:skKey()||(info&&info.key)||null,groove:gProf(null,info)||null,...(tv<100?{tenv:tv}:{})}}
+ // the material made (or found again) and decoded: p._vm {key, buf, dur, bits, hop, f0, chops (proposed), id}; then the
+ // proposed chops taken when the loops are new to them (vcAdopt)
+ async function vcSync(id,p,current,info){const owns=()=>current()&&MX.slots[id]===p;p.err=null;if(!p.loops.length){p._vm=null;return}
+  const rq=vcReq(p,info),key=JSON.stringify(rq);if(p._vm&&p._vm.key===key){vcAdopt(id,p);return}
+  p._vload=true;p._loading=true;hint(id);const w=document.querySelector(`[data-vcwave="${CSS.escape(id)}"]`);if(w)w.classList.add('loading');
+  let r,b;try{r=await api('api/stems/vchop',rq);b=await decode(url(r.url))}catch(e){if(owns()){p._vload=false;p._loading=false;p.err=e.message;p._verr=e.message;draw()}return}
+  if(!owns())return;
+  p._vmPrev=p._vm&&p._vm.buf?p._vm:p._vmPrev;p._vm={key,id:++vcMatN,buf:b,dur:+r.dur||b.duration,cell:240/(rq.bpm*rq.res),lbar:r.lbar||[],lmed:r.lmed||[],lprop:r.lprop||[],bits:r.bits||[],onsets:r.onsets||[],hop:+r.hop||256/22050,f0:Float64Array.from(r.f0||[]),chops:r.chops||[]};p._vcb=new Map();p._vsn=new Map();p._vs=null;
+  p._vload=false;p._loading=false;delete p._verr;vcRemap(id,p);vcAdopt(id,p);if(p._c)apply(id);draw();if(r.clean_pending)vcCleanPoll(id,p,rq,key)}
+ // the same loops on a waveform made again (cut otherwise: its clean vocal ready, a new rule): every chop moved to where its
+ // sound is now, by its time in its song (one cut away: to the nearest of its song that stays), so chops set by hand stay on
+ // their syllables
+ function vcRemap(id,p){const pv=p._vmPrev,m=p._vm,C=vcChops(p);if(!pv||!m||pv===m||!C.length||p.vsig!==vcSrcSig(p)||JSON.stringify(pv.bits)===JSON.stringify(m.bits))return;
+  const at=(vm,t)=>(vm.bits||[]).find(b=>t>=b[5]-1e-6&&t<=b[6]+1e-6),mv=f=>{const t=f*pv.dur,b=at(pv,t);if(!b)return null;const src=b[3]+(t-b[5]),nb=(m.bits||[]).filter(x=>x[0]===b[0]);if(!nb.length)return null;
+   let best=null,d=Infinity;for(const x of nb){const q=Math.max(x[3],Math.min(x[4],src)),dd=Math.abs(q-src);if(dd<d){d=dd;best=[x,q]}}return (best[0][5]+(best[1]-best[0][3]))/m.dur};
+  p.chops=C.map(c=>{const a=mv(c[0]),b=mv(c[1]);if(a==null||b==null)return c;return [+a.toFixed(5),+Math.min(1,Math.max(b,a+0.05/m.dur)).toFixed(5)]});p._vcb=new Map();p._vsn=new Map()}
+ // a song's clean vocals still being made (the server says clean_pending; it plays as it is meanwhile): asked again every
+ // VC_POLL ms until they are, then its audio swapped in place: the same chops (the same sung parts, so the same places),
+ // playing on, the voices sounding now on the old audio, the next hits on the clean
+ var VC_POLL=5000;
+ function vcCleanPoll(id,p,rq,key){clearTimeout(p._vcp);p._vcp=setTimeout(async()=>{const same=()=>MX.slots[id]===p&&p._vm&&p._vm.key===key;if(!same())return;let r,b;
+  try{r=await api('api/stems/vchop',rq);if(r.clean_pending){if(same())vcCleanPoll(id,p,rq,key);return}b=await decode(url(r.url))}catch(e){if(same())vcCleanPoll(id,p,rq,key);return}if(!same())return;
+  const m=p._vm;if(Math.abs((+r.dur||b.duration)-m.dur)>0.01||JSON.stringify(r.bits||[])!==JSON.stringify(m.bits||[])){p._vmPrev=m;p._vm=null;sync();return}   // (not the same sung parts: taken as a new waveform, its chops kept by vcAdopt)
+  Object.assign(m,{id:++vcMatN,buf:b,f0:Float64Array.from(r.f0||[]),lmed:r.lmed||m.lmed,lprop:r.lprop||m.lprop,onsets:r.onsets||m.onsets,bits:r.bits||m.bits,clean:true});p._vcb=new Map();p._vsn=new Map();p._vcleaned=(p._vcleaned||0)+1;draw()},MX.vcPollMs||VC_POLL)}
+ // a chopper new to its loops (just added, dealt again, a loop changed, a vocals slicer saved before the chopper): the
+ // material's proposed chops and a first sequence, folded into the deal's own step (as skRepair folds its repair)
+ function vcAdopt(id,p){const m=p._vm,sig=vcSrcSig(p),find=p._find||(p._roll1&&!vcChops(p).length);delete p._find;delete p._roll1;   // (_roll1: a loop's own 🎲 on a chopper with no chops: five, as a new one)
+  if(!m||(p.vsig===sig&&(vcChops(p).length||p.handChops)&&!p._gen&&!find))return;
+  if(!p._gen&&!find&&vcKeep(id,p,m,sig))return;   // (some loops are as they were: only the others' chops found again)
+  if(find)delete p.handChops;   // (asked for: the found chops, chopped by hand no more)
+  if(p.handChops&&!find){delete p._gen;save();UN.t=performance.now();p.vsig=sig;p.chops=[];p.seq=new Array((p.n||1)*(p.res||16)).fill(-1);delete p.coff;delete p.cond;MX.skSel=null;MX.vcSel=null;skChanged(id);return}   // (chopped by hand: new loops, no chops proposed; Find chops brings them)   // (some loops are as they were: only the others' chops found again)
+  delete p._gen;p.chops=(m.chops||[]).slice(0,VC_MAX).map(c=>[+(+c[0]).toFixed(5),+(+c[1]).toFixed(5)]).filter(c=>c[1]>c[0]);p.vsig=sig;
+  save();UN.t=performance.now();skGenerate(p);delete p.cond;delete p.coff;delete p.ccond;delete p.cnotes;MX.skSel=null;skChanged(id)}
+ // k of a loop's syllables (m.lprop[i]: [a, b, score, note] fractions of the material), spread over it as the server
+ // proposes (mix/vchop.py spread_chops): the best in each of k equal stretches, singing a note none before sings where
+ // one does, then the best of the rest. -> [[a, b]] in order
+ function vcSpreadPick(cands,k){if(!cands||!cands.length||k<=0)return [];if(cands.length<=k)return cands.map(c=>[+c[0],+c[1]]);
+  const lo=Math.min(...cands.map(c=>c[0])),hi=Math.max(...cands.map(c=>c[1])),pick=new Set(),sung=new Set(),nn=c=>c[3]==null?null:Math.round(c[3]);
+  for(let i=0;i<k;i++){const a=lo+(hi-lo)*i/k,b=lo+(hi-lo)*(i+1)/k,inb=cands.map((c,j)=>j).filter(j=>cands[j][0]>=a&&cands[j][0]<b).sort((x,y)=>cands[y][2]-cands[x][2]);
+   if(inb.length){const j=inb.find(j=>nn(cands[j])!=null&&!sung.has(nn(cands[j])))??inb[0];pick.add(j);if(nn(cands[j])!=null)sung.add(nn(cands[j]))}}
+  for(const j of cands.map((c,j)=>j).sort((x,y)=>cands[y][2]-cands[x][2])){if(pick.size>=k)break;pick.add(j)}
+  return [...pick].sort((x,y)=>cands[x][0]-cands[y][0]).map(j=>[+cands[j][0],+cands[j][1]])}
+ // the chops of the loops that stayed, moved onto the new waveform where their sound now is (each on its own key, set by
+ // hand or not); a loop dealt anew in a loop's place takes the keys that loop's chops had, as many chops, proposed on its
+ // vocal (vcSpreadPick), so every note of the roll plays on (its line and per-chop settings stay with the key); a loop
+ // new to the chopper brings its proposed chops (none when chopped by hand). -> whether any stayed (else all found again)
+ function vcKeep(id,p,m,sig){const pv=p._vmPrev,C=vcChops(p);let old;try{old=JSON.parse(p.vsig||'null')}catch(e){old=null}const now=JSON.parse(sig);
+  if(!pv||!old||!C.length||old[0]!==now[0])return false;const used=new Set(),to=old[1].map(o=>{const i=now[1].findIndex((x,k)=>!used.has(k)&&JSON.stringify(x)===JSON.stringify(o));if(i>=0)used.add(i);return i});
+  const bitAt=(vm,t)=>(vm.bits||[]).find(b=>t>=b[5]-1e-6&&t<=b[6]+1e-6),fresh=now[1].map((x,k)=>!used.has(k));
+  const mv=f=>{const t=f*pv.dur,b=bitAt(pv,t);if(!b||!(to[b[0]]>=0))return null;const src=b[3]+(t-b[5]),nb=(m.bits||[]).find(x=>x[0]===to[b[0]]&&src>=x[3]-1e-6&&src<=x[4]+1e-6);return nb?(nb[5]+(src-nb[3]))/m.dur:null};
+  const out=C.map(c=>{const a=mv(c[0]),b=mv(c[1]);return a!=null&&b!=null&&b>a?[a,b]:null}),loopOf=j=>{const b=bitAt(pv,C[j][0]*pv.dur+1e-6);return b?b[0]:null};
+  if(!out.some(Boolean)&&!fresh.some((f,i)=>f&&i<old[1].length))return false;
+  const extra=[];
+  now[1].forEach((x,i)=>{if(!fresh[i])return;const keys=C.map((c,j)=>j).filter(j=>!out[j]&&loopOf(j)===i&&!(to[i]>=0)),cands=(m.lprop||[])[i]||[];
+   if(i<old[1].length&&!(to[i]>=0)){const nc=vcSpreadPick(cands,keys.length);keys.forEach((j,k)=>{if(nc[k])out[j]=nc[k]})}   // (in its place: its keys, as many chops)
+   else if(!p.handChops)vcSpreadPick(cands,VC_PROPOSE_N).forEach(c=>extra.push(c))});   // (a loop new to it: its own chops)
+  const L=[],map=new Map();out.forEach((c,j)=>{if(c){map.set(j,L.length);L.push({c,from:j})}});extra.forEach(c=>L.push({c,from:-1}));
+  const nw=L.map((x,i)=>x.from<0?i:-1).filter(i=>i>=0),gone=C.map((c,j)=>j).filter(j=>!map.has(j));gone.forEach((j,k)=>{if(nw.length)map.set(j,nw[k%nw.length])});
+  save();UN.t=performance.now();p.seq=(p.seq||[]).map(j=>j>=0&&map.has(j)?map.get(j):-1);p.chops=L.slice(0,VC_MAX).map(x=>[+(+x.c[0]).toFixed(5),+(+x.c[1]).toFixed(5)]);
+  if(Array.isArray(p.coff)){const o=p.coff;p.coff=L.map(x=>x.from>=0&&Number.isFinite(o[x.from])?o[x.from]:0);if(!p.coff.some(Boolean))delete p.coff}
+  if(Array.isArray(p.ccond)){const o=p.ccond;p.ccond=L.map(x=>x.from>=0?o[x.from]||null:null);if(!p.ccond.some(Boolean))delete p.ccond}
+  p.vsig=sig;MX.skSel=null;MX.vcSel=null;skChanged(id);return true}
+ // a chop's sung note: the median of its voiced frames in the material's contour (MIDI, to the cent; seg_notes' rule),
+ // null with fewer than 3 (a consonant, a breath)
+ // chop j's sung note (the median of its voiced frames, MIDI to the cent) folded by whole octaves to within 6 semitones of its
+ // song's note (the server's lmed, octave-robust: a detection an octave off reads as the performance it is part of); null
+ // with fewer than 3 voiced frames. vcOctOf: the semitones folded off (its contour is read the same way: vcChopBuf)
+ function vcSungOf(p,j){const m=p._vm,c=vcChops(p)[j];if(!m||!c||!m.f0||!m.f0.length)return null;const k=c[0]+','+c[1],M=p._vsn||(p._vsn=new Map());if(M.has(k))return M.get(k);
+  const z=[];for(let i=Math.floor(c[0]*m.dur/m.hop);i<Math.min(m.f0.length,Math.ceil(c[1]*m.dur/m.hop));i++)if(m.f0[i]>0)z.push(69+12*Math.log2(m.f0[i]/440));
+  let v=null,o=0;if(z.length>=3){z.sort((a,b)=>a-b);const h=z.length>>1;v=Math.round((z.length%2?z[h]:(z[h-1]+z[h])/2)*100)/100;
+   const b=vcBitAt(p,c[0]*m.dur+1e-6),md=b&&m.lmed?m.lmed[b[0]]:null;if(md!=null){o=12*Math.round((v-md)/12);if(o)v=Math.round((v-o)*100)/100}}
+  const r={v,o};M.set(k,r);return r}
+ function vcSung(p,j){const r=vcSungOf(p,j);return r?r.v:null}
+ function vcOctOf(p,j){const r=vcSungOf(p,j);return r?r.o:0}
+ // a chop's name: the note it is sung on, in the key when Tune is on; '·' when it has none
+ // a note's name as Live writes it (C3 = MIDI 60)
+ var VC_NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'],VC_KEY0=60;
+ function vcName(n){n=Math.round(n);return VC_NAMES[((n%12)+12)%12]+(Math.floor(n/12)-2)}
+ // the key chop j is played on: chop 1 on C3, chop 2 on C#3, … (MIDI 60 + j), whatever it sings
+ function vcKeyName(j){return vcName(VC_KEY0+j)}
+ function vcBlack(j){return [1,3,6,8,10].includes((VC_KEY0+j)%12)}
+ // the note chop j sings (what Tune puts it on, before its own offset): spread across the key (p.cmode unset: SLICETUNE.chopSpread,
+ // the scale's root, third and fifth first, then its other notes, neighbours never alike, each the nearest of its degree to where the
+ // chop was sung: never more than 6 semitones from it), else as sung (p.cmode 'sung': its own note, in the key). null: as it is
+ function vcSpread(p){const T=window.SLICETUNE,K=T?T.keyOf(skKey()):null,C=vcChops(p);if(!K||!T.chopSpread)return C.map(()=>null);return T.chopSpread(C.map((c,j)=>vcSung(p,j)),K)}
+ // chop j's own pitch offset (its line on the waveform: -7..7 semitones, p.coff)
+ function vcCoff(p,j){const v=Array.isArray(p&&p.coff)?+p.coff[j]:0;return Number.isFinite(v)?Math.max(-12,Math.min(12,Math.round(v))):0}
+ // the song pitch of the loop chop j was cut from (its chip's number: l.semis, -12..12)
+ function vcSemiOf(p,j){const m=p._vm,c=vcChops(p)[j],b=m&&c?vcBitAt(p,c[0]*m.dur+1e-6):null,l=b?p.loops[b[0]]:null;return l?Math.max(-12,Math.min(12,Math.round(+l.semis||0))):0}
+ function vcTargetOf(p,j){if(p.cmode==='sung'||!vcTuneOn(p))return null;return vcSpread(p)[j]??null}
+ function vcNoteName(p,j){const t=vcTargetOf(p,j);if(t!=null)return vcName(t);const v=vcSung(p,j);if(v==null)return '·';const T=window.SLICETUNE,K=T?T.keyOf(skKey()):null;return vcName(vcTuneOn(p)&&K?T.chopSnap(v,K):v)}
+ // the loop a moment of the material came from, and that moment's step in its bar (a chop's own time: Generate's onsets)
+ function vcBitAt(p,t){const m=p._vm;if(!m)return null;for(const b of m.bits||[])if(t>=b[5]&&t<b[6])return b;return null}
+ function vcOwnStep(p,j){const m=p._vm,c=vcChops(p)[j],b=c&&vcBitAt(p,c[0]*m.dur);if(!b)return null;const cell=m.lbar&&m.lbar[b[0]]>0?m.lbar[b[0]]/(p.res||16):m.cell;if(!(cell>0))return null;   // (its loop's own bar: it plays at its own speed)
+ 
+  return (()=>{const cyc=(p.n||1)*(p.res||16),k=Math.floor((b[3]+c[0]*m.dur-b[5])/cell+1e-6);return ((k%cyc)+cyc)%cyc})()}   // (b: [loop, c0, c1, its start in the loop, end, its start here, end] s)
+ // Generate: STEPGEN's pattern with the chops as its voices, each starting where it was sung in its bar (its onset),
+ // every chop sounding anywhere (they are found where there is sound: only the density makes rests)
+ function vcPattern(p,seed){const G=window.STEPGEN,C=vcChops(p);if(!G||!C.length)return null;const R=p.res||16,cyc=(p.n||1)*R;
+  return G.pattern({voices:C.length,steps:cyc,res:R,run:skRun(p.run),seed,ok:()=>true,onsets:C.map((c,j)=>{const o=new Array(cyc).fill(false),s=vcOwnStep(p,j);if(s!=null)o[s]=true;return o})})}
+ function vcGen(p,seed){const cyc=(p.n||1)*(p.res||16),n=vcChops(p).length,pat=vcPattern(p,seed);if(!n)return new Array(cyc).fill(-1);
+  return pat?window.STEPGEN.nest(new Array(cyc).fill(-1),pat,skDens(p.density),()=>true,n):skDensify(new Array(cyc).fill(-1),n,skDens(p.density),()=>true)}
+ // its feel for a press (STEPGEN.feel: each step's accent, from the press's seed; a hit's length is its note's, its pitch its chop's)
+ function vcFeel(p,seed){const G=window.STEPGEN;if(!G||!G.feel)return;const f=G.feel({steps:(p.n||1)*(p.res||16),res:p.res||16,density:skDens(p.density),seed});delete p.glen;delete p.oct;p.acc=f.acc}   // (Generate's feel, on a chopper or a slicer: its accents)
+ // pass k of its line (SLICETUNE.chopPass: the Variations), once while nothing it rests on changes; runs: its hits
+ // a chopper's conditions as its passes read them: each lit step's own, over its chop's (p.ccond[j], every hit of it), field
+ // by field (a step's chance, its plays, its effects win); undefined when none (mix/vchop.py chop_conds)
+ function vcCondMerge(cc,sc){const T=window.SLICETUNE;if(!cc)return sc||null;if(!sc)return cc;const o=Object.assign({},cc);if(sc.w!==undefined)o.w=sc.w;if(sc.ab!==undefined)o.ab=sc.ab;
+  if(sc.fx){delete o.fx;delete o.fw;delete o.fxn;delete o.gd;for(const k of ['fx','fw','fxn','gd'])if(sc[k]!==undefined)o[k]=sc[k]}return T?T.cleanCond(o):o}
+ function vcConds(p){const own=skCond(p),cc=Array.isArray(p.ccond)?p.ccond:null;if(!cc||!cc.some(Boolean))return own;const cyc=(p.n||1)*(p.res||16),seq=p.seq||[];
+  const out=Array.from({length:cyc},(_,s)=>seq[s]>=0?vcCondMerge(cc[seq[s]]||null,own?own[s]:null):null);return out.some(Boolean)?out:undefined}
+ function vcPassOf(p,k){const T=window.SLICETUNE,cyc=(p.n||1)*(p.res||16),seq=(p.seq||[]).slice(0,cyc),n=vcChops(p).length,t=skTrack(p),cond=vcConds(p),nst=Array.isArray(p.nst)?p.nst.slice(0,cyc):null;
+  const key=JSON.stringify([seq,cond,t,n,nst]);if(!p._vp||p._vp.key!==key)p._vp={key,cache:new Map()};const C=p._vp.cache;if(C.has(k))return C.get(k);
+  const r=T?T.chopPass({seq,cond,count:n,fill:t.fill,vary:t.vary,drift:t.drift,seed:t.seed,nst},k):{seq,fx:new Array(cyc).fill(null)};
+  r.fx=r.fx.map(f=>T&&T.fxWithout?T.fxWithout(f,'stutter'):f&&f.fx==='stutter'?null:f);r.runs=T?T.chopRuns(r.seq,r.fx):[];C.set(k,r);while(C.size>24)C.delete(C.keys().next().value);return r}   // (a chopper has no stutter: one saved before plays plain)
+ // the melody's note at step s of pass k (semitones from the key's root), or null
+ function vcMel(p,k,s){const T=window.SLICETUNE;if(!T||!Array.isArray(p.pitch)||!p.pitch.some(Boolean))return null;const cyc=(p.n||1)*(p.res||16),key=JSON.stringify([p.pitch,p.pseed||1,cyc]);
+  if(!p._vml||p._vml.key!==key)p._vml={key,cache:new Map()};const C=p._vml.cache;let r=C.get(k);
+  if(r===undefined){r=T.resolveAt(p.pitch,p.pseed||1,cyc,k,0);C.set(k,r);while(C.size>24)C.delete(C.keys().next().value)}return r&&r.tgt[s]!=null?r.tgt[s]:null}
+ // the wheel at absolute step K: what Record wrote there (its melody step), else where it stands
+ function vcWheelAt(p,K){const W=VC_RECORD?p.wauto:null;if(Array.isArray(W)&&W.length){const v=W[((K%W.length)+W.length)%W.length];if(Number.isFinite(v))return v}return vcWheel(p)}
+ // what a hit sings: its chop's note (spread or as sung) moved by its own offset (p.coff) and the Tune card's Transpose (p.trans), then in
+ // the key (Tune on); the wheel bends that, live (vcBendOff)
+ function vcTrans(p){return Math.max(-12,Math.min(12,Math.round(+(p&&p.trans)||0)))}
+ function vcNote(p,j,mel,wheel){const T=window.SLICETUNE,tr=vcTrans(p);if(!T)return {tgt:null,shift:Math.round(+wheel||0)+tr};const K=T.keyOf(skKey()),tune=vcTuneOn(p),s=vcSung(p,j),tg=vcTargetOf(p,j);
+  const off=tr+vcCoff(p,j)+vcSemiOf(p,j);   // (its loop's song pitch, its own offset, the Transpose)
+  if(tune&&K&&s!=null&&(mel===null||mel===undefined)){const t=T.chopSnap((tg??s)+off+(+wheel||0),K);return {tgt:t,shift:Math.round((t-s)*100)/100}}   // (its note, spread or as sung, plus its offset and Transpose, in the key)
+  return T.chopNote(s,mel,(+wheel||0)+off,K,tune)}
+ // chop j's audio, from the contour frame at or before its start (its bake reads its frames from there): {buf, off: its
+ // start in buf (s), dur, hz: its frames}; made once per span
+ function vcChopBuf(p,j){const m=p._vm,c=vcChops(p)[j];if(!m||!m.buf||!c)return null;const k=c[0]+','+c[1],M=p._vcb||(p._vcb=new Map());if(M.has(k))return M.get(k);
+  const b=m.buf,sr=b.sampleRate,t0=c[0]*m.dur,t1=Math.max(t0+0.01,c[1]*m.dur),f0=Math.floor(t0/m.hop),A=Math.max(0,Math.floor(f0*m.hop*sr)),B=Math.min(b.length,Math.ceil(t1*sr)),L=Math.max(1,B-A);
+  const out=AC.createBuffer(b.numberOfChannels,L,sr),X=Math.min(L,Math.round(0.005*sr));for(let ch=0;ch<b.numberOfChannels;ch++){out.copyToChannel(b.getChannelData(ch).subarray(A,A+L),ch);const d=out.getChannelData(ch);for(let i=0;i<X;i++)d[L-1-i]*=(i+0.5)/X}   // (its end faded: a voice that reads to it, bent or held, ends softly)
+  const o=vcOctOf(p,j),q=o?2**(-o/12):1,v={buf:out,off:t0-A/sr,dur:t1-t0,hz:m.f0&&m.f0.length?m.f0.slice(f0,Math.ceil(t1/m.hop)+1).map(x=>x>0?x*q:x):null,bk:`vc${m.id}|${k}`};M.set(k,v);if(M.size>64)M.delete(M.keys().next().value);return v}
+ function vcRevOf(cb,buf){const R=cb._rev||(cb._rev=new Map());if(R.has(buf))return R.get(buf);const o=AC.createBuffer(buf.numberOfChannels,buf.length,buf.sampleRate);
+  for(let ch=0;ch<buf.numberOfChannels;ch++){const x=buf.getChannelData(ch),y=o.getChannelData(ch),n=x.length;for(let i=0;i<n;i++)y[i]=x[n-1-i]}if(R.size>4)R.clear();R.set(buf,o);return o}
+ // chop j sung on tgt (MIDI) by the slicer's engine in its worker (Keep: the formants kept; Move: tape-style): the bake
+ // when it is back, else null and asked for now (a hit plays the chop read at the note's speed until it is)
+ function vcBake(p,j,tgt,mode){const T=window.SLICETUNE,cb=vcChopBuf(p,j);if(!T||!SKT.worker||!cb||!cb.hz||cb.hz.length<4)return null;
+  const h=cb.bk+'#'+mode+'|'+tgt,C=cb._tc||(cb._tc=new Map());if(C.has(h))return C.get(h).buf||null;
+  if(!SKT.reg.has(cb.bk)){if(!cb.m)cb.m=T.chopReg?T.chopReg(T.prep(cb.hz)):T.prep(cb.hz);   /* (one register for the chop) */ const chs=[];for(let c=0;c<cb.buf.numberOfChannels;c++)chs.push(cb.buf.getChannelData(c).slice());
+   SKT.worker.postMessage({type:'buf',key:cb.bk,chs,sr:cb.buf.sampleRate,m:cb.m,hop:p._vm.hop},chs.map(c=>c.buffer));if(SKT.reg.size>64)SKT.reg.clear();SKT.reg.add(cb.bk)}
+  const job=++SKT.job,v={buf:null,job};C.set(h,v);while(C.size>24)C.delete(C.keys().next().value);
+  SKT.jobs.set(job,{l:cb,h,v,sr:cb.buf.sampleRate});SKT.worker.postMessage({type:'bake',job,key:cb.bk,res:{tgt:[tgt],glide:[0],prev:null},mode,delay:SKT.slow||0});return null}
+ // a hit: chop j from when, sounding dur seconds at most (its note's length; never past its own end), through the track's
+ // chain. Tuned: its bake on the key's note when it is back, else at once the chop read faster or slower to that note.
+ // The wheel bends it on top, live (its sources' detune), from the key's note to the key's note (chopBend; Tune off:
+ // whole semitones), each step a quick glide, as it turns and as Record's line plays. One voice a chop: a hit stops the
+ // same chop's voice still sounding (a 5 ms fade at its start). o: {mel, bend: [[time, the wheel there], …] (its first
+ // at the start; else the wheel now), vel (its accent's gain), fx (reverse, or a stutter of n), step}.
+ // -> a voice {j, t, end, rate, tuned, base (the note it sounds, for the bend), off (its bend now), src, g, srcs}
+ function vcBendOff(p,base,w){const T=window.SLICETUNE;return T?T.chopBend(base,w,T.keyOf(skKey()),vcTuneOn(p)):Math.round(+w||0)}
+ function vcChoke(p,j,when){(p._sk||[]).forEach(e=>{if(e.j!==j||!(e.t<when)||!(e.end>when)||!e.g)return;try{e.g.gain.cancelScheduledValues(when);e.g.gain.setValueAtTime(1,Math.max(e.t,when-0.005));e.g.gain.linearRampToValueAtTime(0,when);(e.srcs||[]).forEach(s=>s.stop(when+0.01))}catch(x){}e.end=when})}
+ function vcHit(id,p,j,when,dur,o){o=o||{};const cb=vcChopBuf(p,j);if(!cb||!p._c)return null;
+  const FX0=window.SLICETUNE,pf0=FX0&&FX0.fxOf?FX0.fxOf(o.fx||null,'pitch'):null,nt=vcNote(p,j,o.mel??null,pf0?pf0.d:0),   // (a pitch effect: the whole hit that many semitones away, in the key)
+  mode=p.formant==='keep'?'keep':'move';   // (its own note; its voice shifts with its pitch, chipmunky, unless the Pitch tab keeps its tone)
+  let buf=cb.buf,rate=1,tuned=false;
+  const A=vcTuneAmt(p);if(nt.tgt!=null&&A>=1){const b=p._vdrag?null:vcBake(p,j,nt.tgt,mode);if(b){buf=b;tuned=true}else rate=Math.pow(2,nt.shift/12)}else if(nt.shift)rate=Math.pow(2,nt.shift/12);
+  const base=nt.tgt;if(nt.tgt!=null&&A<1){buf=cb.buf;tuned=false;rate=Math.pow(2,nt.shift*A/12)}   // (Strength under 100 %: that share of the way, tape-style; 0: as sung)
+  let bend=(o.bend&&o.bend.length?o.bend:[[when,vcWheel(p)]]).map(([t,w])=>[t,vcBendOff(p,base,w)]);const off0=bend[0][1],gl=vcGlide(p)/3000;   // (its steps glide over the Tune's Glide; 0: hard)
+  vcChoke(p,j,when);
+  const len=Math.max(0.006,Math.min(cb.dur/rate*2,dur)),vel=o.vel??1,g=AC.createGain(),FX=window.SLICETUNE,f=FX&&FX.fxWithout?FX.fxWithout(o.fx||null,'stutter'):o.fx,fG=FX&&FX.fxOf?FX.fxOf(f,'glide'):null,fR=FX&&FX.fxOf?!!FX.fxOf(f,'reverse'):!!(f&&f.fx==='reverse'),srcs=[];g.connect(p._c.in);
+  if(fG){const T=window.SLICETUNE,st=T?T.chopGlide(base,fG.d,T.keyOf(skKey()),vcTuneOn(p)):[],L=Math.min(len,cb.dur/rate);bend=[[when,off0],...st.map((x,k)=>[when+L*(k+1)/(st.length+1),off0+x])]}   // (the glide effect: a staircase over the hit, key's note to key's note)   // (×2: room for a bend down an octave, the chop's own end faded in its buffer; a stutter saved before: plain)
+  const seg=(t,l,gain,rev)=>{const s=AC.createBufferSource(),e=AC.createGain(),X=Math.min(0.005,l/3),XI=Math.min(0.004,l/3);s.buffer=rev?vcRevOf(cb,buf):buf;s.playbackRate.value=rate;s.detune.setValueAtTime(off0*100,t);
+   let last=off0;for(const [bt,bo] of bend.slice(1)){if(bt<=t||bt>=t+l)continue;if(bo!==last){if(gl>0)s.detune.setTargetAtTime(bo*100,bt,gl);else s.detune.setValueAtTime(bo*100,bt);last=bo}}s.connect(e);e.connect(g);
+   e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(gain,t+XI);e.gain.setValueAtTime(gain,Math.max(t+XI,t+l-X));e.gain.linearRampToValueAtTime(0,t+l);
+   const off=rev?Math.max(0,buf.duration-cb.off-l*rate):cb.off;try{s.start(t,off);s.stop(t+l+0.02)}catch(x){return}srcs.push(s)};
+  seg(when,len,vel,fR);   // (reversed, glided, a repeat's: all at once; a chopper has no stutter)
+  p._vlast={j,base,shift:(nt.tgt!=null&&A<1?nt.shift*A:nt.shift)+off0,tuned,rate};const src=srcs[0]||null,c=vcChops(p)[j],s0=nt.tgt!=null&&A<1?nt.shift*A:nt.shift;return {j,t:when,end:when+Math.min(dur,cb.dur/rate*Math.pow(2,-off0/12)),rate,tuned,base,off:off0,s0,mel:o.mel??null,step:o.step,src,g,srcs,span:c?[c[0],c[1]]:null}}   // (s0: the semitones its source sounds from the chop as it is, before its detune)
+ // what chop j sounds now, with its melody note mel and the wheel w: its note (vcNote: its song's pitch, its own line,
+ // Transpose, in the key) and the wheel's bend from it. -> {base: its note or null, total: semitones from the chop as it is}
+ function vcShiftOf(p,j,mel,w){const nt=vcNote(p,j,mel??null,0),A=vcTuneAmt(p);return {base:nt.tgt,total:(nt.tgt!=null&&A<1?nt.shift*A:nt.shift)+vcBendOff(p,nt.tgt,w)}}
+ // THE RULE above: every voice of chopper id sounding now re-targeted to what its chop sounds now (each the same chop
+ // still: a chop moved or taken out is left alone), by its detune, the Tune's Glide; the new note's bake asked for
+ // the dev hook (CRATE.vcDebug(id)): each chop's sung note as detected, folded to its song's octave, the song's note, the
+ // octaves taken off, its target and shift now; the last hit's applied shift
+ function vcDebug(id){id=id||vcTarget();const p=MX.slots[id];if(!skIsVC(p)||!p._vm)return null;const m=p._vm;
+  return {id,key:skKey(),tune:vcTuneOn(p),strength:vcTuneAmt(p),cmode:p.cmode||'spread',trans:vcTrans(p),wheel:vcWheel(p),lmed:m.lmed,last:p._vlast||null,chops:vcChops(p).map((c,j)=>{const b=vcBitAt(p,c[0]*m.dur+1e-6),o=vcOctOf(p,j),s=vcSung(p,j),nt=vcNote(p,j,null,0);
+   return {j,key:vcKeyName(j),span:c,loop:b?b[0]:null,detected:s==null?null:Math.round((s+o)*100)/100,folded:s,octaves:o/12,song:b&&m.lmed?m.lmed[b[0]]:null,target:nt.tgt,shift:nt.shift,coff:vcCoff(p,j),semis:vcSemiOf(p,j)}})}}
+ function vcRetune(id){const p=MX.slots[id];if(!skIsVC(p)||!p._sk||!p._sk.length)return;const now=AC.currentTime,C=vcChops(p),gl=vcGlide(p)/3000,w=vcWheel(p),A=vcTuneAmt(p),mode=p.formant==='keep'?'keep':'move';
+  p._sk.forEach(e=>{if(!e.srcs||!(e.end>now)||e.s0==null)return;const c=C[e.j];if(!c||!e.span||c[0]!==e.span[0]||c[1]!==e.span[1])return;
+   const r=vcShiftOf(p,e.j,e.mel,w),d=Math.round((r.total-e.s0)*100)/100;if(r.base!=null&&A>=1&&r.base!==e.base)vcBake(p,e.j,r.base,mode);e.base=r.base;p._vlast={j:e.j,base:r.base,shift:r.total};if(d===e.off)return;e.off=d;
+   e.srcs.forEach(s=>{try{s.detune.cancelScheduledValues(now);if(gl>0)s.detune.setTargetAtTime(d*100,now,gl);else s.detune.setValueAtTime(d*100,now)}catch(x){}})})}
+ // the voices (osTick → skipTick calls this): the line's hits scheduled a little ahead, a pass at a time as resolved
+ // (vcPassOf), each as long as its note (the run of steps it holds), with its step's accent, the melody's note and the wheel (or its recording) there
+ function vcTick(id,p,now){if(!p._vm||!p._vm.buf||!vcChops(p).length)return;if(!p._c){chain(id);apply(id)}
+  const res=p.res||16,cyc=(p.n||1)*res,sl=barLenM()/res,S=p._sk||(p._sk=[]);
+  if(!p._vs||p._vs.t0!==MX.t0||p._vs.sl!==sl||p._vs.key!==p._vm.key){for(let i=S.length-1;i>=0;i--)if(S[i].step!=null){skVoiceStop(S[i]);S.splice(i,1)}   // (the line's hits scheduled before: gone; a key's chop rings on)
+   p._vs={t0:MX.t0,sl,key:p._vm.key,k:Math.ceil((Math.max(now+0.03,MX.t0)-MX.t0)/sl-1e-6)-1}}
+  const V=p._vs,K=Math.floor((now+0.25-MX.t0)/sl),a=vcAccAmt(p)/100;
+  for(let k=V.k+1;k<=K;k++){if(k<0)continue;const P=Math.floor(k/cyc),s=k-P*cyc,r=vcPassOf(p,P),run=r.runs.find(x=>x[0]===s);if(!run)continue;
+   const [s0,L,j,f]=run,t=MX.t0+k*sl,D=L*sl,vel=Array.isArray(p.acc)?(p.acc[s0]?100+27*a:100-60*a)/100:1;
+   const wl=vcWheelAt(p,k),bend=Array.from({length:L},(_,m)=>[Math.max(t,AC.currentTime+0.003)+m*sl,vcWheelAt(p,k+m)]),e=vcHit(id,p,j,bend[0][0],D,{mel:vcMel(p,P,s0),bend,vel,fx:f,step:k});
+   if(e){e.wheel=wl;S.push(e);const lg=p._vlog||(p._vlog=[]);lg.push({step:k,j,wheel:wl,tuned:e.tuned,span:e.span});if(lg.length>64)lg.shift()}}   // (_vlog: the hits as scheduled, for the console and the tests)
+  V.k=Math.max(V.k,K);for(let i=S.length-1;i>=0;i--)if(S[i].end<now-0.2)S.splice(i,1);
+  if(MX.mdRec&&MX.mdRec.id===id)mdRecTick(id,p,now,sl)}
+ // a key or a MIDI note: chop j at once, for as long as it is held (hk: what holds it, let go in vcRelease) or to its
+ // end; with Record on while it plays, written on the nearest step, as long as it was held (the take's one undo step:
+ // mdRecEnd). MX.vcLat: each press's time from the key to its sound being started (ms)
+ function vcKey(id,j,ev,hk){const p=MX.slots[id];if(!skIsVC(p)||!vcChops(p)[j]||!p._vm)return false;if(AC.state!=='running')AC.resume();if(!p._c){chain(id);apply(id)}
+  const t=AC.currentTime,e=vcHit(id,p,j,t,60,{wheel:vcWheel(p),vel:ev&&ev.timeStamp!=null&&hk&&hk[0]==='k'?vcVelNow()/100:1});if(e)(p._sk||(p._sk=[])).push(e);
+  if(ev&&ev.timeStamp!=null){const L=MX.vcLat||(MX.vcLat=[]);L.push({ms:Math.round((performance.now()-ev.timeStamp)*100)/100,ahead:Math.max(0,((e?e.t:t)-AC.currentTime)*1000),base:(AC.baseLatency||0)*1000,tuned:!!(e&&e.tuned)});if(L.length>50)L.shift()}
+  const R=MX.mdRec;if(R&&R.id===id&&MX.on){const res=p.res||16,cyc=(p.n||1)*res,sl=barLenM()/res,k=Math.round((t-MX.t0)/sl);
+   if(k>=0){if(R.k0==null)mdRecTick(id,p,t,sl);const s=((k%cyc)+cyc)%cyc;if(!Array.isArray(p.seq))p.seq=new Array(cyc).fill(-1);p.seq[s]=j;skPutStart(p,s,1);R.wrote=(R.wrote||0)+1;R.dirty=true;if(e)e.rec={s,sl,cyc}}}
+  if(hk&&e)(MX.vcHeld||(MX.vcHeld=new Map())).set(hk,{id,e});
+  document.querySelectorAll(`[data-vcrow="${CSS.escape(id)}:${j}"] .vcl`).forEach(el=>el.classList.add('lit'));vcGlow(id);return true}
+ // a key or a MIDI note let go: its chop stops (a 5 ms fade); recorded, its note is as long as it was held (whole steps, one at least)
+ function vcRelease(hk){const H=MX.vcHeld,h=H&&H.get(hk);if(!h)return;H.delete(hk);const p=MX.slots[h.id],e=h.e,now=AC.currentTime;if(!p)return;if(!vcHeldJ(h.id).has(e.j))document.querySelectorAll(`[data-vcrow="${CSS.escape(h.id)}:${e.j}"] .vcl`).forEach(el=>el.classList.remove('lit'));
+  if(e.end>now){try{e.g.gain.cancelScheduledValues(now);e.g.gain.setValueAtTime(1,now);e.g.gain.linearRampToValueAtTime(0,now+0.005);(e.srcs||[]).forEach(s=>s.stop(now+0.02))}catch(x){}e.end=now+0.005}
+  const R=MX.mdRec,r=e.rec;if(r&&R&&R.id===h.id&&Array.isArray(p.seq)){const n=Math.max(1,Math.round((now-e.t)/r.sl));for(let m=1;m<n&&m<r.cyc;m++){p.seq[(r.s+m)%r.cyc]=e.j;if(Array.isArray(p.nst))p.nst[(r.s+m)%r.cyc]=0}R.dirty=true}}
+ // a row's key on the roll's left lit (.lit, its chop's colour, a pressed piano key) while its key or MIDI note is held
+ // (MX.vcHeld) and while its chop sounds (js: the chops sounding now, a click's or the line's); the class toggled, no redraw
+ function vcHeldJ(id){const out=new Set();(MX.vcHeld||new Map()).forEach(h=>{if(h.id===id&&h.e)out.add(h.e.j)});return out}
+ function vcLit(id,js){const p=MX.slots[id];if(!p)return;if(!js){const t=AC.currentTime;js=new Set((p._sk||[]).filter(e=>e.j!=null&&e.t<=t&&t<e.end).map(e=>e.j))}const h=vcHeldJ(id);
+  document.querySelectorAll(`[data-vcrow^="${CSS.escape(id)}:"] .vcl`).forEach(el=>{const j=+el.parentElement.dataset.vcrow.split(':')[1];el.classList.toggle('lit',h.has(j)||js.has(j))})}
+ // the sounding chops lit while nothing plays (a key pressed while stopped): read heads drawn until the last ends
+ function vcGlow(id){if(MX._vcGlow)return;const tick=()=>{MX._vcGlow=0;const p=MX.slots[id];if(!p||MX.on)return;vcReadHeads(id,p);if((p._sk||[]).some(e=>e.end>AC.currentTime-0.05))MX._vcGlow=requestAnimationFrame(tick)};MX._vcGlow=requestAnimationFrame(tick)}
+ // the read heads, a frame at a time: the sections sounding now lit with their rows (.now), a thin line in the one heard
+ // last at the place it is reading, and the hit sounding now in the roll
+ function vcReadHeads(id,p){const box=document.querySelector(`[data-vcbox="${CSS.escape(id)}"]`);if(!box)return;const t=AC.currentTime,on=(p._sk||[]).filter(e=>e.j!=null&&e.t<=t&&t<e.end),js=new Set(on.map(e=>e.j));
+  box.querySelectorAll('[data-vcsec]').forEach(el=>el.classList.toggle('now',js.has(+el.dataset.vcsec.split(':')[1])));
+  box.querySelectorAll('[data-vcrow]').forEach(el=>el.classList.toggle('now',js.has(+el.dataset.vcrow.split(':')[1])));vcLit(id,js);
+  const e=on[on.length-1],h=box.querySelector('.vcrh'),c=e&&vcChops(p)[e.j];
+  if(h){if(c&&p._vm){h.style.setProperty('--x',Math.min(c[1],c[0]+(t-e.t)*e.rate/p._vm.dur).toFixed(4));h.style.display='block'}else h.style.display='none'}
+  const res=p.res||16,Ls=skLaneBars(p)*res,cell=e&&e.step!=null?box.querySelector(`[data-skcell="${CSS.escape(id)}:${e.j}:${((e.step%Ls)+Ls)%Ls}"]`):null;
+  box.querySelectorAll('.mxskc.now').forEach(x=>{if(x!==cell)x.classList.remove('now')});if(cell)cell.classList.add('now')}
+ // the chops changed by hand (moved, stretched, added, taken out): each on its own key (a new one on the next free key), the roll's hits
+ // following their chops (a chop taken out: its hits go to rests), one edit. list: [{c: [a, b], from: its index or -1}]
+ // (each chop keeps its key as it moves; a new one takes the next free key, C3 up)
+ function vcCommit(id,list,sel){const p=MX.slots[id];if(!skIsVC(p))return;const L=list.filter(x=>x.c[1]-x.c[0]>1e-4).map(x=>({c:[Math.max(0,Math.min(1,x.c[0])),Math.max(0,Math.min(1,x.c[1]))],from:x.from}))
+   .slice(0,VC_MAX),map=new Map();L.forEach((x,i)=>{if(x.from>=0)map.set(x.from,i)});
+  p.seq=(p.seq||[]).map(j=>j>=0&&map.has(j)?map.get(j):-1);p.chops=L.map(x=>[+x.c[0].toFixed(5),+x.c[1].toFixed(5)]);
+  if(Array.isArray(p.coff)){const o=p.coff;p.coff=L.map(x=>x.from>=0&&Number.isFinite(o[x.from])?o[x.from]:0);if(!p.coff.some(Boolean))delete p.coff}   // (notes set by hand go with their chops)
+  if(Array.isArray(p.ccond)){const o=p.ccond;p.ccond=L.map(x=>x.from>=0?o[x.from]||null:null);if(!p.ccond.some(Boolean))delete p.ccond}   // (a chop's condition goes with it)
+  const sj=sel==null?null:sel<0?L.findIndex(x=>x.from<0):map.get(sel);MX.vcSel=sj!=null&&sj>=0?{id,j:sj}:null;MX.skSel=null;skChanged(id)}
+ // Clear chops (⋯, or ⌘A on the waveform then Backspace): every chop and its notes go, one undo step; from then on it is chopped by
+ // hand (p.handChops: loops dealt later bring no proposed chops). Find chops (⋯): the proposed chops and a new sequence again
+ function vcClear(id){const p=MX.slots[id];if(!skIsVC(p))return;UN.t=0;p.handChops=true;MX.vcSel=null;vcCommit(id,[],null)}
+ function vcFind(id){const p=MX.slots[id];if(!skIsVC(p)||!p._vm)return;UN.t=0;delete p.handChops;p._find=1;vcAdopt(id,p)}
+ // the selected chop (MX.vcSel {id, j}), or every chop (⌘A over the waveform: all) taken out
+ function vcDelSel(id){const p=MX.slots[id],s=MX.vcSel;if(!skIsVC(p)||!s||s.id!==id)return false;if(s.all){if(!vcChops(p).length)return false;vcClear(id);return true}
+  if(!vcChops(p)[s.j])return false;vcCommit(id,vcChops(p).map((c,i)=>({c,from:i})).filter(x=>x.from!==s.j),null);return true}
+ // New chop: how long a chop a click on the waveform makes, a note length at the mix's tempo (p.vnew; 1/8 unset)
+ var VC_NEW=[['1/32','1/32'],['1/16','1/16'],['1/8','1/8'],['1/4','1/4'],['1/2','1/2'],['1','1 bar']];
+ function vcNewOf(p){const v=p&&p.vnew;return VC_NEW.some(x=>x[0]===v)?v:'1/8'}
+ function vcNewSec(p){const v=vcNewOf(p),[a,b]=v.split('/').map(Number);return (b?a/b:a)*240/(MX.bpm||120)}
+ // a click on the waveform where no chop is: a chop from there (on the nearest onset within 30 ms), New chop long (to
+ // the next chop or the end at most), on the next free key; it is selected and plays
+ function vcAddAt(id,f){const p=MX.slots[id],m=p&&p._vm;if(!skIsVC(p)||!m)return;const C=vcChops(p);if(C.length>=VC_MAX){toast(`a chopper holds ${VC_MAX} chops`);return}
+  let t=Math.max(0,Math.min(1,f))*m.dur;const on=(m.onsets||[]).reduce((b,o)=>Math.abs(o-t)<=0.03&&(b==null||Math.abs(o-t)<Math.abs(b-t))?o:b,null);if(on!=null)t=on;
+  const a=t/m.dur;if(C.some(c=>a>=c[0]&&a<c[1]))return;const nx=C.map(c=>c[0]).filter(x=>x>a).reduce((x,y)=>Math.min(x,y),1),b=Math.min(nx,a+vcNewSec(p)/m.dur);if((b-a)*m.dur<0.01)return;
+  p.handChops=true;UN.t=0;vcAddAt.at=performance.now();vcCommit(id,[...C.map((c,i)=>({c,from:i})),{c:[a,b],from:-1}],-1);if(MX.vcSel&&MX.vcSel.id===id)vcKey(id,MX.vcSel.j)}
+ // the waveform's view: zoom z (1: all of it, fitted, as it opens; up to 200) and where the view starts, s (a fraction);
+ // ⌘- or ctrl-scroll and a pinch zoom it about the pointer, a sideways scroll or the strip under it moves it. Its
+ // chops, read head and pitch lines are in its frame (.vcin): they follow
+ function vcView(p){const v=p&&p._vz;return v&&v.z>1?v:{z:1,s:0}}
+ function vcInStyle(p){const v=vcView(p);return `left:${(-v.s*v.z*100).toFixed(4)}%;width:${(v.z*100).toFixed(4)}%`}
+ function vcViewSet(id,z,s){const p=MX.slots[id];if(!skIsVC(p))return;z=Math.max(1,Math.min(200,z));s=Math.max(0,Math.min(1-1/z,s));p._vz={z,s};
+  const st=vcInStyle(p);document.querySelectorAll(`[data-vcin="${CSS.escape(id)}"]`).forEach(el=>el.setAttribute('style',st));
+  document.querySelectorAll(`[data-vcsb="${CSS.escape(id)}"]`).forEach(el=>{el.hidden=z<=1;const t=el.firstElementChild;if(t){t.style.left=(s*100).toFixed(3)+'%';t.style.width=(100/z).toFixed(3)+'%'}});
+  const c=document.querySelector(`canvas[data-vccanvas="${CSS.escape(id)}"]`);if(c&&p._vm&&p._vm.buf)skWave(c,p._vm.buf,'rgba(230,232,236,.82)',s,s+1/z)}
+ // a loop's name: its song and the bars it plays (never a file's name)
+ function vcLoopName(l,p){if((l.n||vcBars(p))>=VC_ALL&&l.track!=null&&!l.bounce)return `${l.artist||''}${l.artist&&l.title?' — ':''}${l.title||''} · whole song`;const b0=Math.floor(l.bar0||0)+1,nb=TR.srcBars(l.n||vcBars(p),l.k||1);return `${l.artist||''}${l.artist&&l.title?' — ':''}${l.title||''} · ${l.bounce&&l.track==null?`${nb} bar${nb===1?'':'s'}`:nb===1?`bar ${b0}`:`bars ${b0}–${b0+nb-1}`}`}
+ // Use…: the vocals it can take in a loop's place: the mix's Vocals tracks (the bars each plays), your bounced vocal
+ // layers (Layers) and the library's vocal loops, by song and bars
+ function vcUseList(id){const p=MX.slots[id],out=[];
+  MX.order.forEach(s=>{const v=MX.slots[s];if(role(s)==='vocals'&&v&&v.track!=null&&!v.bounce){const b0=Math.floor(v.bar0)+1,nb=TR.srcBars(v.n,v.k||1);out.push({k:'t:'+s,name:`${v.artist||''} — ${v.title||''} · ${nb===1?`bar ${b0}`:`bars ${b0}–${b0+nb-1}`}`,what:'in this mix'})}});
+  (lyS().list||[]).filter(x=>x.part&&x.part.bounce&&x.role==='vocals').slice(0,12).forEach(x=>out.push({k:'b:'+x.id,name:`${x.part.artist||''}${x.part.artist&&x.part.title?' — ':''}${x.part.title||x.name||''} · ${x.part.n||1} bar${(x.part.n||1)===1?'':'s'}`,what:'bounced'}));
+  S.forEach((r,i)=>{if(out.length>=40)return;const c=r[F_.cat];if((c==='Vocals'||c==='Vocal Atmospheres')&&r[F_.kind]==='loop'&&+r[F_.bars]>0&&!r[F_.parent]&&!TASTE.disliked.has(r[F_.path]))out.push({k:'s:'+i,name:`${r[F_.artist]||''} — ${r[F_.title]||''} · ${r[F_.bars]} bar${+r[F_.bars]===1?'':'s'}`,what:'library'})});
+  return out}
+ function vcUse(id,j,k){const p=MX.slots[id],l=p&&p.loops&&p.loops[j];MX.skMenu=null;if(!skIsVC(p)||!l){draw();return}const [kind,ref]=[k.slice(0,1),k.slice(2)];let q=null;
+  if(kind==='t'){const v=MX.slots[ref];if(v&&v.track!=null)q={track:v.track,bar0:v.bar0||0,n:TR.srcBars(v.n||1,v.k||1),k:1,semis:0,artist:v.artist||'',title:v.title||''}}
+  else if(kind==='b'){const x=(lyS().list||[]).find(x=>x.id===+ref);if(x&&x.part&&x.part.bounce)q={track:x.part.track??null,bar0:x.part.bar0||0,k:1,semis:0,bounce:x.part.bounce,artist:x.part.artist||'',title:x.part.title||x.name||''}}
+  else if(kind==='s'){const r=S[+ref];if(r)q={track:null,bar0:0,k:1,semis:0,bounce:r[F_.path],artist:r[F_.artist]||'',title:r[F_.title]||''}}
+  if(!q){draw();return}hpush(id);Object.keys(l).forEach(x=>delete l[x]);Object.assign(l,{n:p.n||1},q);if(!q.bounce)delete l.bounce;if(j===0){p.artist=l.artist;p.title=l.title}hpush(id);skChanged(id,true)}
+ // the wheel moved (a drag, the scroll wheel, a key, MIDI): where it stands, and touched for Record (as the knob was)
+ function vcWheelSet(id,v,touch){const p=MX.slots[id];if(!skIsVC(p))return;const w=Math.max(-7,Math.min(7,Math.round(+v)||0));if(w)p.wheel=w;else delete p.wheel;
+  const kn=mdKnobOf();kn.n=w;kn.raw=w;if(touch)kn.until=performance.now()+250;
+  vcRetune(id);   // (the voices sounding now: bent at once, key's note to key's note)
+  document.querySelectorAll(`[data-vcwheel="${CSS.escape(id)}"]`).forEach(el=>{const d=el.querySelector('.vcwdrum'),o=el.querySelector('output');if(d)d.style.setProperty('--w',w);if(o)o.textContent=`${w>0?'+':''}${w} st`;el.setAttribute('aria-valuenow',w);el.setAttribute('aria-valuetext',`${w>0?'+':''}${w} semitones`)})}
+ // the chopper the wheel and the keys play: the selected track when it is one, else the one recording, else the first
+ function vcTarget(){const ok=id=>id&&skIsVC(MX.slots[id])&&role(id)==='skip';if(ok(TR.selected))return TR.selected;if(MX.mdRec&&ok(MX.mdRec.id))return MX.mdRec.id;return MX.order.find(ok)||null}
+ function vcWheelHTML(id,p){const w=vcWheel(p),R=MX.mdRec&&MX.mdRec.id===id;
+  return `<div class="vcwbox"><div class="vcwh" data-vcwheel="${id}" tabindex="0" role="slider" aria-label="Pitch wheel" aria-valuemin="-7" aria-valuemax="7" aria-valuenow="${w}" aria-valuetext="${w>0?'+':''}${w} semitones" title="the pitch bend: drag it up or down or scroll it, up to 7 semitones either way; let go, it springs back to 0 · it bends everything the chopper plays, kept in the key while Tune is on · MIDI: pitch bend, or the mod wheel"><div class="vcwslot"><div class="vcwdrum" style="--w:${w}"></div><i class="vcwdet"></i></div><output>${w>0?'+':''}${w} st</output></div>
+   <button type="button" class="trtoggle mdrec vcrec" data-mdrec="${id}"${VC_RECORD?'':' hidden'} aria-pressed="${!!R}" title="record while it plays: the chops you play go on the nearest step, the wheel's moves into its own line over the loops (past the cycle it grows, up to 16 bars); one take, one step to undo">Record</button></div>`}
+ function vcRow(id,p,{open,name,die,more,shut}){const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],C=vcChops(p),run=skRun(p.run),dens=skDens(p.density),sel=skSel(id),m=p._vm,dur=m?m.dur:0,mn=MX.skMenu&&MX.skMenu.id===id&&L_[MX.skMenu.j]?MX.skMenu.j:null,vs=MX.vcSel&&MX.vcSel.id===id?MX.vcSel.j:null,vall=!!(MX.vcSel&&MX.vcSel.id===id&&MX.vcSel.all),held=vcHeldJ(id);
+  const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
+  const history=`<button class="tbtn" data-mxhist="${id}:-1" title="back to the previous loops" ${(MX.hpos[id]??-1)>0?'':'disabled'}>↶</button><button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
+  const hits=seq.filter(j=>j>=0&&j<C.length).length,sub=p._vload||p._loading?'finding chops…':p._verr?'couldn’t make its waveform: '+p._verr:L_.length?`${L_.length} loop${L_.length===1?'':'s'} · ${C.length} chop${C.length===1?'':'s'} · ${hits} hit${hits===1?'':'s'}`:'no loops: the die deals them';
+  const src=`<div class="mxsrc trsrc" title="vocal loops joined into one waveform, cut into chops you play and sequence · ${esc(sub)}"><span class="sub">${esc(sub)}</span><span class="sub vckeys" data-vckeys title="the computer keyboard: A W S E D F T G Y H U J K O L P ; play the chops from this C · Z X: an octave down, up · C V: velocity down, up">${vcKeysText()}</span></div>`;
+  const settings=`${skNum('sklen',id,'Length',[1,2,4,8,16].map(l=>[l,`${l} bar${l===1?'':'s'}`]),n,'length: how many bars each loop is cut to and how long the sequence runs',1)}
+    ${skNum('skcount',id,'Loops',[1,2,3,4,5,6,7,8].map(c=>[c,`${c} loop${c===1?'':'s'}`]),L_.length||2,'how many vocal loops are joined into the waveform (more: dealt now; fewer: the last ones go; either way its chops are found again)',2)}
+    ${skNum('vcbars',id,'Bars',[1,2,4,8,16].map(b=>[b,`${b} bar${b===1?'':'s'}`]).concat([[VC_ALL,'All']]),vcBars(p),'how much of its song each loop takes: bars, or All, its whole vocal (its silences cut out, its chops found on all of it; ▾ on a loop picks a part)',VC_ALL)}
+    ${skNum('skres',id,'Step',[[8,'1/8'],[16,'1/16'],[32,'1/32']],res,'step size: how often a chop can start',16)}`;
+  const dsl=TR.num(id,'vcdens','density');   // (the header's numbers: one component, live as they move; a chopper has no Transients)
+  const gen=`<span class="trgroup skrun" title="a run: how many steps Generate holds one chop, at least and at most"><span class="mxlab">run</span>${TR.num(id,'skrun0','')}–${TR.num(id,'skrun1','')}</span>${TR.num(id,'vcacc','Accent')}<button type="button" class="tbtn trfine" data-skrand="${id}" title="a new sequence: a home chop and a motif, phrases ending in a fill, the chop changing more often than it stays, ${Math.round(dens*100)}% of the cycle playing; each hit as long as its note, about one in three accented">Generate</button>`;
+  const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
+  const menu=j=>{const use=MX.skMenu.use;return `<div class="trmenu skmenu vcmenu" role="menu">${use?(()=>{const L=vcUseList(id);return L.length?L.map(x=>`<button type="button" role="menuitem" data-vcuse="${id}:${j}:${x.k}">${esc(x.name)} <span class="sub">${esc(x.what)}</span></button>`).join(''):'<span class="sub">no other vocals yet: a Vocals track in the mix, a bounced vocal, or a vocal loop in your library</span>'})():`<button type="button" role="menuitem" data-skuse="${id}:${j}" title="another vocal in this loop's place: the mix's Vocals, your bounces, your library's vocal loops">Use…</button>`}</div>`};
+  const chips=L_.map((l,i)=>`<span class="vcloop" style="--lc:${vcLoopCol(i)}"><button type="button" class="skdie" data-skdie="${id}:${i}" aria-label="Another loop here" title="another vocal loop in this one's place (its chops are found again)" ${p.lock?'disabled':''}>${TR.DIE}</button><button type="button" class="skname${mn===i?' on':''}" data-skmenu="${id}:${i}" aria-haspopup="menu" aria-expanded="${mn===i}" title="${esc(vcLoopName(l,p))}${l._err?' · failed: '+esc(l._err):''} · Use…: another vocal here">${esc(vcLoopName(l,p))}</button>${l.track!=null&&!l.bounce?`<button type="button" class="skdie${MX.vcPick&&MX.vcPick.id===id&&MX.vcPick.j===i?' on':''}" data-vcpick="${id}:${i}" aria-label="Pick its bars" title="pick its bars on its song">▾</button>`:''}${skNum('vcsemi',`${id}:${i}`,'Song pitch',Array.from({length:25},(_,k)=>[k-12,`${k>12?'+':k<12?'−':'+'}${Math.abs(k-12)} st`]),Math.max(-12,Math.min(12,Math.round(+l.semis||0))),'this song\'s chops up or down (in the key while Tune is on)',0)}<button type="button" class="skx" data-skx="${id}:${i}" aria-label="Take this loop out" title="take this loop out (the chops are found again)" ${L_.length<2?'disabled':''}>×</button>${mn===i?menu(i):''}</span>`).join('');
+  const bits=m?(m.bits||[]).map(b=>`<i class="vcbit" style="left:${(100*b[5]/dur).toFixed(3)}%;width:${(100*(b[6]-b[5])/dur).toFixed(3)}%;--lc:${vcLoopCol(b[0])}"></i>`).join(''):'';
+  const secs=m?C.map((c,j)=>`<div class="vcsec${vs===j||vall?' sel':''}" data-vcsec="${id}:${j}" style="left:${(100*c[0]).toFixed(3)}%;width:${(100*(c[1]-c[0])).toFixed(3)}%;--vc:${vcCol(j)}" title="${vcKeyName(j)}${vcKeyFor(j)?' (the '+vcKeyFor(j).toUpperCase()+' key)':''} · click: hear it · drag: move it · drag an edge: longer or shorter · Backspace: take it out"><i class="vced l" data-vced="l"></i><b>${vcKeyName(j)}</b><i class="vcoff${vcCoff(p,j)?' on':''}" data-vcoff="${id}:${j}" style="--o:${vcCoff(p,j)}" title="this chop's own pitch: drag the line up or down (−12 to +12 semitones; in the key while Tune is on) · double-click: 0"><b>${vcCoff(p,j)>0?'+':vcCoff(p,j)<0?'−':'+'}${Math.abs(vcCoff(p,j))}</b></i><i class="vced r" data-vced="r"></i></div>`).join(''):'';
+  const vst=vcInStyle(p),vv=vcView(p);
+  const wave=`<div class="vcwave${p._vload?' loading':''}" data-vcwave="${id}" tabindex="0" aria-label="The joined vocal and its chops" title="the vocal loops joined, their silences cut out · click where no chop is: a new chop there (New chop long) · ⌘A here: every chop (Backspace: all go) · ⌘-scroll or pinch: zoom · scroll sideways: move">${bits?`<div class="vcin" data-vcin="${id}" style="${vst}">${bits}</div>`:''}<canvas class="vcwc" data-vccanvas="${id}"></canvas><div class="vcin vctop" data-vcin="${id}" style="${vst}">${secs}<i class="vcrh"></i></div>${p._vload?'<span class="vcload">finding chops…</span>':!m&&p._verr?`<span class="vcload">${esc(p._verr)}</span>`:''}</div>`;
+  const C_=skCond(p)||[],Ls=skLaneBars(p)*res,pc=w=>Math.round(w*100)+'%';
+  const mark=k=>{const c=C_[k%cyc];let s='',tip='';if(!c)return {s,tip};if(c.sw){if(Array.isArray(c.sab))s+=c.sab[0]+'/'+c.sab[1];tip+=` · another chop plays it ${pc(c.sw)} of ${Array.isArray(c.sab)?`loop ${c.sab[0]} of every ${c.sab[1]}`:'loops'}`}if(c.w!==undefined&&c.w<1)tip+=` · plays its own chop ${pc(c.w)} of loops, else another chop`;
+   if(Array.isArray(c.ab)){s+=c.ab[0]+'/'+c.ab[1];tip+=` · on loop ${c.ab[0]} of ${c.ab[1]}`}else if(c.ab==='fill'){s+='F';tip+=' · only in fills'}else if(c.ab==='nofill'){s+='¬F';tip+=' · not in fills'}
+   for(const e of (window.SLICETUNE?SLICETUNE.fxList(c):[])){if(e.fx==='reverse'){s+='◂';tip+=' · reverse'}else if(e.fx==='glide'){s+=e.gd>0?'↗':'↘';tip+=` · glide ${e.gd>0?'+':'−'}${Math.abs(e.gd||7)}`}else if(e.fx==='repeat'){s+='»';tip+=' · plays again on the step after it when that one rests'}if(e.fw!==undefined&&e.fw<1)tip+=` ${pc(e.fw)} of the time`}return {s,tip,w:c.sw?1-c.sw:c.w}};
+  const CC=Array.isArray(p.ccond)?p.ccond:[],cm=j=>{const c=CC[j];if(!c)return '';let s='',tip='';if(c.w!==undefined&&c.w<1){s+=Math.round(c.w*100)+'%';tip+=` · plays ${pc(c.w)} of loops, else another chop`}if(Array.isArray(c.ab)){s+=c.ab[0]+'/'+c.ab[1]}else if(c.ab==='fill')s+='F';else if(c.ab==='nofill')s+='¬F';for(const e of (window.SLICETUNE?SLICETUNE.fxList(c):[]))s+=e.fx==='reverse'?'◂':e.fx==='glide'?(e.gd>0?'↗':'↘'):e.fx==='repeat'?'»':'';return s?`<b class="skm vccm" title="every hit of this chop${esc(tip)}">${s}</b>`:''};   // (a chop's own condition, on its key)
+  const ST=vcStartsOf(p),rows=C.map((c,j)=>`<div class="mxskr vcr${vs===j||vall?' sel':''}${vcBlack(j)?' bk':''}" data-vcrow="${id}:${j}" style="--vc:${vcCol(j)}"><b class="mxskl vcl${held.has(j)?' lit':''}"><button type="button" class="vcplay" data-vcplay="${id}:${j}" title="${vcKeyName(j)}${vcKeyFor(j)?` (or the ${vcKeyFor(j).toUpperCase()} key)`:''} · click: hear it and select it (Backspace: take it out)"><kbd>${vcKeyFor(j).toUpperCase()}</kbd><span class="vckey">${vcKeyName(j)}</span>${cm(j)}</button><i class="vcx" data-vcdel="${id}:${j}" role="button" aria-label="Take ${vcKeyName(j)} out" title="take this chop out: its notes go, the chops after it move down a key">×</i></b><div class="mxsks" style="--n:${Ls}">${Array.from({length:Ls},(_,k)=>{const on=seq[k%cyc]===j,M=on?mark(k):null,s=k%cyc,ac=Array.isArray(p.acc)&&p.acc[s];
+    return k<cyc?`<i class="mxskc${on?' on':''}${on&&ST[s]?' st':''}${on&&ac?' acc':''}${sel.has(k)&&on?' sel':''}${sel.has(k)?' tsel':''}${M&&M.w!==undefined&&M.w<1?' cw':''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skcell="${id}:${j}:${k}"${M&&M.w!==undefined&&M.w<1?` style="--cw:${M.w}"`:''} title="${skTip(res,k)}${on?` · ${vcKeyName(j)}${ac?' · accented':''}`:''}${M?M.tip:''}">${M&&M.s?`<b class="skm">${M.s}</b>`:''}</i>`
+     :`<i class="mxskc rep${on?' on':''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skrep="${id}:${j}:${k}" title="${skTip(res,k)} · the cycle again, under the melody's own step (click: select it for the Pitch tab)"></i>`}).join('')}</div></div>`).join('');
+  const roll=`<div class="mxsklane vcroll" data-sklane="${id}" tabindex="0" aria-label="Vocal Chopper piano roll" title="a row a chop, its hits on the steps · click a step: that chop plays there · drag a hit: it moves (to another row: that chop) · ⌥-drag or ⌘D: a copy · double-click, Backspace: take it out · ⇧-click, a drag across empty steps: more of them">${C.length?rows:`<span class="sub vcempty">${p._vload?'finding chops…':'click the waveform to add a chop'}</span>`}${C.length?`<i class="mxrkph" data-rkph="${id}" style="--o:113px"></i>`:''}</div>`;
+  return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${settings}</div><span class="trgroup">${dsl+gen}</span><span class="trgroup">${mix}</span>${more}${shut}</div>
+   <div class="vcbox" data-vcbox="${id}"><div class="vcloops">${chips}</div>${vcPickHTML(id,p)}<div class="vcmain"><div class="vcleft"><div class="vcwrow"><div class="vcgut">${skNum('vcnew',id,'New chop',VC_NEW,vcNewOf(p),'how long a chop a click on the waveform makes, at the mix\'s tempo (to the next chop at most)','1/8',true)}</div>${wave}</div><div class="vcsb" data-vcsb="${id}"${vv.z>1?'':' hidden'}><i style="left:${(vv.s*100).toFixed(3)}%;width:${(100/vv.z).toFixed(3)}%"></i></div>${roll}</div>${vcWheelHTML(id,p)}</div></div>${TR.actions(id)}${TR.dock(id)}</div>${BLEND.cpHTML(id)}`}
+ // the chopper's numbers in its header (TR.num: drag numbers): Gate, how long the steps' hits sound (Generate's short,
+ // medium and long, as a share of a step; 100 %: as drawn), and Accent, how far the accented hits stand out
+ TR.P.vctrans={min:-12,max:12,step:1,def:0,unit:'st',after:'skip',tip:'every chop up or down by this many semitones (with Tune on, then on the nearest note of the key)',get:p=>vcTrans(p),put:(p,id,v)=>{if(v)p.trans=v;else delete p.trans;vcRetune(id);skChanged(id)}};
+ ['tamt','tspd'].forEach(k=>{const P=TR.P[k],put=P&&P.put;if(put)P.put=(p,id,v)=>{put(p,id,v);if(skIsVC(p))vcRetune(id)}});   // (Strength, Glide: a chopper's voices re-targeted as they move)
+ // density (a slicer's in fortieths, a chopper's in sixteenths) and a run's shortest and longest: the header's drag numbers,
+ // each move the sequence nested again at once (skNest: what the pattern placed goes and comes back in its order)
+ const skDensPut=(p,id,v)=>{p.density=skDens(v/100);p.seq=p.rseed?skNest(p,p.seq,skPattern(p,p.rseed),p.density):skDensify(p.seq,skIsVC(p)?vcChops(p).length:p.loops.length,p.density,skIsVC(p)?()=>true:skOk(p));MX.skSel=null;skChanged(id)};
+ TR.P.vcdens={min:0,max:100,step:6.25,def:87.5,unit:'pct',after:'skip',fmt:v=>`${Math.round(v)} %`,tip:'how much of the cycle plays: down, the weakest notes go; up, they come back',get:p=>skDens(p.density)*100,put:skDensPut};
+ TR.P.skdens={min:0,max:100,step:2.5,def:87.5,unit:'pct',after:'skip',fmt:v=>`${Math.round(v)} %`,tip:'how much of the cycle plays: down, whole runs become rests; up, rests fill with a layer',get:p=>skDens(p.density)*100,put:skDensPut};
+ [0,1].forEach(i=>{TR.P['skrun'+i]={min:1,max:64,step:1,def:i?3:1,unit:'',after:'skip',tip:i?'the longest run: how many steps one chop holds at most':'the shortest run: how many steps one chop holds at least',get:p=>skRun(p.run)[i],put:(p,id,v)=>{const r=skRun(p.run);r[i]=Math.max(1,Math.min(64,Math.round(v)||1));if(i&&r[1]<r[0])r[0]=r[1];if(!i&&r[0]>r[1])r[1]=r[0];p.run=skRun(r);skChanged(id)}}});
+ TR.P.vcacc={min:0,max:100,step:5,def:50,unit:'pct',after:'skip',tip:'how much louder the accented hits are than the others (about one in three is accented)',get:p=>vcAccAmt(p),put:(p,id,v)=>{if(v===50)delete p.accAmt;else p.accAmt=v;skChanged(id)}};
+ // its sections: a click hears one (and selects it); a drag moves it, an edge's drag stretches or shortens it;
+ // a double-click on the waveform where there is none adds one; Backspace or Delete takes the selected one out
+ {let d=null;
+  const secEl=(id,j)=>document.querySelector(`[data-vcsec="${CSS.escape(id)}:${j}"]`);
+  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const el=e.target.closest('[data-vcsec]');if(!el)return;const [id,j]=el.dataset.vcsec.split(':'),p=MX.slots[id],c=vcChops(p)[+j],box=el.parentElement;if(!c||!box)return;
+   e.preventDefault();const ed=e.target.closest('[data-vced]');d={id,j:+j,mode:ed?ed.dataset.vced:'move',x:e.clientX,w:box.getBoundingClientRect().width,c0:c.slice(),c:c.slice(),moved:false,ptr:e.pointerId};try{el.setPointerCapture(e.pointerId)}catch(x){}});
+  L.addEventListener('pointermove',e=>{if(!d||e.pointerId!==d.ptr)return;const dx=(e.clientX-d.x)/Math.max(1,d.w);if(!d.moved&&Math.abs(e.clientX-d.x)<3)return;d.moved=true;
+   const p=MX.slots[d.id],min=p&&p._vm?0.03/p._vm.dur:0.005,[a,b]=d.c0;
+   if(d.mode==='move'){const s=Math.max(-a,Math.min(1-b,dx));d.c=[a+s,b+s]}else if(d.mode==='l')d.c=[Math.max(0,Math.min(b-min,a+dx)),b];else d.c=[a,Math.min(1,Math.max(a+min,b+dx))];
+   const el=secEl(d.id,d.j);if(el){el.style.left=(100*d.c[0]).toFixed(3)+'%';el.style.width=(100*(d.c[1]-d.c[0])).toFixed(3)+'%'}
+   if(!d.raf)d.raf=requestAnimationFrame(()=>{const x=d;x.raf=0;const p=MX.slots[x.id];if(!skIsVC(p)||!p.chops[x.j])return;p.chops[x.j]=[x.c[0],x.c[1]];p._vdrag=true;
+    const now=AC.currentTime,on=(p._sk||[]).find(e=>e.j===x.j&&e.t<=now&&e.end>now);
+    if(on){const left=on.end-now;vcChoke(p,x.j,now+0.005);const e=vcHit(x.id,p,x.j,now+0.005,left,{});if(e)p._sk.push(e)}
+    else if(!MX.on&&performance.now()-(x.au||0)>100){x.au=performance.now();vcKey(x.id,x.j)}})});   // (live: the chop moves as it is dragged)
+  const end=e=>{if(!d||e.pointerId!==d.ptr)return;const x=d;d=null;cancelAnimationFrame(x.raf||0);const p=MX.slots[x.id];if(!skIsVC(p))return;delete p._vdrag;if(x.moved&&e.type!=='pointerup')p.chops[x.j]=x.c0.slice();
+   if(!x.moved||e.type!=='pointerup'){if(e.type==='pointerup'){MX.vcSel={id:x.id,j:x.j};vcKey(x.id,x.j);skDockPaint(x.id);document.querySelectorAll(`[data-vcsec^="${CSS.escape(x.id)}:"],[data-vcrow^="${CSS.escape(x.id)}:"]`).forEach(el=>el.classList.toggle('sel',+(el.dataset.vcsec||el.dataset.vcrow).split(':')[1]===x.j))}else draw();return}
+   vcCommit(x.id,vcChops(p).map((c,i)=>({c:i===x.j?x.c:c,from:i})),x.j)};
+  L.addEventListener('pointerup',end);L.addEventListener('pointercancel',end);
+  L.addEventListener('click',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const w=e.target.closest('[data-vcwave]');if(!w||e.target.closest('[data-vcsec]'))return;const id=w.dataset.vcwave,p=MX.slots[id];if(!skIsVC(p)||!p._vm||p._vload)return;
+   const r=(w.querySelector('.vctop')||w).getBoundingClientRect();vcAddAt(id,(e.clientX-r.left)/Math.max(1,r.width))});
+  L.addEventListener('dblclick',e=>{if(st.tab!=='M'||!e.target.closest)return;const w=e.target.closest('[data-vcwave]');if(!w||e.target.closest('[data-vcsec]'))return;const id=w.dataset.vcwave,p=MX.slots[id];if(!skIsVC(p)||!p._vm)return;e.preventDefault();if(performance.now()-(vcAddAt.at||0)<700)return;   // (its first click made the chop)
+   const r=(w.querySelector('.vctop')||w).getBoundingClientRect(),f=Math.max(0,Math.min(1,(e.clientX-r.left)/Math.max(1,r.width))),half=Math.min(0.12,0.25*p._vm.dur)/p._vm.dur,C=vcChops(p);if(C.length>=VC_MAX){toast(`a chopper holds ${VC_MAX} chops`);return}
+   const nx=C.map(c=>c[0]).filter(a=>a>f).reduce((a,b)=>Math.min(a,b),1),pv=C.map(c=>c[1]).filter(b=>b<=f).reduce((a,b)=>Math.max(a,b),0),a=Math.max(pv,f-half/2),b=Math.min(nx,Math.max(a+0.01,f+half));
+   p.handChops=true;vcCommit(id,[...C.map((c,i)=>({c,from:i})),{c:[a,b],from:-1}],-1)});
+  L.addEventListener('wheel',e=>{if(st.tab!=='M'||!e.target.closest)return;const w=e.target.closest('[data-vcwave]');if(!w)return;const id=w.dataset.vcwave,p=MX.slots[id];if(!skIsVC(p)||!p._vm)return;
+   const v=vcView(p),r=w.getBoundingClientRect(),x=Math.max(0,Math.min(1,(e.clientX-r.left)/Math.max(1,r.width))),side=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.shiftKey?e.deltaY:0;
+   if(e.ctrlKey||e.metaKey){e.preventDefault();const z=Math.max(1,Math.min(200,v.z*Math.exp(-e.deltaY*0.01))),at=v.s+x/v.z;vcViewSet(id,z,at-x/z);return}   // (about the pointer: what is under it stays there)
+   if(side&&v.z>1){e.preventDefault();vcViewSet(id,v.z,v.s+side/Math.max(1,r.width)/v.z)}},{passive:false});
+  {let sb=null;L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const el=e.target.closest('[data-vcsb]');if(!el)return;const id=el.dataset.vcsb,p=MX.slots[id];if(!skIsVC(p))return;e.preventDefault();
+    const r=el.getBoundingClientRect(),v=vcView(p),f=(e.clientX-r.left)/Math.max(1,r.width);if(e.target===el)vcViewSet(id,v.z,f-0.5/v.z);sb={id,x:e.clientX,s:vcView(p).s,w:r.width,ptr:e.pointerId};try{el.setPointerCapture(e.pointerId)}catch(x){}});
+   L.addEventListener('pointermove',e=>{if(!sb||e.pointerId!==sb.ptr)return;const p=MX.slots[sb.id];vcViewSet(sb.id,vcView(p).z,sb.s+(e.clientX-sb.x)/Math.max(1,sb.w))});
+   const up=e=>{if(sb&&e.pointerId===sb.ptr)sb=null};L.addEventListener('pointerup',up);L.addEventListener('pointercancel',up)}
+  L.addEventListener('keydown',e=>{if(st.tab!=='M'||(e.key!=='Backspace'&&e.key!=='Delete')||!e.target.closest)return;const w=e.target.closest('[data-vcwave]');if(!w)return;const id=w.dataset.vcwave,p=MX.slots[id],s=MX.vcSel;if(!skIsVC(p)||!s||s.id!==id||(!s.all&&!vcChops(p)[s.j]))return;
+   e.preventDefault();e.stopPropagation();vcDelSel(id)});
+  // a row's note: hear its chop; Tune; Use…'s vocals
+  L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const dl=e.target.closest('[data-vcdel]');if(dl){const [id,j]=dl.dataset.vcdel.split(':'),p=MX.slots[id];if(skIsVC(p))vcCommit(id,vcChops(p).map((c,i)=>({c,from:i})).filter(x=>x.from!==+j),null);return}
+   const pk=e.target.closest('[data-vcpick]');if(pk){const [id,j]=pk.dataset.vcpick.split(':');MX.vcPick=MX.vcPick&&MX.vcPick.id===id&&MX.vcPick.j===+j?null:{id,j:+j};if(MX.vcPick){const l=vcPickPart(`${id}~${j}`);if(l){delete l._v;delete l._viewKey;l._preset='song'}}draw();return}   // (opened on its whole song, its bars lit)
+   const px=e.target.closest('[data-vcpickx]');if(px){MX.vcPick=null;draw();return}
+   const sc=e.target.closest('[data-vcsect]');if(sc){const [id,j,d]=sc.dataset.vcsect.split(':'),pid=`${id}~${j}`,l=vcPickPart(pid);if(!l)return;const song=TR.song(l.track,'vocals'),b=vcSection(song,l.bar0||0,l.n||1,+d);if(b==null){toast(+d>0?'no more sung bars after these':'no sung bars before these');return}vcPickSet(pid,b,l.n||1);return}
+   const u=e.target.closest('[data-vcuse]');if(u){const [id,j,...k]=u.dataset.vcuse.split(':');vcUse(id,+j,k.join(':'))}});
+ }
+ // a row's key: a click hears its chop and selects it (Backspace or Delete, the roll focused: it goes)
+ // Tune on / off (the Tune card's switch; its Strength and Glide kept)
+ function vcTuneToggle(id){const p=MX.slots[id];if(!skIsVC(p))return;const on=vcTuneOn(p);if(!p.tune)p.tune={amt:1,spd:0};delete p.autotune;if(on)p.tune.off=true;else{delete p.tune.off;if(!(p.tune.amt>0))p.tune.amt=1}vcRetune(id);skChanged(id)}
+ function vcStepNote(n,d,K){let x=Math.round(n);const sc=K?(K.minor?[0,2,3,5,7,8,10]:[0,2,4,5,7,9,11]):null;for(let i=0;i<Math.abs(d);i++){do{x+=Math.sign(d)}while(sc&&!sc.includes(((x-K.root)%12+12)%12))}return x}
+ {L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-vcplay]');if(!b)return;const [id,j]=b.dataset.vcplay.split(':'),p=MX.slots[id];if(!skIsVC(p))return;
+   MX.vcSel={id,j:+j};MX.skSel=null;vcKey(id,+j);skDockPaint(id);document.querySelectorAll(`[data-vcsec^="${CSS.escape(id)}:"],[data-vcrow^="${CSS.escape(id)}:"]`).forEach(el=>el.classList.toggle('sel',+(el.dataset.vcsec||el.dataset.vcrow).split(':')[1]===+j))});
+  L.addEventListener('keydown',e=>{if(st.tab!=='M'||(e.key!=='Backspace'&&e.key!=='Delete')||!e.target.closest)return;const ln=e.target.closest('[data-sklane]');if(!ln)return;const id=ln.dataset.sklane,p=MX.slots[id],s=MX.vcSel;
+   if(!skIsVC(p)||skSel(id).size||!s||s.id!==id||(!s.all&&!vcChops(p)[s.j]))return;e.preventDefault();e.stopImmediatePropagation();vcDelSel(id)});
+  // a selected chop goes with Backspace or Delete wherever focus is (a click on its section or key does not keep the focus), unless typing
+  document.addEventListener('keydown',e=>{if(st.tab!=='M'||(e.key!=='Backspace'&&e.key!=='Delete')||e.defaultPrevented)return;const t=e.target;if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName||'')))return;const s=MX.vcSel,p=s&&MX.slots[s.id];
+   if(!skIsVC(p)||skSel(s.id).size||(!s.all&&!vcChops(p)[s.j]))return;e.preventDefault();e.stopPropagation();vcDelSel(s.id)});
+ }
+ // a loop's bars, picked on its song: its chip's ▾ opens the song's vocal under the loops as a stem track's waveform
+ // shows its song (the same .trwave, dragged, resized, clicked and keyed the same: TR's, through these hooks), the loop
+ // addressed as `id~j`; a change deals that loop from there, and only its chops are found again (vcAdopt). ◀ ▶: the
+ // previous or next sung stretch of the same song (its picture's level, bar by bar)
+ function vcPickPart(id){if(typeof id!=='string'||!id.includes('~'))return null;const [sid,j]=id.split('~'),p=MX.slots[sid],l=skIsVC(p)&&p.loops[+j];if(!l||l.track==null||l.bounce)return null;if(!l.n)l.n=vcBars(p);l._maxn=9999;return l}   // (_maxn: as long as its song)
+ async function vcPickSet(pid,bar0,n){const [sid,j]=pid.split('~'),p=MX.slots[sid],l=vcPickPart(pid);if(!l)return;if(l.bar0===bar0&&l.n===n)return;hpush(sid);l.bar0=bar0;l.n=Math.max(1,Math.round(n));if(+j===0){p.artist=l.artist;p.title=l.title}hpush(sid);p._loading=true;skChanged(sid,true)}
+ function vcPickHTML(id,p){const P=MX.vcPick;if(!P||P.id!==id)return'';const l=p.loops[P.j],pid=`${id}~${P.j}`;if(!vcPickPart(pid))return'';
+  return `<div class="vcpick" style="--trcol:var(--VOX)"><span class="vcpickh"><button type="button" class="tbtn" data-vcsect="${id}:${P.j}:-1" aria-label="The sung part before" title="the sung part of this song before these bars">◀</button><span class="trbars">${esc(TR.barsText(l))}</span><button type="button" class="tbtn" data-vcsect="${id}:${P.j}:1" aria-label="The sung part after" title="the sung part of this song after these bars">▶</button><span class="sub">${esc(l.artist||'')} — ${esc(l.title||'')}: drag the lit bars to move them, their edges for more or fewer, click elsewhere to start there</span><button type="button" class="tbtn" data-vcpickx="${id}" style="margin-left:auto">done</button></span>
+   <div class="mxwave trwave" data-mxwave="${pid}" tabindex="0" aria-label="${esc(l.title||'')} vocal: its bars"><canvas></canvas><i></i><span class="trtip" hidden></span></div></div>`}
+ function vcPickPaint(){const P=MX.vcPick;if(!P)return;const pid=`${P.id}~${P.j}`,l=vcPickPart(pid);if(!l)return;TR.load(l.track,'vocals').then(song=>{if(song&&vcPickPart(pid)===l)TR.paintWave(pid)})}
+ // the sung stretch of a song before (-1) or after (1) bars a..a+n: where its vocal's picture is loud again after a quieter bar
+ function vcSection(song,a,n,d){if(!song||!song.pk)return null;const B=song.bars,nb=B.length-1,lv=b=>{const i0=Math.floor(B[b]*song.rate),i1=Math.max(i0+1,Math.floor(B[b+1]*song.rate));let s=0;for(let i=i0;i<i1&&i<song.pk.length;i++)s+=song.pk[i];return s/(i1-i0)};
+  const L=Array.from({length:nb},(_,b)=>lv(b)),top=Math.max(...L,1),on=b=>b>=0&&b<nb&&L[b]>0.18*top,start=b=>on(b)&&!on(b-1);
+  if(d>0){for(let b=Math.floor(a)+1;b<=nb-n;b++)if(start(b))return b;for(let b=Math.floor(a)+n;b<=nb-n;b++)if(on(b))return b;return null}
+  for(let b=Math.min(nb-n,Math.ceil(a)-1);b>=0;b--)if(start(b))return b;return null}
+ // a chop's own pitch: the line across its section (shown on hover, and while it is not 0), dragged up or down a semitone
+ // every 6 px, -12..+12, double-click back to 0; ⌥↑ ⌥↓ step the selected chop's. Heard at once on its voices sounding
+ // (and, stopped, the chop is heard as it moves); kept (one undo step) when let go
+ function vcCoffSet(id,j,v,keep){const p=MX.slots[id];if(!skIsVC(p)||!vcChops(p)[j])return;const w=Math.max(-12,Math.min(12,Math.round(v)||0)),was=vcCoff(p,j);
+  if(w!==was){if(!Array.isArray(p.coff))p.coff=vcChops(p).map(()=>0);p.coff[j]=w;if(!p.coff.some(Boolean))delete p.coff;
+   vcRetune(id);
+   document.querySelectorAll(`[data-vcoff="${CSS.escape(id)}:${j}"]`).forEach(el=>{el.style.setProperty('--o',w);el.classList.toggle('on',!!w);const b=el.querySelector('b');if(b)b.textContent=(w>0?'+':w<0?'−':'+')+Math.abs(w)})}
+  if(keep)skChanged(id)}
+ {let d=null;
+  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const el=e.target.closest('[data-vcoff]');if(!el)return;const [id,j]=el.dataset.vcoff.split(':'),p=MX.slots[id];if(!skIsVC(p))return;
+   e.preventDefault();e.stopPropagation();d={id,j:+j,y:e.clientY,v0:vcCoff(p,+j),ptr:e.pointerId,moved:false,au:0};try{el.setPointerCapture(e.pointerId)}catch(x){}},true);
+  L.addEventListener('pointermove',e=>{if(!d||e.pointerId!==d.ptr)return;const dy=d.y-e.clientY;if(!d.moved&&Math.abs(dy)<3)return;d.moved=true;vcCoffSet(d.id,d.j,d.v0+Math.round(dy/6),false);
+   const sk=MX.slots[d.id]&&MX.slots[d.id]._sk||[];if(!MX.on&&!sk.some(v=>v.j===d.j&&v.end>AC.currentTime)&&performance.now()-d.au>120){d.au=performance.now();vcKey(d.id,d.j)}});   // (heard: one sounding already moves with it, vcRetune)
+  const end=e=>{if(!d||e.pointerId!==d.ptr)return;const x=d;d=null;if(x.moved&&vcCoff(MX.slots[x.id],x.j)!==x.v0)skChanged(x.id)};
+  L.addEventListener('pointerup',end,true);L.addEventListener('pointercancel',end,true);
+  L.addEventListener('dblclick',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-vcoff]');if(!el)return;e.preventDefault();e.stopPropagation();const [id,j]=el.dataset.vcoff.split(':');vcCoffSet(id,+j,0,true)},true);
+  window.addEventListener('keydown',e=>{if(st.tab!=='M'||!e.altKey||e.metaKey||e.ctrlKey||(e.key!=='ArrowUp'&&e.key!=='ArrowDown'))return;const t=e.target;if(t&&(['INPUT','SELECT','TEXTAREA'].includes(t.tagName)||t.isContentEditable))return;
+   const S=MX.vcSel,p=S&&MX.slots[S.id];if(!skIsVC(p)||!vcChops(p)[S.j])return;e.preventDefault();e.stopImmediatePropagation();vcCoffSet(S.id,S.j,vcCoff(p,S.j)+(e.key==='ArrowUp'?1:-1),true);vcKey(S.id,S.j)},true);
+ }
+ // ⌘A selects every lit step of the selected chopper or Step Slicer wherever focus is (a click does not keep the roll's
+ // focus), not the page's text; not while typing
+ window.addEventListener('keydown',e=>{if(st.tab!=='M'||!(e.metaKey||e.ctrlKey)||e.shiftKey||e.altKey||String(e.key).toLowerCase()!=='a')return;const t=e.target;if(t&&(['INPUT','SELECT','TEXTAREA'].includes(t.tagName)||t.isContentEditable))return;
+  const wv=document.querySelector('[data-vcwave]:hover'),vid=wv&&wv.dataset.vcwave;if(vid&&skIsVC(MX.slots[vid])){e.preventDefault();e.stopImmediatePropagation();skSetSel(vid,new Set());skPaintSel(vid);MX.vcSel={id:vid,j:0,all:true};document.querySelectorAll(`[data-vcsec^="${CSS.escape(vid)}:"],[data-vcrow^="${CSS.escape(vid)}:"]`).forEach(el=>el.classList.add('sel'));try{window.getSelection().removeAllRanges()}catch(x){}return}   // (over the waveform: every chop)
+  const id=TR.selected,g=id&&role(id)==='skip'?skGrid(id):null;if(!g)return;e.preventDefault();e.stopImmediatePropagation();skSetSel(id,new Set(g.arr.map((j,s)=>j>=0?s:-1).filter(s=>s>=0)));skPaintSel(id);try{window.getSelection().removeAllRanges()}catch(x){}},true);
+ // the wheel, a pitch bend: dragged up or down (10 px a semitone, ⇧ finer), scrolled (a semitone a notch), ↑ ↓; let go
+ // (the pointer up, the scrolling stopped a moment, the key up) it springs back to 0 over 120 ms, through vcWheelSet,
+ // so Record takes the return too. While held it is touched, as Record needs
+ function vcSpring(id){cancelAnimationFrame(vcSpring.r||0);vcSpring.r=0;const p=MX.slots[id],w0=vcWheel(p);if(!skIsVC(p)||!w0)return;const t0=performance.now();
+  const step=()=>{const f=Math.min(1,(performance.now()-t0)/120);vcWheelSet(id,Math.round(w0*(1-f)),true);vcSpring.r=f<1?requestAnimationFrame(step):0};vcSpring.r=requestAnimationFrame(step)}
+ {let w=null,acc=0,sk=0;
+  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const el=e.target.closest('[data-vcwheel]');if(!el)return;const id=el.dataset.vcwheel,p=MX.slots[id];if(!skIsVC(p))return;
+   e.preventDefault();cancelAnimationFrame(vcSpring.r||0);el.focus({preventScroll:true});const kn=mdKnobOf();kn.held=true;w={id,y:e.clientY,raw:vcWheel(p),ptr:e.pointerId};try{el.setPointerCapture(e.pointerId)}catch(x){}});
+  L.addEventListener('pointermove',e=>{if(!w||e.pointerId!==w.ptr)return;const dy=w.y-e.clientY;w.y=e.clientY;w.raw=Math.max(-7,Math.min(7,w.raw+dy/(e.shiftKey?40:10)));vcWheelSet(w.id,w.raw,true)});
+  const end=e=>{if(!w||e.pointerId!==w.ptr)return;const x=w;w=null;const kn=mdKnobOf();kn.held=false;kn.until=performance.now()+100;vcSpring(x.id)};
+  L.addEventListener('pointerup',end);L.addEventListener('pointercancel',end);
+  L.addEventListener('wheel',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-vcwheel]');if(!el)return;e.preventDefault();const id=el.dataset.vcwheel;cancelAnimationFrame(vcSpring.r||0);clearTimeout(sk);sk=setTimeout(()=>vcSpring(id),250);
+   acc+=e.deltaY;if(Math.abs(acc)<30)return;const d=acc<0?1:-1;acc=0;vcWheelSet(id,vcWheel(MX.slots[id])+d,true)},{passive:false});
+  L.addEventListener('keydown',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-vcwheel]');if(!el||(e.key!=='ArrowUp'&&e.key!=='ArrowDown'))return;e.preventDefault();e.stopPropagation();const id=el.dataset.vcwheel;cancelAnimationFrame(vcSpring.r||0);vcWheelSet(id,vcWheel(MX.slots[id])+(e.key==='ArrowUp'?1:-1),true)});
+  L.addEventListener('keyup',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-vcwheel]');if(!el||(e.key!=='ArrowUp'&&e.key!=='ArrowDown'))return;vcSpring(el.dataset.vcwheel)});
+ }
+ // the computer's keys play the selected chopper's chops as Live's computer MIDI keyboard does (A is C3, chop 1; W C#3,
+ // chop 2 …; K the C above), while the mixer is open and nothing is being typed: Z and X move the keyboard an octave,
+ // C and V its velocity by 20 (its readout in the header); a key with no chop under it plays nothing
+ window.addEventListener('keydown',e=>{if(st.tab!=='M'||e.metaKey||e.ctrlKey||e.altKey||e.repeat)return;const t=e.target;if(t&&(['INPUT','SELECT','TEXTAREA'].includes(t.tagName)||t.isContentEditable))return;
+  const id=TR.selected;if(!id||role(id)!=='skip'||!skIsVC(MX.slots[id]))return;const key=String(e.key||'').toLowerCase();
+  if('zxcv'.includes(key)&&key.length===1){e.preventDefault();e.stopImmediatePropagation();if(key==='z')MX.vcOct=vcOct()-1;else if(key==='x')MX.vcOct=vcOct()+1;else MX.vcVel=Math.max(1,Math.min(127,vcVelNow()+(key==='v'?20:-20)));
+   document.querySelectorAll('[data-vckeys]').forEach(el=>{el.textContent=vcKeysText()});document.querySelectorAll('[data-vcplay]').forEach(b=>{const k=b.querySelector('kbd');if(k)k.textContent=vcKeyFor(+b.dataset.vcplay.split(':')[1]).toUpperCase()});return}
+  const k=VC_KEYS.indexOf(key);if(k<0)return;const j=k+12*vcOct();e.preventDefault();e.stopImmediatePropagation();if(j<0||!vcChops(MX.slots[id])[j])return;vcKey(id,j,e,'k:'+key)},true);
+ window.addEventListener('keyup',e=>{const hk='k:'+String(e.key||'').toLowerCase();if(MX.vcHeld&&MX.vcHeld.has(hk)){vcRelease(hk);e.preventDefault()}},true);
+ window.addEventListener('blur',()=>{if(MX.vcHeld)[...MX.vcHeld.keys()].forEach(vcRelease)});   // (keys let go while away: let go)
+ // MIDI (studio.js midiMsg): a note from chop pad 1's note up plays that chop; pitch bend turns the wheel. -> handled
+ function vcMidi(type,d1,d2,pad1){const id=vcTarget();if(!id)return false;const p=MX.slots[id];
+  if(type===0xE0){cancelAnimationFrame(vcSpring.r||0);vcWheelSet(id,Math.round(((d2<<7|d1)-8192)/8192*7),true);return true}   // (a controller's bend springs back itself)
+  if(type===0x90&&d2>0){const j=d1-VC_KEY0;if(j>=0&&j<vcChops(p).length){vcKey(id,j,{timeStamp:performance.now()},'m:'+d1);return true}}
+  if(type===0x80||type===0x90&&d2===0){if(MX.vcHeld&&MX.vcHeld.has('m:'+d1)){vcRelease('m:'+d1);return true}}return false}
+ function skipRow(id,p,{open,name,die,more,shut}){if(skIsVC(p))return vcRow(id,p,{open,name,die,more,shut});const n=p.n||1,res=p.res||16,cyc=n*res,L_=p.loops||[],seq=p.seq||[],run=skRun(p.run),dens=skDens(p.density),from=skFrom(p.from),mn=MX.skMenu&&MX.skMenu.id===id&&L_[MX.skMenu.j]?MX.skMenu.j:null,recut=L_.filter(l=>skOrder(p,l)).length,sel=skSel(id);
   const sm=`<span class="trgroup trsm"><button class="tbtn${p.solo?' on':''}" data-mxsolo="${id}" title="solo (⌘-click to add)">S</button><button class="tbtn${p.mute?' on':''}" data-mxmute="${id}" title="mute">M</button></span>`;
   const history=`<button class="tbtn" data-mxhist="${id}:-1" title="back to the previous layers" ${(MX.hpos[id]??-1)>0?'':'disabled'}>↶</button>
     <button class="tbtn" data-mxhist="${id}:1" title="forward again" ${(MX.hpos[id]??-1)<(MX.hist[id]||[]).length-1?'':'disabled'}>↷</button>`;
   const hops=seq.reduce((a,j,i)=>a+(j>=0&&j!==(i?seq[i-1]:seq[cyc-1])?1:0),0),rests=seq.filter(j=>j<0).length;
   const sub=p._loading?'rendering…':L_.length?`${L_.length} layer${L_.length===1?'':'s'} · ${hops} hop${hops===1?'':'s'}${rests?` · ${rests} rest${rests===1?'':'s'}`:''}${recut?` · ${recut} layer${recut===1?'':'s'} re-cut`:''}${TR.speedOf(p)!==1?` · ${TR.speedText(TR.speedOf(p))}`:''}${from==='vocals'&&mdCount(p)?` · ${mdCount(p)} note${mdCount(p)===1?'':'s'}`:''}`:'no layers: the die deals them';
   const src=`<div class="mxsrc trsrc" title="hops between drum layers, a step at a time: each step plays its layer from that step's own place · ${sub}"><span class="sub">${sub}</span></div>`;
-  const settings=`<select data-sklen="${id}" aria-label="Length" title="length: how many bars each layer is cut to from its song, and how long the sequence runs (a longer one repeats the steps, a shorter one cuts them; the density and run stay)">${[1,2,4,8,16].map(l=>`<option value="${l}" ${n===l?'selected':''}>${l} bar${l===1?'':'s'}</option>`).join('')}</select>
+  const settings=`${skNum('sklen',id,'Length',[1,2,4,8,16].map(l=>[l,`${l} bar${l===1?'':'s'}`]),n,'length: how many bars each layer is cut to from its song, and how long the sequence runs (a longer one repeats the steps, a shorter one cuts them; the density and run stay)',1)}
     <select data-skfrom="${id}" title="the stem its layers are: changing it deals new ones, the sequence stays">${SK_FROMS.map(x=>`<option value="${x}" ${from===x?'selected':''}>${ICON[skStem(x)]} ${skFromName(x)}</option>`).join('')}</select>
-    <select data-skcount="${id}" title="how many layers it hops between (more: dealt now; fewer: the last ones go, their steps to the rest)">${[1,2,3,4,5,6,7,8].map(c=>`<option value="${c}" ${(L_.length||4)===c?'selected':''}>${c} layer${c===1?'':'s'}</option>`).join('')}</select>
-    <select data-skres="${id}" title="step size: how often it can hop">${[[8,'1/8'],[16,'1/16'],[32,'1/32']].map(([v,l])=>`<option value="${v}" ${res===v?'selected':''}>${l}</option>`).join('')}</select>`;
-  const dsl=`<label class="skdens" title="how much of the cycle plays: down, whole runs become rests; up, rests fill with a layer"><span class="mxlab">density</span><input type="range" min="0" max="1" step="0.05" value="${dens}" data-skdens="${id}" aria-label="Density"><output>${Math.round(dens*100)}%</output></label>`;
-  const rnd=`<span class="trgroup skrun" title="a run: how many steps randomize stays on one layer, at least and at most"><span class="mxlab">run</span><input type="number" min="1" max="64" value="${run[0]}" data-skrun="${id}:0" aria-label="Shortest run, in steps">–<input type="number" min="1" max="64" value="${run[1]}" data-skrun="${id}:1" aria-label="Longest run, in steps"></span><button type="button" class="tbtn trfine" data-skrand="${id}" title="a new sequence: runs of ${run[0]===run[1]?run[0]:run[0]+' to '+run[1]} step${run[1]===1?'':'s'} on one layer, ${Math.round(dens*100)}% of the cycle playing">randomize</button>`;
+    ${skNum('skcount',id,'Layers',[1,2,3,4,5,6,7,8].map(c=>[c,`${c} layer${c===1?'':'s'}`]),L_.length||4,'how many layers it hops between (more: dealt now; fewer: the last ones go, their steps to the rest)',4)}
+    ${skNum('skres',id,'Step',[[8,'1/8'],[16,'1/16'],[32,'1/32']],res,'step size: how often it can hop',16)}`;
+  const dsl=TR.num(id,'skdens','density')+TR.num(id,'tenv','transients');
+  const rnd=`<span class="trgroup skrun" title="a run: how many steps randomize stays on one layer, at least and at most"><span class="mxlab">run</span>${TR.num(id,'skrun0','')}–${TR.num(id,'skrun1','')}</span>${TR.num(id,'vcacc','Accent')}<button type="button" class="tbtn trfine" data-skrand="${id}" title="a new sequence, about one hit in three accented: runs of ${run[0]===run[1]?run[0]:run[0]+' to '+run[1]} step${run[1]===1?'':'s'} on one layer, ${Math.round(dens*100)}% of the cycle playing">randomize</button>`;
   const mix=`<input type="range" min="-24" max="6" step="0.5" value="${p.db||0}" data-mxdb="${id}" aria-label="Volume" title="${dbv(p.db)} · double-click for 0 dB">`;
-  const rowHTML=(l,j,o)=>`<div class="mxskr"><b class="mxskl" title="${esc(l.artist||'')} — ${esc(l.title||'')}${l._err?' · failed: '+esc(l._err):''}"><button type="button" class="skdie" data-skdie="${id}:${j}" aria-label="New layer for this row" title="another ${skFromName(from)} layer for this row (the others stay)" ${p.lock?'disabled':''}>${TR.DIE}</button><button type="button" class="skname${mn===j?' on':''}" data-skmenu="${id}:${j}" aria-haspopup="menu" aria-expanded="${mn===j}" title="its chops: shuffle them, or the song's order">${esc(l.artist||'')}${l.artist&&l.title?' — ':''}${esc(l.title||'')}</button><button type="button" class="skx" data-skx="${id}:${j}" aria-label="Take this layer out" title="take this layer out: its steps go to the others" ${L_.length<2?'disabled':''}>×</button></b><div class="mxsks" style="--n:${cyc}"><canvas class="mxskw" data-skwave="${id}:${j}"></canvas>${Array.from({length:cyc},(_,k)=>`<i class="mxskc${seq[k]===j?' on':''}${sel.has(k)&&seq[k]===j?' sel':''}${o&&o[k]!==k?' mv':''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skcell="${id}:${j}:${k}" title="${skTip(res,k)}${seq[k]===j&&o&&o[k]!==k?(o[k]<0?' · plays nothing here':' · plays its '+skTip(res,o[k])):''}${seq[k]===j?' · this loop':''}"></i>`).join('')}</div></div>`;
-  const menu=mn==null?'':`<div class="trmenu skmenu" role="menu" style="top:${4+(mn+1)*23}px"><button type="button" role="menuitem" data-skshuf="${id}:${mn}">Shuffle its chops</button><button type="button" role="menuitem" data-skorder="${id}:${mn}" ${skOrder(p,L_[mn])?'':'disabled'}>Song's order</button></div>`;
-  const lane=`<div class="mxsklane" data-sklane="${id}" tabindex="0" aria-label="Step Slicer steps" title="each lit step is a piece of its layer's audio · click a step: that layer plays there · drag a step: its sound goes with it (to another layer: that layer's own) · ⌥-drag or ⌘D: a copy · double-click, Backspace: take it out · ⇧-click, a drag across empty steps: more of them · a layer's name: shuffle its chops${from==='vocals'?' · moving or randomizing chops changes what is sung, not the melody; a note\'s chances vary the tune each pass, never the audio':''}">${L_.length?L_.map((l,j)=>rowHTML(l,j,skOrder(p,l))).join(''):'<span class="sub">no layers yet: the die deals them</span>'}${menu}${L_.length?`<i class="mxrkph" data-rkph="${id}" style="--o:113px"></i>`:''}</div>${from==='vocals'&&L_.length?mdStripHTML(id,p):''}`;
+  // a lit step on an empty chop (one put there by hand: randomize, shuffle and deals never light one) is drawn hollow
+  const mtOf=(l,j,o)=>{const em=skEmpty(p,l);return k=>seq[k]===j&&!!em&&!((o?o[k]:k)>=0&&!em[o?o[k]:k])};
+  // a lit step's marks (as .mv's dot): dimmed by its chance; its passes (a/b, F the fill, ¬F not the fill), stutter ⁞,
+  // reverse ◂ and ♯ for a melody note with alternatives (its note's name where there is room), each with its rule in the
+  // tooltip. A melody longer than the cycle widens the lane to its length (Ls steps, zoomed out): the cycle repeats,
+  // ghosted (rep), under the melody's own steps
+  const C_=skCond(p)||[],PS=skPsteps(p),Ls=skLaneBars(p)*res,P_=from==='vocals'?skPitch(p)||[]:[],K_=P_.length?mdKey():null,room=Ls<=32,pc=w=>Math.round(w*100)+'%';
+  const vm=k=>{const c=C_[k%cyc],st=P_.length?P_[k%PS]:null;let m='',tip='',sty='',nm='';
+   if(c){if(c.sw){sty=`--cw:${1-c.sw}`;if(Array.isArray(c.sab))m+=c.sab[0]+'/'+c.sab[1];tip+=` · another layer plays it ${pc(c.sw)} of ${Array.isArray(c.sab)?`loop ${c.sab[0]} of every ${c.sab[1]}`:'loops'}`}
+    if(c.w!==undefined&&c.w<1){sty=`--cw:${c.w}`;tip+=` · plays ${pc(c.w)} of passes, else another layer that sounds here`}
+    if(Array.isArray(c.ab)){m+=c.ab[0]+'/'+c.ab[1];tip+=` · plays pass ${c.ab[0]} of every ${c.ab[1]}, else another layer`}else if(c.ab==='fill'){m+='F';tip+=' · plays only on the fill pass, else another layer'}else if(c.ab==='nofill'){m+='¬F';tip+=' · plays on every pass but the fill'}
+    for(const x of (window.SLICETUNE?SLICETUNE.fxList(c):[])){const ch=x.fw!==undefined&&x.fw<1?' on '+pc(x.fw)+' of the passes it plays':'';if(x.fx==='stutter'){m+='⁞';tip+=` · stutters ×${x.fxn||4}${ch}`}else if(x.fx==='reverse'){m+='◂';tip+=` · reversed${ch}`}else if(x.fx==='repeat'){m+='»';tip+=` · plays again on the step after it when that one rests${ch}`}}}
+   if(st){if(st.alts&&st.alts.length){m+='♯';tip+=` · sings ${mdName(st.n,K_)} or ${st.alts.map(a=>mdName(a.n,K_)).join(', ')}, drawn each pass`}else tip+=` · sings ${mdName(st.n,K_)}`;if(room)nm=mdName(st.n,K_);else if(!(st.alts&&st.alts.length))m+='·'}   // (no room for its name: a dot)
+   return {cls:sty?' cw':'',sty:sty?` style="${sty}"`:'',tip,html:(m?`<b class="skm">${m}</b>`:'')+(nm?`<b class="skn">${esc(nm)}</b>`:'')}};
+  const rowHTML=(l,j,o,mt=mtOf(l,j,o))=>`<div class="mxskr"><b class="mxskl" title="${esc(l.artist||'')} — ${esc(l.title||'')}${l._err?' · failed: '+esc(l._err):''}"><button type="button" class="skdie" data-skdie="${id}:${j}" aria-label="New layer for this row" title="another ${skFromName(from)} layer for this row (the others stay)" ${p.lock?'disabled':''}>${TR.DIE}</button><button type="button" class="skname${mn===j?' on':''}" data-skmenu="${id}:${j}" aria-haspopup="menu" aria-expanded="${mn===j}" title="its chops: shuffle them, or the song's order">${esc(l.artist||'')}${l.artist&&l.title?' — ':''}${esc(l.title||'')}</button><button type="button" class="skx" data-skx="${id}:${j}" aria-label="Take this layer out" title="take this layer out: its steps go to the others" ${L_.length<2?'disabled':''}>×</button></b><div class="mxsks" style="--n:${Ls}"><canvas class="mxskw" data-skwave="${id}:${j}"${Ls>cyc?` style="width:${(100*cyc/Ls).toFixed(3)}%"`:''}></canvas>${Array.from({length:Ls},(_,k)=>{const on=seq[k%cyc]===j,V=on?vm(k):null;return k<cyc?`<i class="mxskc${on?' on':''}${sel.has(k)&&on?' sel':''}${o&&o[k]!==k?' mv':''}${mt(k)?' mt':''}${V?V.cls:''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skcell="${id}:${j}:${k}"${V?V.sty:''} title="${skTip(res,k)}${on&&o&&o[k]!==k?(o[k]<0?' · plays nothing here':' · plays its '+skTip(res,o[k])):''}${mt(k)&&!(o&&o[k]<0)?' · nothing sounds here':''}${on?' · this loop':''}${V?V.tip:''}">${V?V.html:''}</i>`
+   :`<i class="mxskc rep${on?' on':''}${sel.has(k)&&on?' sel':''}${V?V.cls:''}${k%res===0?' b':k%(res/4)===0?' q':''}" data-skrep="${id}:${j}:${k}"${V?V.sty:''} title="${skTip(res,k)} · the cycle again, under the melody's own step (click: select it for the Pitch editor)${V?V.tip:''}">${V?V.html:''}</i>`}).join('')}</div></div>`;
+  const use=mn!=null&&MX.skMenu.use,bns=use?(lyS().list||[]).filter(x=>x.part&&x.part.bounce):[];
+  const menu=mn==null?'':`<div class="trmenu skmenu" role="menu" style="top:${4+(mn+1)*23}px${use?';width:240px;max-height:220px;overflow:auto':''}">${use?(bns.length?bns.map(x=>`<button type="button" role="menuitem" data-skpick="${id}:${mn}:${x.id}" title="${esc(x.source)}">${esc(x.name||x.source||'bounce')} <span class="sub">${esc(TR.name(x.role))}</span></button>`).join(''):'<span class="sub">no bounced layers yet: ⋯ Bounce to a layer, on a Step Slicer, makes one</span>'):`<button type="button" role="menuitem" data-skshuf="${id}:${mn}">Shuffle its chops</button><button type="button" role="menuitem" data-skorder="${id}:${mn}" ${skOrder(p,L_[mn])?'':'disabled'}>Song's order</button><button type="button" role="menuitem" data-skuse="${id}:${mn}" title="play one of your bounced layers (Layers) in this row">Use a bounce…</button>`}</div>`;
+  const lane=`<div class="mxsklane" data-sklane="${id}" tabindex="0" aria-label="Step Slicer steps" title="each lit step is a piece of its layer's audio · click a step: that layer plays there · drag a step: its sound goes with it (to another layer: that layer's own) · ⌥-drag or ⌘D: a copy · double-click, Backspace: take it out · ⇧-click, a drag across empty steps: more of them · a layer's name: shuffle its chops${from==='vocals'?' · moving or randomizing chops changes what is sung, not the melody; a note\'s chances vary the tune each pass, never the audio':''}">${L_.length?L_.map((l,j)=>rowHTML(l,j,skOrder(p,l))).join(''):'<span class="sub">no layers yet: the die deals them</span>'}${menu}${L_.length?`<i class="mxrkph" data-rkph="${id}" style="--o:113px"></i>`:''}</div>`;
   return `${open}<div class="trh">${name}${sm}<span class="trgroup trpick">${die}${history}</span>${src}${rateHTML(id,p)}<div class="trbars">${settings}</div><span class="trgroup">${dsl+rnd}</span><span class="trgroup">${mix}</span>${more}${shut}</div>${lane}${TR.actions(id)}${TR.dock(id)}</div>${BLEND.cpHTML(id)}`}
  // each loop's picture under its steps (drawn after the mixer is, as the rack's pad pictures are)
  function skipWaves(){const colOf=c=>{const row=c.closest('[data-mxrow]');return (row&&getComputedStyle(row).getPropertyValue('--trcol').trim())||'#d96c6c'};
-  document.querySelectorAll('canvas[data-skwave]').forEach(c=>{const [id,j]=c.dataset.skwave.split(':'),p=MX.slots[id],l=p?.loops?.[+j];if(!l||!l._buf)return;skWave(c,skBuf(p,l),colOf(c))});mdDrawAll()}
- function skWave(canvas,buf,col){const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);const g=canvas.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
-  const a=buf.getChannelData(0),i0=0,step=a.length/w,peaks=new Float32Array(w);let max=0;
-  for(let x=0;x<w;x++){const end=i0+Math.floor((x+1)*step);for(let i=i0+Math.floor(x*step);i<end;i+=3)peaks[x]=Math.max(peaks[x],Math.abs(a[i]));max=Math.max(max,peaks[x])}
+  document.querySelectorAll('canvas[data-skwave]').forEach(c=>{const [id,j]=c.dataset.skwave.split(':'),p=MX.slots[id],l=p?.loops?.[+j];if(!l||!l._buf)return;skWave(c,skBuf(p,l),colOf(c))});
+  document.querySelectorAll('canvas[data-vccanvas]').forEach(c=>{const p=MX.slots[c.dataset.vccanvas];if(p&&p._vm&&p._vm.buf){const v=vcView(p);skWave(c,p._vm.buf,'rgba(230,232,236,.82)',v.s,v.s+1/v.z)}});vcPickPaint()}  // (the chopper's joined vocal)
+ function skWave(canvas,buf,col,f0,f1){const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);const g=canvas.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+  const a=buf.getChannelData(0),i0=Math.floor((f0||0)*a.length),step=((f1==null?1:f1)-(f0||0))*a.length/w,peaks=new Float32Array(w),sk=Math.max(1,Math.floor(step/400));let max=0;   // (f0..f1: the part in view; the loudest of the whole for the scale)
+  for(let x=0;x<w;x++){const end=Math.min(a.length,i0+Math.floor((x+1)*step));for(let i=i0+Math.floor(x*step);i<end;i+=sk)peaks[x]=Math.max(peaks[x],Math.abs(a[i]));max=Math.max(max,peaks[x])}
+  if(f0||f1!=null&&f1<1){const M=buf._vcMax||(buf._vcMax=(()=>{let m=0;for(let i=0;i<a.length;i+=7)m=Math.max(m,Math.abs(a[i]));return m})());max=M||max}
   g.fillStyle=col;for(let x=0;x<w;x++){const amp=Math.max(1,peaks[x]/(max||1)*h);g.fillRect(x,(h-amp)/2,1,amp)}}
- // ---------- the melody strip: on a vocals slicer, one strip under the layer rows where its melody (p.pitch, the
- // drawn Tune: skPitch) is painted like an envelope, its steps the lane's. Painting takes each step crossed to the
- // key's note under the pointer (⌥: any semitone); double-click a note: sung as it is again; scroll on a note: a scale
- // degree (the selected ones together); the jump between two notes dragged sideways: a glide over that many steps
- // (back, or a double-click on the slope: hard again). Focused: ←→ move the selected notes, ↑↓ a degree, ⌘D a copy
- // after them, Backspace out. Drawn: the notes in the track's colour (fainter under 100% chance), slopes for glides,
- // gaps where it is sung as is, the voice's own pitch (whichever layer plays each step, in its register) faint
- // behind, the playhead through it. Chances, the glide as a number and the formants: the track's Pitch editor (mdHTML)
+ // ---------- a vocals slicer's melody (p.pitch, the Tune: skPitch), edited in its Pitch editor (mdHTML) for the steps
+ // selected in the lane (a melody longer than the cycle: its own steps in the lane's repeats), written by Auto or by a
+ // recording of the Pitch knob (mdRecTick); its notes are marked on the lit steps (skipRow). The key's notes and names:
  var MD_SCALES={major:[0,2,4,5,7,9,11],minor:[0,2,3,5,7,8,10]},MD_SHARP=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'],MD_FLAT=['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];
  function mdKey(){const k=String(skKey()||'').trim(),m=/^([A-Ga-g])([#b♯♭]?)\s*(.*)$/.exec(k);if(!m)return {root:null,minor:false,name:'no key',flat:false};
   const root=window.SLICETUNE?window.SLICETUNE.rootOf(k):null,rest=m[3].toLowerCase(),minor=(rest==='m'||rest.startsWith('min'))&&!rest.startsWith('maj');
@@ -7784,123 +8673,222 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function mdSnap(nf,K,any){if(any||K.root==null)return Math.round(nf);let best=null;for(let n=Math.floor(nf)-2;n<=Math.ceil(nf)+2;n++)if(mdInKey(n,K)&&(best===null||Math.abs(n-nf)<Math.abs(best-nf)))best=n;return best??Math.round(nf)}
  function mdDegree(n,d,K){let m=Math.round(n);if(m!==n&&(d>0?m<n:m>n)&&mdInKey(m,K))return m;for(let i=0;i<12;i++){m+=d;if(mdInKey(m,K))return m}return Math.round(n)+d}
  function mdCount(p){return Array.isArray(p.pitch)?p.pitch.filter(Boolean).length:0}
- function mdSel(id){return MX.mdSel&&MX.mdSel.id===id?MX.mdSel.steps:new Set()}
- function mdSetSel(id,steps){MX.mdSel=steps&&steps.size?{id,steps}:null}
+ function mdSel(id){return skSel(id)}   // (the lane's selection)
+ function mdSetSel(id,steps){skSetSel(id,steps)}
  function mdOK(id,p){return role(id)==='skip'&&!!p?.loops&&skFrom(p.from)==='vocals'}
- function mdStripHTML(id,p){const K=mdKey(),n=mdCount(p);
-  return `<div class="mxskmel" data-mxskmel="${id}"><b class="mxskl mxskml" title="the melody its vocal layers are sung to, in ${esc(K.name)} · paint across it: each step takes the note under the pointer (⌥: any semitone) · double-click a note: sung as it is again · scroll on a note: a scale degree · drag the jump between two notes sideways: a glide · click it, then ←→ ↑↓, ⌘D, Backspace · chances, glide and formants: the Pitch editor">melody · ${esc(K.name)}</b><div class="mxskm" data-skmel="${id}" tabindex="0" role="img" aria-label="Melody, ${n} note${n===1?'':'s'}"><canvas data-skmelc="${id}"></canvas></div><i class="mxrkph" data-rkph="${id}" style="--o:113px"></i></div>`}
- // the notes the strip spans: two octaves round the root, more when the melody goes further
- function mdRange(p){let lo=-12,hi=12;(p.pitch||[]).forEach(st=>{if(!st)return;[st,...(st.alts||[])].forEach(o=>{lo=Math.min(lo,Math.floor(o.n)-1);hi=Math.max(hi,Math.ceil(o.n)+1)})});return {lo,hi}}
- function mdGeo(id,G){const el=document.querySelector(`[data-skmel="${CSS.escape(id)}"]`),p=MX.slots[id];if(!el||!p)return null;const r=el.getBoundingClientRect(),cyc=(p.n||1)*(p.res||16),R=G||mdRange(p),pad=4,h=r.height-2*pad;
-  return {el,p,r,cyc,R,sw:r.width/cyc,y:n=>pad+(R.hi-n)/(R.hi-R.lo)*h,n:y=>R.hi-(y-pad)/h*(R.hi-R.lo),step:x=>Math.max(0,Math.min(cyc-1,Math.floor(x/(r.width/cyc))))}}
- function mdSoon(){if(!MX.mdRaf)MX.mdRaf=requestAnimationFrame(()=>{MX.mdRaf=0;mdDrawAll()})}
- function mdDrawAll(){document.querySelectorAll('[data-skmel]').forEach(el=>mdDraw(el.dataset.skmel))}
- // the melody as it plays without its chances: each step's target and glide, slopes laid out (slicetune slopes)
- function mdLine(p,cyc){const st=p.pitch||[],t=Array.from({length:cyc},(_,s)=>st[s]?st[s].n:null),g=Array.from({length:cyc},(_,s)=>st[s]&&st[s].g||0);
-  return window.SLICETUNE?window.SLICETUNE.slopes(t,g,t[cyc-1]):{tgt:t,glide:g.map(x=>Math.min(1,x))}}
- function mdDraw(id){const G=mdGeo(id,MX.mdDrag&&MX.mdDrag.id===id?MX.mdDrag.R:null);if(!G)return;const {el,p,cyc,sw}=G,c=el.querySelector('canvas'),dpr=devicePixelRatio||1,W=G.r.width,H=G.r.height;if(!W||!H)return;
-  c.width=Math.round(W*dpr);c.height=Math.round(H*dpr);const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
-  const res=p.res||16,K=mdKey(),sel=mdSel(id),row=el.closest('[data-mxrow]'),col=(row&&getComputedStyle(row).getPropertyValue('--trcol').trim())||'#d96c6c';
-  sel.forEach(s=>{g.fillStyle='#7fb0c936';g.fillRect(s*sw,0,sw,H)});
-  for(let s=0;s<=cyc;s++){g.fillStyle=s%res===0?'#ffffff59':s%(res/4)===0?'#ffffff26':'#ffffff0c';g.fillRect(Math.min(W-1,Math.round(s*sw)),0,1,H)}
-  [0,12,-12].forEach(n=>{if(n<G.R.lo||n>G.R.hi)return;g.fillStyle='#ffffff14';g.fillRect(0,Math.round(G.y(n)),W,1)});
-  // the voice's own pitch: each step from the layer that plays it, in that layer's register
-  const T=window.SLICETUNE,root=K.root;if(T&&root!=null)(p.loops||[]).forEach((l,j)=>{if(!(p.seq||[]).includes(j)||!l._buf)return;const ct=skContour(l);if(!ct)return;const o=skOrder(p,l),key=(o?o.join(','):'')+'|'+root;
-   if(!ct.disp||ct.disp.key!==key){if(!ct.m)ct.m=T.prep(ct.hz);ct.disp={key,m:T.reorder(ct.m,ct.hop,l._buf.sampleRate,l._buf.length,o),anc:T.anchor(ct.hz,root)}}
-   const {m,anc}=ct.disp,N=l._buf.length,hs=ct.hop*l._buf.sampleRate;if(anc==null)return;g.strokeStyle='#ffffff38';g.lineWidth=1;
-   for(let s=0;s<cyc;s++){if(p.seq[s]!==j)continue;g.beginPath();let on=false;for(let i=Math.ceil(s*N/cyc/hs);i*hs<(s+1)*N/cyc&&i<m.length;i++){const v=m[i];if(Number.isNaN(v)){on=false;continue}const x=i*hs/N*W,yy=G.y(v-anc);if(on)g.lineTo(x,yy);else g.moveTo(x,yy);on=true}g.stroke()}});
-  // the melody
-  const st=p.pitch||[],ln=mdLine(p,cyc);g.lineWidth=2;g.lineCap='round';
-  for(let s=0;s<cyc;s++){const t=ln.tgt[s];if(t===null||!st[s])continue;const x0=s*sw,x1=x0+sw,prev=s?ln.tgt[s-1]:ln.tgt[cyc-1],gl=ln.glide[s],chance=st[s].w===undefined?1:st[s].w;
-   g.globalAlpha=chance<1?0.45:1;g.strokeStyle=sel.has(s)?'#cfe6f2':col;g.beginPath();
-   if(gl>0&&prev!==null){g.moveTo(x0,G.y(prev));g.lineTo(x0+gl*sw,G.y(t));g.lineTo(x1,G.y(t))}
-   else{if(prev!==null&&s&&ln.tgt[s-1]!==null&&prev!==t){g.moveTo(x0,G.y(prev));g.lineTo(x0,G.y(t))}else g.moveTo(x0,G.y(t));g.lineTo(x1,G.y(t))}
-   g.stroke();(st[s].alts||[]).forEach(a=>{g.globalAlpha=0.5;g.fillStyle=col;g.fillRect(x0+sw*0.3,G.y(a.n)-1,sw*0.4,2)})}
-  g.globalAlpha=1;g.fillStyle='#e8ecef';g.font='600 9px -apple-system,BlinkMacSystemFont,sans-serif';
-  for(let s=0;s<cyc;){if(!st[s]){s++;continue}let e=s+1;while(e<cyc&&st[e]&&st[e].n===st[s].n&&!st[e].g)e++;if((e-s)*sw>=24)g.fillText(mdName(st[s].n,K),s*sw+3,Math.max(9,G.y(ln.tgt[e-1])-4));s=e}}
- // a melody edit: kept (saved, ↶ ↷, the history entry) and drawn
- function mdEdited(id){const p=MX.slots[id];if(!p)return;const t=window.SLICETUNE?window.SLICETUNE.clean(p.pitch,(p.n||1)*(p.res||16)):p.pitch;if(t)p.pitch=t;else delete p.pitch;skChanged(id)}
- function mdPitch(p){const cyc=(p.n||1)*(p.res||16);if(!Array.isArray(p.pitch))p.pitch=[];while(p.pitch.length<cyc)p.pitch.push(null);p.pitch.length=cyc;return p.pitch}
- // the jump at the line before step s (two notes either side, or a slope from it): its glide and how far it can go
- function mdJumpAt(G,x,y){const p=G.p,st=p.pitch||[],ln=mdLine(p,G.cyc);for(let s=1;s<G.cyc;s++){if(!st[s]||!st[s-1])continue;const xb=s*G.sw,gl=st[s].g||0,end=xb+gl*G.sw,a=G.y(st[s-1].n),b=G.y(st[s].n);
-   if(st[s].n===st[s-1].n&&!gl)continue;const lo=Math.min(a,b)-5,hi=Math.max(a,b)+5;if(y<lo||y>hi)continue;if(Math.abs(x-xb)<=5||gl&&x>=xb&&x<=end+5)return {s,xb,max:(()=>{let k=1;while(s+k<G.cyc&&st[s+k]&&st[s+k].n===st[s].n&&!st[s+k].g)k++;return k})()}}return null}
- // a step's note near the pointer (6 px)
- function mdNoteAt(G,x,y){const s=G.step(x),st=(G.p.pitch||[])[s];return st&&Math.abs(G.y(st.n)-y)<=6?s:null}
- // move the selected notes dStep steps (what they land on gives way), or each dDeg scale degrees
- function mdMove(id,dStep,dDeg,any){const p=MX.slots[id],sel=[...mdSel(id)],K=mdKey();if(!p||!sel.length)return;const P=mdPitch(p),cyc=P.length;
-  if(dDeg){sel.forEach(s=>{if(P[s])P[s]=Object.assign({},P[s],{n:any?Math.round(P[s].n)+dDeg:mdDegree(P[s].n,dDeg,K)})});mdEdited(id);return}
-  const lo=Math.min(...sel),hi=Math.max(...sel);dStep=Math.max(-lo,Math.min(cyc-1-hi,dStep));if(!dStep)return;const was=P.slice();sel.forEach(s=>{P[s]=null});sel.forEach(s=>{P[s+dStep]=was[s]});mdSetSel(id,new Set(sel.map(s=>s+dStep)));mdEdited(id)}
- function mdDuplicate(id){const p=MX.slots[id],sel=[...mdSel(id)].sort((a,b)=>a-b);if(!p||!sel.length)return;const P=mdPitch(p),span=sel[sel.length-1]-sel[0]+1,to=sel.map(s=>s+span).filter(t=>t<P.length);if(!to.length)return;
-  sel.forEach(s=>{if(s+span<P.length)P[s+span]=P[s]?JSON.parse(JSON.stringify(P[s])):null});mdSetSel(id,new Set(to));mdEdited(id)}
- {let md=null;
-  const at=(e,G)=>({x:e.clientX-G.r.left,y:e.clientY-G.r.top});
-  const paint=(e)=>{const G=mdGeo(md.id,md.R);if(!G)return;const {x,y}=at(e,G),s=G.step(x),n=mdSnap(G.n(y),mdKey(),e.altKey),P=mdPitch(G.p);
-   const from=md.last??s,d=s>=from?1:-1;for(let k=from;;k+=d){P[k]=Object.assign({},P[k]||{},{n});md.sel.add(k);if(k===s)break}md.last=s;mdSetSel(md.id,md.sel);mdDraw(md.id)};
-  const move=e=>{if(!md||e.pointerId!==md.ptr)return;const G=mdGeo(md.id,md.R);if(!G)return;const {x}=at(e,G);
-   if(md.mode==='glide'){const P=mdPitch(G.p),gl=Math.max(0,Math.min(md.max,Math.round((x-md.xb)/G.sw*4)/4));P[md.s]=Object.assign({},P[md.s]);if(gl)P[md.s].g=gl;else delete P[md.s].g;mdDraw(md.id);md.moved=true;return}
-   if(md.mode==='pick'){if(Math.hypot(e.clientX-md.x0,e.clientY-md.y0)<3)return;md.mode='paint';md.last=null;md.sel=new Set()}
-   md.moved=true;paint(e)};
-  const end=e=>{if(!md||e.pointerId!==md.ptr)return;const d=md;md=null;MX.mdDrag=null;window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);
-   if(d.mode==='pick'){const sel=d.add?new Set(d.before):new Set();if(d.add&&d.before.has(d.s))sel.delete(d.s);else sel.add(d.s);mdSetSel(d.id,sel);if(MX.pr&&MX.pr.id===d.id)draw();else mdDraw(d.id);return}
-   if(d.moved||d.mode==='paint')mdEdited(d.id);else mdDraw(d.id)};
-  L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const el=e.target.closest('[data-skmel]');if(!el)return;const id=el.dataset.skmel,G=mdGeo(id);if(!G)return;e.preventDefault();
-   if(document.activeElement!==el)el.focus({preventScroll:true});const {x,y}=at(e,G),add=e.shiftKey||e.metaKey||e.ctrlKey;
-   md={id,ptr:e.pointerId,x0:e.clientX,y0:e.clientY,R:G.R,moved:false,add,before:new Set(mdSel(id)),sel:new Set(add?mdSel(id):[]),last:null};MX.mdDrag=md;
-   const j=mdJumpAt(G,x,y),s=mdNoteAt(G,x,y);
-   if(j&&!add){Object.assign(md,{mode:'glide',s:j.s,xb:j.xb,max:j.max})}
-   else if(s!=null){Object.assign(md,{mode:'pick',s})}
-   else{md.mode='paint';paint(e)}
-   window.addEventListener('pointermove',move);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)});
-  // the pointer over the strip: a jump or a slope can be dragged sideways
-  L.addEventListener('pointermove',e=>{if(md||!e.target.closest)return;const el=e.target.closest('[data-skmel]');if(!el)return;const G=mdGeo(el.dataset.skmel);if(!G)return;const {x,y}=at(e,G);el.style.cursor=mdJumpAt(G,x,y)?'ew-resize':mdNoteAt(G,x,y)!=null?'pointer':'crosshair'});
-  L.addEventListener('dblclick',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-skmel]');if(!el)return;const id=el.dataset.skmel,G=mdGeo(id);if(!G)return;e.preventDefault();const {x,y}=at(e,G),P=mdPitch(G.p);
-   const j=mdJumpAt(G,x,y);if(j&&P[j.s]&&P[j.s].g&&x>j.xb+2){P[j.s]=Object.assign({},P[j.s]);delete P[j.s].g;mdEdited(id);return}   // (a double-click on a slope: hard again)
-   const s=mdNoteAt(G,x,y)??G.step(x);if(P[s]){P[s]=null;const sel=mdSel(id);sel.delete(s);mdSetSel(id,sel);mdEdited(id)}});
-  L.addEventListener('wheel',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-skmel]');if(!el)return;const id=el.dataset.skmel,G=mdGeo(id);if(!G)return;const {x,y}=at(e,G),s=mdNoteAt(G,x,y);if(s==null)return;e.preventDefault();
-   const sel=mdSel(id);if(!sel.has(s))mdSetSel(id,new Set([s]));const t=MX.mdWheel=(MX.mdWheel||0)+e.deltaY;if(Math.abs(t)<20)return;MX.mdWheel=0;mdMove(id,0,t<0?1:-1,e.altKey)},{passive:false});
-  L.addEventListener('keydown',e=>{if(st.tab!=='M'||!e.target.closest)return;const el=e.target.closest('[data-skmel]');if(!el)return;const id=el.dataset.skmel,p=MX.slots[id];if(!p)return;const sel=mdSel(id),stop=()=>{e.preventDefault();e.stopPropagation()};
-   if(e.key==='Escape'){mdSetSel(id,null);mdDraw(id);stop();return}
-   if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&e.key.toLowerCase()==='d'){mdDuplicate(id);stop();return}
-   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a'){mdSetSel(id,new Set((p.pitch||[]).map((x,s)=>x?s:-1).filter(s=>s>=0)));mdDraw(id);stop();return}
-   if(e.key==='Backspace'||e.key==='Delete'){if(sel.size){const P=mdPitch(p);sel.forEach(s=>{P[s]=null});mdSetSel(id,null);mdEdited(id)}stop();return}
-   const ds=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0,dd=e.key==='ArrowUp'?1:e.key==='ArrowDown'?-1:0;
-   if((ds||dd)&&!e.metaKey&&!e.ctrlKey){if(sel.size)mdMove(id,ds,dd,e.altKey);stop()}});
- }
- // the Pitch editor of a vocals slicer: the selected notes (Note, Glide, their chances and alternatives), a new draw of
- // the chances, and the formants (Keep: the voice's own character; Move: tape-style)
- function mdHTML(id){const p=MX.slots[id];if(!p)return'';const K=mdKey(),sel=[...mdSel(id)].sort((a,b)=>a-b),P=p.pitch||[],first=sel.map(s=>P[s]).find(Boolean),cyc=(p.n||1)*(p.res||16),fm=p.formant==='move'?'move':'keep',res=p.res||16;
-  const noteOpts=v=>{let o='';for(let n=Math.min(-12,Math.floor(v??0));n<=Math.max(19,Math.ceil(v??0));n++)if(mdInKey(n,K)||n===Math.round(v??0))o+=`<option value="${n}" ${Math.round(v??NaN)===n?'selected':''}>${esc(mdName(n,K))} (${n>0?'+':''}${n})</option>`;return o};
+ // a melody edit: kept (saved, ↶ ↷, the history entry) and drawn; the melody as an array of its own length (skPsteps)
+ function mdEdited(id){const p=MX.slots[id];if(!p)return;const t=window.SLICETUNE?window.SLICETUNE.clean(p.pitch,skPsteps(p)):p.pitch;if(t)p.pitch=t;else delete p.pitch;skChanged(id)}
+ function mdPitch(p){const cyc=skPsteps(p);if(!Array.isArray(p.pitch))p.pitch=[];while(p.pitch.length<cyc)p.pitch.push(null);p.pitch.length=cyc;return p.pitch}
+ // the Pitch editor of a vocals slicer: the notes of the steps selected in the lane (Note, Glide, their chances and
+ // alternatives); Auto (each lit step its sung note and Notes-1 others in the key within Range, sharing Chance); the
+ // Pitch knob and ● Record (mdRecTick) and the melody's own length; the formants (Keep: the voice's own character;
+ // Move: tape-style). Its die went to the Variations editor: one seed draws every pass
+ function mdAutoOf(){return MX.mdAuto||(MX.mdAuto={range:5,notes:3,chance:50})}
+ function mdKnobOf(){return MX.mdKn||(MX.mdKn={n:0,raw:0,held:false,until:0})}
+ function mdHTML(id){const p=MX.slots[id];if(!p)return'';const K=mdKey(),PS=skPsteps(p),sel=[...mdSel(id)].filter(s=>s<PS).sort((a,b)=>a-b),P=p.pitch||[],first=sel.map(s=>P[s]).find(Boolean),fm=p.formant!=='keep',R=MX.mdRec&&MX.mdRec.id===id;
+  (p.loops||[]).forEach(l=>{if(l._buf)skContour(l)});   // (the voices' pitch asked for as the editor opens: Auto needs it)
+  const device=(key,body,on=true)=>`<div class="trdev${on?'':' mxoff'}" data-dev="${key}">${body}</div>`,num=(key,label)=>TR.num(id,key,label);
+  const vc=skIsVC(p),noteOpts=(v,sung)=>{let o=sung?`<option value="" ${v==null?'selected':''}>${vc&&vcTuneOn(p)?'in key':'as sung'}</option>`:'';for(let n=Math.min(-12,Math.floor(v??0));n<=Math.max(19,Math.ceil(v??0));n++)if(mdInKey(n,K)||n===Math.round(v??0))o+=`<option value="${n}" ${Math.round(v??NaN)===n?'selected':''}>${esc(mdName(n,K))} (${n>0?'+':''}${n})</option>`;return o};
   const pct=w=>Math.round((w===undefined?1:w)*100),opts=first?[first,...(first.alts||[])]:[],tot=opts.reduce((a,o)=>a+(o.w===undefined?1:o.w),0);
-  const chip=(o,k)=>`<span class="mdchip"><select data-mdalt="${k}" aria-label="${k?'Alternative note':'Note'}">${noteOpts(o.n)}</select><input type="number" min="0" max="100" step="5" value="${pct(o.w)}" data-mdw="${k}" aria-label="Chance, %" title="how often it is sung, in %"><span class="sub">%</span>${k?`<button type="button" class="tbtn" data-mdaltx="${k}" aria-label="Take this note out" title="take this alternative out">×</button>`:''}</span>`;
-  const where=s=>`${Math.floor(s/res)+1}.${Math.floor(s%res/(res/4))+1}${s%(res/4)?'.'+(s%(res/4)+1):''}`;
-  return `<div class="mxfind mxprm mdock" aria-label="Melody"><b>Melody · ${esc(K.name)}${sel.length?` <span class="sub">${sel.length===1?'step '+where(sel[0]):sel.length+' notes selected'}</span>`:''}</b>
-   <span class="trpitchpurpose">Its vocal layers are sung to the melody drawn under them, each in its own register.</span>
-   ${first?`<span class="mxlab">Note</span>${chip(first,0)}<span class="mxlab">Glide</span><input type="number" class="mxwarpn" min="0" max="${Math.min(64,cyc)}" step="0.25" value="${first.g||0}" data-mdglide="1" aria-label="Glide, in steps" title="how many steps it slides in from the note before (0: a hard step)"><span class="sub">steps</span>
-   <span class="mdalts"><span class="mxlab">Or</span>${(first.alts||[]).map((o,k)=>chip(o,k+1)).join('')}<button type="button" class="tbtn" data-mdaltadd="1" title="another note this step can sing, each pass drawn by the chances">+ note</button></span>
-   <span class="sub">${tot<1?`sung as it is ${Math.round((1-tot)*100)}% of passes`:tot>1?'chances shared out':''}</span>
-   <button type="button" class="tbtn" data-mdclear="1" title="the selected steps sung as they are">clear</button>`:`<span class="sub">${mdCount(p)?'Click notes in the melody strip to edit them.':'Paint a melody in the strip under the layers.'}</span>`}
-   <button type="button" class="tbtn trdie" data-mddie="1" aria-label="New draw" title="a new draw of the notes' chances, pass by pass (the audio stays)">${TR.DIE}</button>
-   <span class="trgroup" role="group" aria-label="Formants"><span class="mxlab">Formants</span><button type="button" class="tbtn${fm==='keep'?' on':''}" data-mdfmt="keep" aria-pressed="${fm==='keep'}" title="the voice keeps its own character as its pitch moves">Keep</button><button type="button" class="tbtn${fm==='move'?' on':''}" data-mdfmt="move" aria-pressed="${fm==='move'}" title="tape-style: the voice's character moves with its pitch">Move</button></span></div>`}
- {const sel=()=>{const M=MX.pr;if(!M||!M.melody)return null;const p=MX.slots[M.id];return p?{id:M.id,p,steps:[...mdSel(M.id)].filter(s=>(p.pitch||[])[s])}:null};
+  const chip=(o,k)=>`<span class="mdchip"><select data-mdalt="${k}" aria-label="${k?'Alternative note':'Note'}" title="${k?'another note this step can sing, drawn each pass by the chances':`the note the selected steps sing, in ${esc(K.name)}, each voice in its own register${tot<1&&first?` (sung as it is ${Math.round((1-tot)*100)}% of passes)`:''}`}">${noteOpts(o?o.n:null,!k)}</select>${o?`<input type="number" min="0" max="100" step="5" value="${pct(o.w)}" data-mdw="${k}" aria-label="Chance, %" title="how often it is sung, in %">`:''}${k?`<button type="button" class="tbtn" data-mdaltx="${k}" aria-label="Take this note out" title="take this alternative out">×</button>`:''}</span>`;
+  const rec=device('rec',`<button type="button" class="trtoggle mdrec" data-mdrec="${id}"${skIsVC(p)&&!VC_RECORD?' hidden':''} aria-pressed="${!!R}" title="record while it plays: the chops you play go on the nearest step, the wheel's moves into its own line over the loops (past the cycle it grows by whole cycles, up to 16 bars); one take, one step to undo">Record</button>${num('mdplen','Length')}`,!!R);   // (the wheel that Record writes is on the track, beside its waveform)
+  const note=device('note',`<b class="trfxlabel" title="the steps selected in the lane">Note${sel.length?' · '+sel.length:''}</b>${sel.length?chip(first,0)+(first?num('mdglide','Glide')+`<span class="mdalts">${(first.alts||[]).map((o,k)=>chip(o,k+1)).join('')}<button type="button" class="tbtn" data-mdaltadd="1" title="another note these steps can sing, each pass drawn by the chances">+ note</button></span>`:''):''}`,sel.length>0);
+  const auto=device('auto',`<b class="trfxlabel">Auto</b>${num('mdrange','Range')}${num('mdnotes','Notes')}${num('mdchance','Chance')}<button type="button" class="tbtn" data-mdauto="${id}" title="each lit step its sung note (in the key) and the other Notes within the Range, sung the Chance of passes between them: one step to undo">Auto</button>`);
+  const fmt=device('fmt',`<label class="rvtype" title="how the voice sounds when its pitch moves: it shifts with it, tape-style (higher is chipmunky), or keeps its own tone (the wheel's bend shifts it either way)">Voice<select data-mdvoice="${id}" aria-label="Voice">${[['move','shifts with pitch (chipmunk)'],['keep','keeps its tone']].map(([v,l])=>`<option value="${v}"${(fm?'move':'keep')===v?' selected':''}>${l}</option>`).join('')}</select></label>`);   // (words: a menu)
+  const cn=skIsVC(p)?device('cnotes',`<label class="rvtype" title="the notes the chops sing: spread across the key (root, third and fifth first, so neighbouring keys differ: playable as a melody), or each its own sung note, in the key · drag a chop's key in the roll up or down for another note">Chop notes<select data-mdcmode="${id}" aria-label="Chop notes">${[['spread','spread across the key'],['sung','as sung']].map(([v,l])=>`<option value="${v}"${(p.cmode==='sung'?'sung':'spread')===v?' selected':''}>${l}</option>`).join('')}</select></label>`):'';   // (words: a menu)
+  if(vc){const sel=(k,l,t,opts,cur)=>`<label class="rvtype" title="${t}">${l}<select data-${k}="${id}" aria-label="${l}">${opts.map(([v,x])=>`<option value="${v}"${cur===v?' selected':''}>${x}</option>`).join('')}</select></label>`;
+   const tc=TR.tuneCard(id,p,vcTuneOn(p),{title:'every chop sung on its note in the key (the wheel’s moves too): Strength, how far (0: as sung; under 100 %, that share of the way, keeping its own movement); Glide, how fast the wheel’s steps slide (0: hard steps)',
+    extra:`${TR.num(id,'vctrans','Transpose')}<span class="sub" title="the key it tunes to: the mix's">in ${esc(mdKey().name)}, the mix's key</span>${sel('mdvoice','Voice','how the voice sounds when its pitch moves: it shifts with it, tape-style (higher is chipmunky), or keeps its own tone (the wheel’s bend shifts it either way)',[['move','shifts with pitch (chipmunk)'],['keep','keeps its tone']],fm?'move':'keep')}${sel('mdcmode','Chop notes','the notes the chops sing: spread across the key (root, third and fifth first, neighbouring keys apart: playable as a melody), or each its own sung note, in the key · drag a chop’s key in the roll up or down for another note',[['spread','spread across the key'],['sung','as sung']],p.cmode==='sung'?'sung':'spread')}`});
+   return `<div class="trfxrail mdock" aria-label="Melody">${rec}${note}${auto}${tc}</div>`}   // (words: menus; numbers drag)
+  return `<div class="trfxrail mdock" aria-label="Melody">${rec}${note}${auto}${cn}${fmt}</div>`}
+ // the Pitch editor's numbers (TR.num): the knob (its key's note; ⌥ any semitone; MIDI pknob turns it too), the melody's
+ // length (what a take grew), the selection's glide, and Auto's Range, Notes and Chance (this session's)
+ TR.P.mdplen={min:0,max:4,step:1,def:0,unit:'',after:'skip',fmt:v=>`${SK_PLENS[v]} bar${SK_PLENS[v]===1?'':'s'}`,tip:'the melody\'s own length: it runs round this many bars while the chops cycle (longer: the lane zooms out to show it); a recording past its end grows it',get:p=>SK_PLENS.indexOf(skPlen(p)),put:(p,id,v)=>{if(mdSetPlen(p,SK_PLENS[v]))mdEdited(id)}};
+ TR.P.mdglide={min:0,max:16,step:0.25,def:0,unit:'',after:'skip',fmt:v=>v?`${v} step${v===1?'':'s'}`:'hard',tip:'how many steps the selected notes slide in from the note before (0: a hard step)',get:(p,id)=>{const f=[...mdSel(id)].map(s=>(p.pitch||[])[s]).find(Boolean);return f&&f.g||0},put:(p,id,v)=>{const P=mdPitch(p);[...mdSel(id)].forEach(s=>{if(!P[s])return;P[s]=Object.assign({},P[s]);if(v)P[s].g=v;else delete P[s].g});mdEdited(id)}};
+ TR.P.mdrange={min:1,max:12,step:1,def:5,unit:'st',after:'skip',fmt:v=>`±${v} st`,tip:'how far from its sung note a step\'s other notes go (in the key)',get:()=>mdAutoOf().range,put:(p,id,v)=>{mdAutoOf().range=v}};
+ TR.P.mdnotes={min:2,max:8,step:1,def:3,unit:'',after:'skip',tip:'how many notes each step can sing: its sung note and the others',get:()=>mdAutoOf().notes,put:(p,id,v)=>{mdAutoOf().notes=v}};
+ TR.P.mdchance={min:0,max:100,step:5,def:50,unit:'pct',after:'skip',tip:'how often a step sings one of its other notes instead of its sung note',get:()=>mdAutoOf().chance,put:(p,id,v)=>{mdAutoOf().chance=v}};
+ // the Pitch number held down (a drag, even standing still) is touched until it is let go, as in touch mode
+ {const up=()=>{const kn=mdKnobOf();if(kn.held){kn.held=false;kn.until=performance.now()+100}};window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',up,true)}
+ window.addEventListener('keydown',e=>{if(e.key==='Alt')MX._alt=true});window.addEventListener('keyup',e=>{if(e.key==='Alt')MX._alt=false});window.addEventListener('blur',()=>{MX._alt=false});
+ // the voice's own note at step s of the cycle where layer j plays it (its chop there): the median of its pitch over the
+ // step against the key's root in its register (slicetune anchor), or null (not read yet, or nothing voiced there)
+ function mdSung(p,j,s,root){if(skIsVC(p)){const v=vcSung(p,j);return v==null||root==null?null:v-(root+12*Math.floor((v-root)/12+0.5))}const l=p.loops[j],T=window.SLICETUNE;if(!l||!l._buf||!T)return null;const ct=skContour(l);if(!ct)return null;
+  const o=skOrder(p,l),key=(o?o.join(','):'')+'|'+root;if(!ct.disp||ct.disp.key!==key){if(!ct.m)ct.m=T.prep(ct.hz);ct.disp={key,m:T.reorder(ct.m,ct.hop,l._buf.sampleRate,l._buf.length,o),anc:T.anchor(ct.hz,root??0)}}
+  const {m,anc}=ct.disp,N=l._buf.length,cyc=(p.n||1)*(p.res||16),hs=ct.hop*l._buf.sampleRate,v=[];if(anc==null)return null;
+  for(let i=Math.ceil(s*N/cyc/hs);i*hs<(s+1)*N/cyc&&i<m.length;i++)if(!Number.isNaN(m[i]))v.push(m[i]);if(!v.length)return null;v.sort((a,b)=>a-b);return v[Math.floor(v.length/2)]-anc}
+ // Auto: each lit step (each of the melody's steps whose cycle step is lit) its sung note, snapped into the key, and
+ // Notes-1 others in the key within ±Range of it, the others sharing Chance; one edit (one step to undo). -> how many
+ // steps it wrote, or null when a voice's pitch is not read yet
+ function mdAuto(id){const p=MX.slots[id];if(!p?.loops)return 0;const A=mdAutoOf(),K=mdKey(),cyc=(p.n||1)*(p.res||16),PS=skPsteps(p),seq=p.seq||[],out=mdPitch(p).slice(),w=Math.max(0,Math.min(1,A.chance/100));let n=0,wait=false;
+  for(let s=0;s<PS;s++){const j=seq[s%cyc];if(!(j>=0))continue;const v=mdSung(p,j,s%cyc,K.root);if(v==null){if(!skIsVC(p)&&!skContour(p.loops[j]))wait=true;continue}
+   const base=mdSnap(v,K,false),cand=[];for(let x=base-A.range;x<=base+A.range;x++)if(x!==base&&mdInKey(x,K))cand.push(x);
+   for(let i=cand.length-1;i>0;i--){const r=Math.floor(Math.random()*(i+1));[cand[i],cand[r]]=[cand[r],cand[i]]}
+   const alts=cand.slice(0,Math.max(0,Math.min(7,A.notes-1))).sort((a,b)=>a-b);
+   out[s]=alts.length&&w>0?{n:base,w:Math.round((1-w)*1000)/1000,alts:alts.map(x=>({n:x,w:Math.round(w/alts.length*1000)/1000}))}:{n:base};n++}
+  if(!n)return wait?null:0;p.pitch=out;UN.t=0;mdEdited(id);return n}
+ // the melody made bars long (repeated or cut: SLICETUNE.resize); p.plen left out when it is the slicer's length
+ function mdSetPlen(p,bars){if(!SK_PLENS.includes(bars))return false;const was=skPsteps(p),to=bars*(p.res||16);if(was===to)return false;
+  if(Array.isArray(p.wauto)){const W=p.wauto.slice(0,was);while(W.length<was)W.push(null);p.wauto=Array.from({length:to},(_,i)=>W[i%was]??null)}   // (the wheel's line: repeated or cut as the melody is)
+  if(Array.isArray(p.pitch)&&window.SLICETUNE){const t=window.SLICETUNE.resize(p.pitch.slice(0,was),was,to);if(t)p.pitch=t;else delete p.pitch}if(bars===(p.n||1))delete p.plen;else p.plen=bars;return true}
+ // ---- recording the Pitch knob (● Record, as an automation arm in touch mode): while the slicer plays, each step the
+ // playhead finishes while the knob was touched (held, or a MIDI turn in the last 0.25 s) takes the knob's note
+ // there in the melody (its own step: the absolute step round its length), a hard step, or a glide when the knob moved
+ // within the step (from when it settled); steps it was not touched on keep what they had. Past the melody's end the
+ // take makes it longer, doubling it (whole cycles) up to 16 bars. The take is one undo step: kept when Record goes off
+ // or play stops (mdRecEnd). skipTick calls mdRecTick for the slicer recording
+ function mdTouched(){const kn=mdKnobOf();return kn.held||performance.now()<kn.until}
+ function mdRecWrite(id,p,R,k,c,sl){let PS=skPsteps(p);const off=k-R.k0;
+  while(off>=PS&&skPlen(p)<16){const nx=SK_PLENS.find(b=>b>skPlen(p)&&b%skPlen(p)===0);if(!nx||!mdSetPlen(p,nx))break;PS=skPsteps(p)}
+  if(skIsVC(p)){const W=vcWauto(p),i=((k%PS)+PS)%PS;W[i]=c.n1;R.wrote++;R.dirty=true;return}   // (a chopper: the wheel's line)
+  const P=mdPitch(p),i=((k%PS)+PS)%PS,g=c.moved?Math.max(0.25,Math.min(1,Math.round((c.tMove-(MX.t0+k*sl))/sl*4)/4)):0;P[i]=g?{n:c.n1,g}:{n:c.n1};R.wrote++;R.dirty=true}
+ function mdRecTick(id,p,now,sl){const R=MX.mdRec;if(!R||R.id!==id||!MX.on)return;const t=AC.currentTime,kNow=Math.floor((t-MX.t0)/sl),kn=mdKnobOf();if(kNow<0)return;
+  if(R.k0==null){R.k0=kNow;R.wrote=0;R.pre=UN.cur;R.depth=UN.u.length;R.cur={k:kNow,touched:mdTouched(),n0:kn.n,n1:kn.n,moved:false,tMove:0};return}
+  const c=R.cur;if(kNow>c.k){if(c.touched)mdRecWrite(id,p,R,c.k,c,sl);
+   if(mdTouched())for(let k=c.k+1;k<kNow;k++)mdRecWrite(id,p,R,k,{n1:kn.n,moved:false},sl);   // (steps passed between two ticks)
+   R.cur={k:kNow,touched:mdTouched(),n0:kn.n,n1:kn.n,moved:false,tMove:0}}
+  else{if(mdTouched())c.touched=true;if(kn.n!==c.n1){c.n1=kn.n;c.moved=true;c.tMove=t}}
+  if(R.dirty&&performance.now()-(R.drawn||0)>500){R.dirty=false;R.drawn=performance.now();draw()}}
+ // the take ends: what it wrote kept as one step (saved, undoable); off: Record off too
+ function mdRecEnd(off){const R=MX.mdRec;if(!R)return;const p=MX.slots[R.id];if(R.k0!=null&&p&&R.cur&&R.cur.touched&&MX.on){const sl=barLenM()/(p.res||16);mdRecWrite(R.id,p,R,R.cur.k,R.cur,sl)}
+  const wrote=R.k0!=null&&R.wrote>0;R.k0=null;R.cur=null;R.wrote=0;if(off)MX.mdRec=null;
+  if(p&&wrote){if(R.pre!=null&&UN.u.length>=R.depth){UN.u.length=R.depth;UN.cur=R.pre;UN.r=[]}UN.t=0;mdEdited(R.id);UN.t=0}else draw()}   // (saves made during the take folded into its one step)
+ // ---------- the Variations editor of a Step Slicer (TR mode 'vary', the tab after FX): how its loop changes from pass
+ // to pass (static/slicetune.js vary). Steps: the lane's selected lit steps (skSel) and their condition (p.cond): Chance
+ // (a miss plays another layer that sounds there), Plays (which passes), Effect (stutter or reverse) and its chance.
+ // Track: Fill every, Vary, Drift and the die (a new p.pseed: every per-pass draw, the melody's notes too)
+ // the steps the Steps card edits: the lane's selected lit ones, else every lit step
+ // (a rack's: every lit hit, each named pad * 1024 + step; its conditions are its pads')
+ function skScope(id){const p=MX.slots[id];if(p?.loops&&skIsVC(p)){const cyc=(p.n||1)*(p.res||16),s=MX.vcSel;if(![...skSel(id)].some(k=>k<cyc&&(p.seq||[])[k]>=0)&&s&&s.id===id&&!s.all&&vcChops(p)[s.j]){const a=Array.from({length:cyc},(_,k)=>k).filter(k=>(p.seq||[])[k]===s.j);a.chop=s.j;return a}}   // (a chop selected: its condition, every hit of it)
+  if(p?.pads){const cyc=16*(p.n||1),o=[];p.pads.forEach((x,j)=>(x.steps||[]).forEach(s=>{if(s>=0&&s<cyc)o.push(j*1024+s)}));return o.sort((a,b)=>a-b)}if(!p?.loops)return [];const cyc=(p.n||1)*(p.res||16),lit=s=>s<cyc&&(p.seq||[])[s]>=0,sel=[...skSel(id)].filter(lit).sort((a,b)=>a-b);return sel.length?sel:Array.from({length:cyc},(_,s)=>s).filter(lit)}
+ // a field of the Steps card's steps: the first's (the card shows one value; an edit sets them all)
+ function skCondAt(p,key){return p&&p.pads?((p.pads[key>>10]||{}).cond||[])[key&1023]||null:((p&&p.cond)||[])[key]||null}
+ function skScopeCond(id){const p=MX.slots[id],at=skScope(id);if(at.chop!=null)return {at,c:(p.ccond||[])[at.chop]||{}};return {at,c:at.map(s=>skCondAt(p,s)).find(Boolean)||{}}}
+ function skVaryHTML(id){const p=MX.slots[id];if(!p||!(p.loops||p.pads))return'';const rk=!p.loops,cyc=rk?16*(p.n||1):(p.n||1)*(p.res||16),T=window.SLICETUNE,{at,c}=skScopeCond(id),nsel=rk?0:[...skSel(id)].filter(s=>s<cyc&&(p.seq||[])[s]>=0).length;
+  const device=(key,body,on=true)=>`<div class="trdev${on?'':' mxoff'}" data-dev="${key}">${body}</div>`,num=(key,label)=>TR.num(id,key,label);
+  const abv=c.ab==null?'every':Array.isArray(c.ab)?c.ab.join(':'):c.ab,fxv=c.fx==='stutter'?'stutter'+(c.fxn||4):c.fx||'none';
+  const chooser=(key,label,tip,opts,cur)=>`<label class="rvtype" title="${esc(tip)}">${label}<select data-${key}="${id}" aria-label="${label}">${opts.map(([v,l])=>`<option value="${v}"${String(v)===String(cur)?' selected':''}>${l}</option>`).join('')}</select></label>`;   // (words: a menu; numbers are drag numbers)
+  const plays=chooser('skvab','On',`which passes the steps play: a of every b passes; fill: only the fill pass; not fill: every other. Off its passes ${rk?'a hit rests':'a step plays another layer that sounds there'}`,[['every','every loop'],...(T?T.PLAYS:[]).map(([a,b])=>[a+':'+b,`loop ${a} of ${b}`]),['fill','only in fills'],['nofill','not in fills']],abv);
+  const vc=skIsVC(p),FXN={repeat:'repeat',reverse:'reverse',glide:'glide',stutter:'stutter'},kinds=rk?['stutter']:vc?['repeat','reverse','glide']:['repeat','reverse','stutter'];   // (a rack: its hits are samples, a stutter; a chopper: no stutter, a glide)
+  const rows=rk?[]:vc?['repeat','reverse','glideup','glidedown','pitch']:['repeat','reverse','stutter'],RN={repeat:'Repeat',reverse:'Reverse',glideup:'Glide up',glidedown:'Glide down',stutter:'Stutter',pitch:'Pitch'};
+  const on=k=>(T?T.fxList(c):[]).find(e=>T.fxKey(e)===k);
+  const effect=rk?chooser('skvfx','Effect','an effect on these hits when they play: a stutter, or none; Effect chance sets how often',[['none','none'],['stutter2','stutter ×2'],['stutter3','stutter ×3'],['stutter4','stutter ×4']],fxv)+(c.fx?num('skvfw','Effect chance'):'')
+   :`<div class="skfx">${rows.map(k=>`<div class="skfxrow${on(k)?'':' off'}" data-skfxk="${k}"><b>${RN[k]}</b>${num('skvc_'+k,'')}<span class="skfxloop">loop ${num('skva_'+k,'')} of ${num('skvb_'+k,'')}</span><span class="skfxamt">${k.startsWith('glide')?num('skvgd_'+k,''):k==='stutter'?num('skvn',''):k==='pitch'?num('skvps',''):''}</span></div>`).join('')}</div>`;   // (one grid: name, chance, its loops, its amount)   // (every effect, its own row: a chance (0: off), its own loops, its amount)
+  const tgt=at.chop!=null?`chop ${vcKeyName(at.chop)} · ${at.length} hit${at.length===1?'':'s'}`:nsel?`${at.length} ${rk?'hit':'step'}${at.length===1?'':'s'}`:`All ${at.length} ${rk?'hits':'steps'}`;   // (what it edits: the selected steps, the selected chop, else every lit step)
+  const old=!rk&&(c.ab!=null||c.w!==undefined&&c.w<1)?`<button type="button" class="tbtn skvold" data-skvold="${id}" title="a rule saved before: it plays as it did; ✕ takes it off">old: ${[c.w!==undefined&&c.w<1?`own sound ${Math.round(c.w*100)} %`:'',Array.isArray(c.ab)?`only loop ${c.ab[0]} of ${c.ab[1]}`:c.ab==='fill'?'only in fills':c.ab==='nofill'?'not in fills':''].filter(Boolean).join(', ')} ✕</button>`:'';
+  const steps=device('steps',`<b class="trfxlabel" title="the steps selected in the roll, else ${vc?'the selected chop (every hit of it), else ':''}every lit step · scroll over a lit step: its chance">${tgt}${old}</b>${rk?num('skvw','Chance')+plays:''}${effect}`,at.length>0||at.chop!=null);   // (a slicer's and a chopper's: every rule a row)
+  const move=device('move',`<b class="trfxlabel">Movement <button type="button" class="tbtn trdie" data-skvdie="${id}" aria-label="New draw" title="a new draw of every pass: chances, plays, effects, vary, drift and the melody's notes (what is placed stays)">${TR.DIE}</button></b>${num('skvary','Change chops')}${num('skdrift','Density drift')}${num('skfill','Fill')}`,!!(skTrack(p).vary||skTrack(p).drift||skTrack(p).fill));
+  return `<div class="trfxrail skvrail">${steps}${move}</div>`}
+ // the docks' numbers (TR.num), each edit kept as one (skSetCond, skSetTrackVar, mdEdited: saved, ↶ ↷, drawn)
+ TR.P.skvw={min:0,max:100,step:5,def:100,unit:'pct',after:'skip',tip:'how often these steps play their own sound; when one does not, another layer that sounds there plays instead (never silence)',get:(p,id)=>{const c=skScopeCond(id).c;return Math.round((c.w===undefined?1:c.w)*100)},put:(p,id,v)=>skSetCond(id,skScope(id),{w:v>=100?null:v/100})};
+ // each effect's row in the card: its chance (skvc_<row>, 0: off), its loops (Loop skva_ of skvb_: 1 of 1 every loop), a
+ // glide's semitones (skvgd_<row>, 1..12) and a stutter's repeats (skvn)
+ var SK_FXDEF={repeat:{fx:'repeat'},reverse:{fx:'reverse'},glideup:{fx:'glide',gd:7},glidedown:{fx:'glide',gd:-7},stutter:{fx:'stutter',fxn:4},pitch:{fx:'pitch',ps:12}};
+ const skFxRow=(id,k)=>(window.SLICETUNE?SLICETUNE.fxList(skScopeCond(id).c):[]).find(e=>SLICETUNE.fxKey(e)===k);
+ const skFxPut=(id,k,f)=>skSetCond(id,skScope(id),{_fx:{put:[k,f]}});
+ // Swap chop: on its loops (sab), at its chance (sw), another chop plays the step; a chance saved before (w: its own
+ // sound's) reads as 1 - w until it is changed
+ TR.P.skvc_swap={min:0,max:100,step:5,def:0,unit:'pct',after:'skip',tip:'how often another chop plays these steps instead of their own, on the loops it may (0: never)',get:(p,id)=>{const c=skScopeCond(id).c;return Math.round((c.sw!=null?c.sw:c.w!==undefined?1-c.w:0)*100)},put:(p,id,v)=>skSetCond(id,skScope(id),{sw:v>0?v/100:null,w:null})};
+ TR.P.skva_swap={min:1,max:8,step:1,def:1,unit:'',after:'skip',tip:'the loop of every few it swaps on',get:(p,id)=>{const c=skScopeCond(id).c;return Array.isArray(c.sab)?c.sab[0]:1},put:(p,id,v)=>{const c=skScopeCond(id).c,b=Array.isArray(c.sab)?c.sab[1]:1,B=Math.max(b,v),sw=c.sw!=null?c.sw:c.w!==undefined?1-c.w:null;skSetCond(id,skScope(id),{sw,w:null,sab:B>=2?[Math.min(v,B),B]:null})}};
+ TR.P.skvb_swap={min:1,max:8,step:1,def:1,unit:'',after:'skip',tip:'every how many loops (1: every loop)',get:(p,id)=>{const c=skScopeCond(id).c;return Array.isArray(c.sab)?c.sab[1]:1},put:(p,id,v)=>{const c=skScopeCond(id).c,a=Array.isArray(c.sab)?c.sab[0]:1,sw=c.sw!=null?c.sw:c.w!==undefined?1-c.w:null;skSetCond(id,skScope(id),{sw,w:null,sab:v>=2?[Math.min(a,v),v]:null})}};
+ ['repeat','reverse','glideup','glidedown','stutter','pitch'].forEach(k=>{
+  TR.P['skvc_'+k]={min:0,max:100,step:5,def:0,unit:'pct',after:'skip',tip:'how often this effect comes on the passes it may (0: off)',get:(p,id)=>{const e=skFxRow(id,k);return e?Math.round((e.fw==null?1:e.fw)*100):0},put:(p,id,v)=>skFxPut(id,k,{fw:v>=100?null:v/100})};
+  TR.P['skva_'+k]={min:1,max:8,step:1,def:1,unit:'',after:'skip',tip:'the loop of every few it comes on',get:(p,id)=>{const e=skFxRow(id,k);return e&&Array.isArray(e.ab)?e.ab[0]:1},put:(p,id,v)=>{const e=skFxRow(id,k),b=e&&Array.isArray(e.ab)?e.ab[1]:1;const B=Math.max(b,v);skFxPut(id,k,{fw:e?e.fw:null,ab:B>=2?[Math.min(v,B),B]:null})}};
+  TR.P['skvb_'+k]={min:1,max:8,step:1,def:1,unit:'',after:'skip',tip:'every how many loops (1: every loop)',get:(p,id)=>{const e=skFxRow(id,k);return e&&Array.isArray(e.ab)?e.ab[1]:1},put:(p,id,v)=>{const e=skFxRow(id,k),a=e&&Array.isArray(e.ab)?e.ab[0]:1;skFxPut(id,k,{fw:e?e.fw:null,ab:v>=2?[Math.min(a,v),v]:null})}};
+  if(k.startsWith('glide'))TR.P['skvgd_'+k]={min:1,max:12,step:1,def:7,unit:'st',after:'skip',fmt:v=>`${v} st`,tip:`how far it glides ${k==='glideup'?'up':'down'} over the hit, a step at a time, on the key's notes while Tune is on`,get:(p,id)=>{const e=skFxRow(id,k);return e?Math.abs(e.gd||7):7},put:(p,id,v)=>{const e=skFxRow(id,k);skFxPut(id,k,{fw:e?e.fw:null,gd:(k==='glideup'?1:-1)*v})}}});
+ TR.P.skvps={min:-12,max:12,step:1,def:12,unit:'st',after:'skip',fmt:v=>`${v>0?'+':'−'}${Math.abs(v)} st`,tip:'how far the hit is moved, up or down (in the key while Tune is on)',get:(p,id)=>{const e=skFxRow(id,'pitch');return e&&e.ps?e.ps:12},put:(p,id,v)=>{const e=skFxRow(id,'pitch'),was=e&&e.ps?e.ps:12;if(!v)v=was>0?-1:1;skFxPut(id,'pitch',{fw:e?e.fw:null,ps:v})}};   // (never 0: through it, the other way)
+ TR.P.skvn={min:2,max:4,step:1,def:4,unit:'',after:'skip',fmt:v=>`×${v}`,tip:'how many times the stutter plays the chop\'s start',get:(p,id)=>{const e=skFxRow(id,'stutter');return e&&e.fxn||4},put:(p,id,v)=>{const e=skFxRow(id,'stutter');skFxPut(id,'stutter',{fw:e?e.fw:null,fxn:v})}};
+ TR.P.skvfw={min:0,max:100,step:5,def:100,unit:'pct',after:'skip',tip:'how often the effect comes on the passes the hits play',get:(p,id)=>{const c=skScopeCond(id).c;return Math.round((c.fw===undefined?1:c.fw)*100)},put:(p,id,v)=>skSetCond(id,skScope(id).filter(s=>(skCondAt(p,s)||{}).fx),{fw:v>=100?null:v/100})};   // (a drum rack's one effect)
+ TR.P.skvary={min:-100,max:100,step:1,def:0,unit:'',after:'skip',tip:'0: the chops as placed · turn left: each loop a few steps take another chop and keep it (slow change) · turn right: they jump around for that loop only (100: a new order every loop)',get:p=>skTrack(p).vary,put:(p,id,v)=>skSetTrackVar(id,'vary',v)};
+ TR.P.skdrift={min:0,max:50,step:1,def:0,unit:'pct',after:'skip',tip:'each loop the density moves up to this far either way: the strongest steps always play, the weakest come and go',get:p=>skTrack(p).drift,put:(p,id,v)=>skSetTrackVar(id,'drift',v)};
+ const SK_FILLS=[0,2,4,8];
+ TR.P.skfill={min:0,max:3,step:1,def:0,unit:'',after:'skip',fmt:v=>SK_FILLS[v]?`every ${SK_FILLS[v]} loops`:'off',tip:'the last pass of every N is the fill: steps that play on the fill, or on all but it, follow it',get:p=>Math.max(0,SK_FILLS.indexOf(skTrack(p).fill)),put:(p,id,v)=>skSetTrackVar(id,'fill',SK_FILLS[v]||0)};
+ // a rule saved before (an old "On"), its tag's ✕: taken off
+ document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-skvold]');if(!b)return;skSetCond(b.dataset.skvold,skScope(b.dataset.skvold),{ab:null,w:null})});
+ // the open Variations or Pitch dock drawn again when the lane's selection changes (skPaintSel)
+ function skDockPaint(id){if(TR.selected!==id||!TR.editorOpen||!(TR.mode==='vary'||TR.mode==='pitch'&&MX.pr&&MX.pr.melody&&MX.pr.id===id))return;const d=document.getElementById('treditor');if(!d)return;d.innerHTML=TR.mode==='vary'?skVaryHTML(id):mdHTML(id);TR.refresh(d)}
+ // ---- the Variations' edits, for whichever editor calls them (the dock below; CRATE.skSetCond, CRATE.skSetTrackVar).
+ // skSetCond: each of steps (lit ones of the cycle) gets patch on its condition (a field null: it goes, {w, ab, fx, fw,
+ // fxn}; patch null: the condition goes); skSetTrackVar: fill (0, 2, 4, 8), vary (-100..100), drift (0..50) or pseed
+ // ('new': a new draw). Each kept as one edit (skChanged); -> whether anything changed
+ // a condition patched: each field of patch (null: it goes), or patch._fx an effect added ({add: {fx, ...}}), taken out
+ // ({rm: kind}) or one of its fields set ({set: [kind, field, value or null]}); -> it cleaned (cleanCond), or null
+ function skCondPatch(c0,patch){const T=window.SLICETUNE;if(patch===null)return null;let c=Object.assign({},c0||{});
+  if(patch&&patch._fx){const op=patch._fx;let L=(T?T.fxList(c):[]).map(e=>Object.assign({},e));if(op.add&&!L.some(e=>e.fx===op.add.fx))L.push(Object.assign({},op.add));if(op.rm)L=L.filter(e=>e.fx!==op.rm);
+   if(op.set){const e=L.find(e=>e.fx===op.set[0]);if(e){if(op.set[2]==null)delete e[op.set[1]];else e[op.set[1]]=op.set[2]}}
+   if(op.put){const [k,f]=op.put,i=L.findIndex(e=>T.fxKey(e)===k);let e=i>=0?L[i]:Object.assign({},SK_FXDEF[k]||{fx:k});   // (a row: its numbers; its chance 0, it is off)
+    for(const [x,v] of Object.entries(f)){if(v==null)delete e[x];else e[x]=v}if(e.fw===0){if(i>=0)L.splice(i,1)}else if(i<0)L.push(e)}delete c.fw;delete c.fxn;delete c.gd;if(L.length)c.fx=L;else delete c.fx}
+  else{for(const [k,v] of Object.entries(patch||{})){if(v===null||v===undefined)delete c[k];else c[k]=v}if(!Array.isArray(c.fx)){if(c.fx!=='glide')delete c.gd;if(!c.fx){delete c.fw;delete c.fxn}else if(c.fx!=='stutter')delete c.fxn}}
+  return T?T.cleanCond(c):c}
+ function skSetCond(id,steps,patch){const p=MX.slots[id];if(p?.pads)return rkSetCond(id,steps,patch);if(!p?.loops)return false;const cyc=(p.n||1)*(p.res||16);
+  if(steps&&steps.chop!=null&&skIsVC(p)){const j=steps.chop,n=vcChops(p).length;if(!(j>=0&&j<n))return false;const was=JSON.stringify(p.ccond||null),cc=Array.from({length:n},(_,i)=>(p.ccond||[])[i]||null);   // (a chop's condition: every hit of it)
+   cc[j]=skCondPatch(cc[j],patch);if(cc.some(Boolean))p.ccond=cc;else delete p.ccond;if(JSON.stringify(p.ccond||null)===was)return false;skChanged(id);return true}
+  const at=[...steps].map(Number).filter(s=>s>=0&&s<cyc&&p.seq[s]>=0);if(!at.length)return false;
+  const was=JSON.stringify(skCond(p)||null);
+  at.forEach(s=>skPutCond(p,s,skCondPatch((p.cond||[])[s],patch)));
+  skCondTidy(p);if(JSON.stringify(skCond(p)||null)===was)return false;skChanged(id);return true}
+ // a rack's: each of keys (pad * 1024 + step, a lit hit) its pad's condition there patched as skSetCond does
+ function rkSetCond(id,keys,patch){const p=MX.slots[id];if(!p?.pads)return false;const cyc=16*(p.n||1),T=window.SLICETUNE,was=JSON.stringify(p.pads.map(x=>rkCondOf(x,cyc)||null));
+  [...keys].map(Number).forEach(key=>{const x=p.pads[key>>10],st=key&1023;if(!x||!(x.steps||[]).includes(st)||st>=cyc)return;let c=null;
+   if(patch!==null){c=Object.assign({},(x.cond||[])[st]||{});for(const [k,v] of Object.entries(patch||{})){if(v===null||v===undefined)delete c[k];else c[k]=v}if(!c.fx){delete c.fw;delete c.fxn}else if(c.fx!=='stutter')delete c.fxn;c=T?T.cleanCond(c):c}
+   if(!c&&!Array.isArray(x.cond))return;if(!Array.isArray(x.cond))x.cond=new Array(cyc).fill(null);while(x.cond.length<cyc)x.cond.push(null);x.cond[st]=c;
+   const k2=rkCondOf(x,cyc);if(k2)x.cond=k2;else delete x.cond});
+  if(JSON.stringify(p.pads.map(x=>rkCondOf(x,cyc)||null))===was)return false;rkChanged(id);return true}
+ function skSetTrackVar(id,key,value){const p=MX.slots[id];if(!p?.loops&&!p?.pads)return false;const was=JSON.stringify(skTrack(p));
+  if(key==='fill'){const v=+value;if([2,4,8].includes(v))p.fill=v;else delete p.fill}
+  else if(key==='vary'){const v=Math.max(-100,Math.min(100,Math.round(+value)||0));if(v)p.vary=v;else delete p.vary}
+  else if(key==='drift'){const v=Math.max(0,Math.min(50,Math.round(+value)||0));if(v)p.drift=v;else delete p.drift}
+  else if(key==='pseed'){const v=value==='new'?1+Math.floor(Math.random()*2147483646):Math.round(+value);if(v>1)p.pseed=v;else delete p.pseed}
+  else return false;
+  if(JSON.stringify(skTrack(p))===was)return false;if(p.pads)rkChanged(id);else skChanged(id);return true}
+ {L.addEventListener('change',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};
+   if(ds.skvab){const v=t.value;skSetCond(ds.skvab,skScope(ds.skvab),{ab:v==='every'?null:v==='fill'||v==='nofill'?v:v.split(':').map(Number)});return}
+   if(ds.skvfx){const v=t.value,c=skScopeCond(ds.skvfx).c,gd=Math.abs(c.gd||7);skSetCond(ds.skvfx,skScope(ds.skvfx),v==='none'?{fx:null}:v==='reverse'?{fx:'reverse'}:v==='repeat'?{fx:'repeat'}:v==='glideup'?{fx:'glide',gd}:v==='glidedown'?{fx:'glide',gd:-gd}:{fx:'stutter',fxn:+v.slice(7)})}});
+  L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-skvdie]');if(b)skSetTrackVar(b.dataset.skvdie,'pseed','new')});
+  // scroll over a lit step (or over the selection): its chance (the selection's) 10% up or down; the cell's dimming shows it
+  let acc=0;
+  L.addEventListener('wheel',e=>{if(st.tab!=='M'||!e.target.closest)return;const c=e.target.closest('[data-skcell]');if(!c)return;const [id,j,k]=c.dataset.skcell.split(':'),p=MX.slots[id];if(!p?.loops||p.seq[+k]!==+j)return;e.preventDefault();
+   acc+=e.deltaY;if(Math.abs(acc)<20)return;const d=acc<0?0.1:-0.1;acc=0;const sel=skSel(id),at=sel.has(+k)?[...sel]:[+k];
+   at.filter(s=>p.seq[s]>=0).forEach(s=>{const c0=(p.cond||[])[s]||{},w=Math.round(Math.max(0,Math.min(1,(c0.w===undefined?1:c0.w)+d))*10)/10;skPutCond(p,s,window.SLICETUNE?window.SLICETUNE.cleanCond(Object.assign({},c0,{w})):Object.assign({},c0,{w}))});
+   skCondTidy(p);skChanged(id)},{passive:false});
+ }
+ {const sel=()=>{const M=MX.pr;if(!M||!M.melody)return null;const p=MX.slots[M.id];return p?{id:M.id,p,steps:[...mdSel(M.id)].filter(s=>s<skPsteps(p)&&(p.pitch||[])[s])}:null};
   const each=(f)=>{const c=sel();if(!c)return;const P=mdPitch(c.p);c.steps.forEach(s=>{P[s]=JSON.parse(JSON.stringify(P[s]));f(P[s],s)});mdEdited(c.id)};
   const alt=(st,k)=>k?st.alts&&st.alts[k-1]:st;
   L.addEventListener('change',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};
+   if(ds.mdalt==='0'){const M=MX.pr,p=M&&M.melody&&MX.slots[M.id];if(!p)return;const P=mdPitch(p),steps=[...mdSel(M.id)].filter(s=>s<P.length);if(!steps.length)return;   // (the note: on every selected step, given one where it had none; as sung: none)
+    steps.forEach(s=>{P[s]=t.value===''?null:Object.assign({},P[s]||{},{n:+t.value})});mdEdited(M.id);return}
    if(ds.mdalt!=null){const k=+ds.mdalt,v=+t.value;each(x=>{const o=alt(x,k);if(o)o.n=v});return}
    if(ds.mdw!=null){const k=+ds.mdw,v=Math.max(0,Math.min(100,+t.value||0))/100;each(x=>{const o=alt(x,k);if(!o)return;if(v===1)delete o.w;else o.w=v});return}
-   if(ds.mdglide){const v=Math.max(0,+t.value||0);each(x=>{if(v)x.g=v;else delete x.g});return}});
-  L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-mdaltadd],[data-mdaltx],[data-mdclear],[data-mddie],[data-mdfmt]');if(!b)return;const ds=b.dataset,M=MX.pr;if(!M||!M.melody)return;const p=MX.slots[M.id];if(!p)return;
+   if(ds.mdglide){const v=Math.max(0,+t.value||0);each(x=>{if(v)x.g=v;else delete x.g});return}
+   if(ds.mdvoice){const p=MX.slots[ds.mdvoice];if(!p)return;if(t.value==='keep')p.formant='keep';else delete p.formant;if(skIsVC(p))vcRetune(ds.mdvoice);mdEdited(ds.mdvoice);return}   // (Voice: shifts with pitch, or keeps its tone)
+   if(ds.mdcmode){const p=MX.slots[ds.mdcmode];if(!p)return;if(t.value==='sung')p.cmode='sung';else delete p.cmode;delete p.cnotes;if(skIsVC(p))vcRetune(ds.mdcmode);mdEdited(ds.mdcmode);return}   // (Chop notes: spread across the key, or as sung; notes set by hand go)
+});
+  L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-mdaltadd],[data-mdaltx],[data-mdclear],[data-mdauto],[data-mdrec]');if(!b)return;const ds=b.dataset;
+   if(ds.mdauto){const r=mdAuto(ds.mdauto);if(r===null)toast('the voices\' pitch is still being read: Auto in a moment');else if(!r)toast('no lit step with a voice to give notes');return}
+   if(ds.mdrec){if(MX.mdRec&&MX.mdRec.id===ds.mdrec)mdRecEnd(true);else{if(MX.mdRec)mdRecEnd(true);MX.mdRec={id:ds.mdrec,k0:null};draw()}return}
+   const M=MX.pr;if(!M||!M.melody)return;const p=MX.slots[M.id];if(!p)return;
    if(ds.mdaltadd){const K=mdKey();each(x=>{(x.alts=x.alts||[]).push({n:mdDegree((x.alts.length?x.alts[x.alts.length-1]:x).n,1,K),w:0.5})});return}
    if(ds.mdaltx){const k=+ds.mdaltx;each(x=>{if(x.alts){x.alts.splice(k-1,1);if(!x.alts.length)delete x.alts}});return}
-   if(ds.mdclear){const c=sel();if(!c)return;const P=mdPitch(p);c.steps.forEach(s=>{P[s]=null});mdSetSel(M.id,null);mdEdited(M.id);return}
-   if(ds.mddie){p.pseed=1+Math.floor(Math.random()*2147483646);mdEdited(M.id);return}
-   if(ds.mdfmt){if(ds.mdfmt==='move')p.formant='move';else delete p.formant;mdEdited(M.id)}});
+   if(ds.mdclear){const c=sel();if(!c)return;const P=mdPitch(p);c.steps.forEach(s=>{P[s]=null});mdEdited(M.id);return}
+   });
+  // a melody step in the lane's repeats (a melody longer than the cycle): a click selects it (⇧ ⌘: more of them) for the Pitch editor
+  L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const c=e.target.closest('[data-skrep]');if(!c)return;const [id,j,k]=c.dataset.skrep.split(':'),K=+k,sel=skSel(id),add=e.shiftKey||e.metaKey||e.ctrlKey;
+   const g=skGrid(id);if(g&&!add&&!c.classList.contains('on')&&g.arr.length){const s0=K%g.arr.length;if(g.arr[s0]!==+j){g.arr[s0]=+j;skPutStart(g.p,s0,1);skSetSel(id,new Set([s0]));skEdited(id);return}}   // (an empty step of the cycle again: a note there, in the cycle)
+   if(!add)sel.clear();if(add&&sel.has(K))sel.delete(K);else sel.add(K);skSetSel(id,sel);skPaintSel(id);document.querySelectorAll(`[data-skrep^="${CSS.escape(id)}:"]`).forEach(x=>x.classList.toggle('sel',x.classList.contains('on')&&sel.has(+x.dataset.skrep.split(':')[2])))});
  }
  // a change to the sequence or the settings: kept, in the ↶ ↷ entry too (as a rack's pattern is), drawn; resync: the loops rendered again
  // the length: every layer cut n bars long from its song (the next sync renders them), the sequence repeated or cut to n × res steps as a rack's pattern is (rkSetLen), the density and run as they were; each layer's order repeated a bar at a time (a bar's chops its own) or cut, then made a permutation again
  function skSetLen(p,n){const was=p.n||1,res=p.res||16,seq=(p.seq||[]).slice(0,was*res);while(seq.length<was*res)seq.push(-1);
-  p.seq=[];for(let r=0;r<Math.ceil(n/was);r++)p.seq.push(...seq);p.seq=p.seq.slice(0,n*res);p.n=n;p._next=null;MX.skSel=null;if(p.pitch&&window.SLICETUNE){const t=window.SLICETUNE.resize(p.pitch,was*res,n*res);if(t)p.pitch=t;else delete p.pitch}(p.loops||[]).forEach(l=>{l.n=n;const o=skIsOrder(l.order,was*res)?l.order:null;if(!o)return;const out=[];for(let r=0;r<Math.ceil(n/was);r++)out.push(...o.map(c=>c<0?-1:c+r*was*res));skSetOrder(l,out.slice(0,n*res).map(c=>c<n*res?c:-1))})}
- function skChanged(id,resync){const p=MX.slots[id];if(!p)return;skTidy(p);const e=MX.hist[id]?.[MX.hpos[id]];if(e&&e.loops){e.loops=skipLoops(p);e.from=skFrom(p.from);e.seq=(p.seq||[]).slice();e.res=p.res;e.n=p.n;e.run=skRun(p.run);e.density=skDens(p.density);const mel=skMelody(p);e.pitch=mel.pitch;e.pseed=mel.pseed;e.formant=mel.formant}
+  p.seq=[];for(let r=0;r<Math.ceil(n/was);r++)p.seq.push(...seq);p.seq=p.seq.slice(0,n*res);p.n=n;p._next=null;MX.skSel=null;if(Array.isArray(p.cond)){const c0=Array.from({length:was*res},(_,s)=>p.cond[s]||null),out=[];for(let r=0;r<Math.ceil(n/was);r++)out.push(...c0);p.cond=out.slice(0,n*res)}  // (the conditions as the sequence)
+  ['acc'].forEach(f=>{const a=p[f];if(!Array.isArray(a)||a.length!==was*res)return;const out=[];for(let r=0;r<Math.ceil(n/was);r++)out.push(...a);p[f]=out.slice(0,n*res)});  // (the feel too)
+  if(SK_PLENS.includes(+p.plen)){if(+p.plen===n)delete p.plen}else if(p.pitch&&window.SLICETUNE){const t=window.SLICETUNE.resize(p.pitch,was*res,n*res);if(t)p.pitch=t;else delete p.pitch}  // (a melody of its own length keeps it)
+  (p.loops||[]).forEach(l=>{if(skIsVC(p))return;l.n=n;const o=skIsOrder(l.order,was*res)?l.order:null;if(!o)return;const out=[];for(let r=0;r<Math.ceil(n/was);r++)out.push(...o.map(c=>c<0?-1:c+r*was*res));skSetOrder(l,out.slice(0,n*res).map(c=>c<n*res?c:-1))})}
+ function skChanged(id,resync){const p=MX.slots[id];if(!p)return;skTidy(p);skCondTidy(p);const e=MX.hist[id]?.[MX.hpos[id]];if(e&&e.loops){e.loops=skipLoops(p);e.from=skFrom(p.from);e.seq=(p.seq||[]).slice();e.res=p.res;e.n=p.n;e.run=skRun(p.run);e.density=skDens(p.density);e.rseed=p.rseed;const mel=skMelody(p);e.pitch=mel.pitch;e.pseed=mel.pseed;e.formant=mel.formant;Object.assign(e,skVarOut(p))}
   save();markSave();draw();if(resync)sync()}
+ // a step's condition put there (null: none), or each one kept only where a step is lit (skChanged)
+ function skPutCond(p,s,c){if(!c&&!Array.isArray(p.cond))return;const cyc=(p.n||1)*(p.res||16);if(!Array.isArray(p.cond))p.cond=new Array(cyc).fill(null);while(p.cond.length<cyc)p.cond.push(null);p.cond[s]=c?JSON.parse(JSON.stringify(c)):null}
+ function skCondTidy(p){if(!Array.isArray(p.cond))return;const seq=p.seq||[],c=Array.from({length:(p.n||1)*(p.res||16)},(_,s)=>seq[s]>=0?p.cond[s]||null:null),T=window.SLICETUNE,k=T?T.conds(c,c.length):c.some(Boolean)?c:undefined;if(k)p.cond=k;else delete p.cond}
  function skRemove(id,steps){const g=skGrid(id);if(!g)return;let k=0;steps.forEach(s=>{if(g.arr[s]>=0){g.arr[s]=-1;k++}});MX.skSel=null;if(k)skEdited(id);else draw()}
  // how far the steps src can move: every one stays in the lane
  function skDelta(g,src,dRow,dStep){const rows=g.rows,cyc=g.arr.length,js=src.map(s=>g.arr[s]);if(!src.length)return [0,0];
@@ -7909,54 +8897,78 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  // its chop along on its own row; on another layer's row it plays that layer's own chop there
  function skMove(id,steps,dRow,dStep,copy){const g=skGrid(id);if(!g)return false;const p=g.p,src=[...steps].filter(s=>g.arr[s]>=0);if(!src.length)return false;
   [dRow,dStep]=skDelta(g,src,dRow,dStep);if(!dRow&&!dStep)return false;
-  const was=g.arr.slice(),moved=src.map(s=>[s+dStep,was[s]+dRow,dRow?s+dStep:skChopAt(p,was[s],s)]);if(!copy)src.forEach(s=>{g.arr[s]=-1});moved.forEach(([s,j,c])=>{g.arr[s]=j;skPutChop(p,j,s,c)});
+  const was=g.arr.slice(),C0=(p.cond||[]).slice(),S0=vcStartsOf(p),inS=new Set(src),moved=src.map(s=>[s+dStep,was[s]+dRow,dRow?s+dStep:skChopAt(p,was[s],s),C0[s]||null,S0[s]||!inS.has(s-1)]);if(skIsVC(p)){vcNst(p);moved.forEach(([t])=>{if(t+1<g.arr.length&&!inS.has(t+1-dStep)&&g.arr[t+1]>=0)p.nst[t+1]=S0[t+1]?1:p.nst[t+1]})}if(!copy)src.forEach(s=>{g.arr[s]=-1;skPutCond(p,s,null)});moved.forEach(([s,j,c,k,b])=>{g.arr[s]=j;skPutChop(p,j,s,c);skPutCond(p,s,k);skPutStart(p,s,b)});if(skIsVC(p))g.arr.forEach((j,s)=>{if(j>=0&&!moved.some(m=>m[0]===s)&&S0[s]&&was[s]===j)p.nst[s]=1});  // (its condition goes with it)
   skSetSel(id,new Set(moved.map(([s])=>s)));skEdited(id);return true}
  // ⌘D: the selected steps copied right after their own span (an arrangement's duplicate), each with its chop; what they land on gives way, the copies selected
  function skDuplicate(id){const p=MX.slots[id];if(!p?.loops)return;const src=[...skSel(id)].filter(s=>p.seq[s]>=0).sort((a,b)=>a-b);if(!src.length)return;
-  const span=src[src.length-1]-src[0]+1,cp=src.map(s=>[s+span,p.seq[s],skChopAt(p,p.seq[s],s)]).filter(([t])=>t<p.seq.length);if(!cp.length)return;
-  cp.forEach(([t,j,c])=>{p.seq[t]=j;skPutChop(p,j,t,c)});skSetSel(id,new Set(cp.map(([t])=>t)));skEdited(id)}
+  const S0=vcStartsOf(p),inS=new Set(src),span=src[src.length-1]-src[0]+1,cp=src.map(s=>[s+span,p.seq[s],skChopAt(p,p.seq[s],s),(p.cond||[])[s]||null,S0[s]||!inS.has(s-1)]).filter(([t])=>t<p.seq.length);if(!cp.length)return;
+  if(skIsVC(p)){vcNst(p);p.seq.forEach((j,s)=>{if(S0[s])p.nst[s]=1})}cp.forEach(([t,j,c,k,b])=>{p.seq[t]=j;skPutChop(p,j,t,c);skPutCond(p,t,k);skPutStart(p,t,b)});skSetSel(id,new Set(cp.map(([t])=>t)));skEdited(id)}
  function skPaintSel(id){const ln=document.querySelector(`[data-sklane="${CSS.escape(id)}"]`),g=skGrid(id);if(!ln||!g)return;ln.querySelectorAll('.mxskc.sel').forEach(c=>c.classList.remove('sel'));
-  skSel(id).forEach(s=>{const c=ln.querySelector(`[data-skcell="${CSS.escape(id)}:${g.arr[s]}:${s}"]`);if(c)c.classList.add('sel')})}
+  if(skIsVC(g.p)){const S=skSel(id);ln.querySelectorAll('[data-skcell]').forEach(c=>c.classList.toggle('tsel',S.has(+c.dataset.skcell.split(':')[2])))}   // (a chopper's roll: the selected steps a faint band down every row, as Live's time selection)
+  skSel(id).forEach(s=>{const c=ln.querySelector(`[data-skcell="${CSS.escape(id)}:${g.arr[s]}:${s}"]`);if(c)c.classList.add('sel')});skDockPaint(id)}
  // the steps' gestures (a step sequencer's, as Drum Sequencer's grid has them): click an empty cell to put the step
  // there; click a step to select it (⇧ or ⌘: more of them); drag a step (4 px) to move the selection to the loop and
  // step under the pointer (shown as a ghost); drag from an empty cell to select the steps it crosses;
  // double-click a step to take it out; Backspace or Delete takes the selection out; Esc drops it; arrows nudge it; ⌥ while
  // dropping copies; ⌘D duplicates it. A step's chop goes with it (skMove)
+ // a chopper's notes, as a piano roll's (Live's gestures): a hit is its run of steps on one chop; a click selects the whole
+ // note, its right edge drags its length (every selected note's), a click on an empty step (no move over 4 px) puts a
+ // one-step note of its row's chop there, the new selection, every time (a press that moves: a marquee), ⌘C ⌘V copy and paste, ⇧← ⇧→ nudge a bar
+ function vcRunAt(arr,k,p){const j=arr[k];if(!(j>=0))return null;const st=p?vcStartsOf(p):null;let a=k,b=k;while(a>0&&arr[a-1]===j&&!(st&&st[a]))a--;while(b<arr.length-1&&arr[b+1]===j&&!(st&&st[b+1]))b++;return [a,b,j]}   // (a note: from its start to the next start)
+ function vcResize(id,steps,k0,d){const p=MX.slots[id];if(!skIsVC(p)||!d)return false;const arr=p.seq,cyc=arr.length,runs=[];const seen=new Set();
+  [...steps].forEach(s=>{const r=vcRunAt(arr,s,p);if(r&&!seen.has(r[0])){seen.add(r[0]);runs.push(r)}});if(!runs.length){const r=vcRunAt(arr,k0,p);if(r)runs.push(r)}
+  vcNst(p);const sel=new Set();
+  runs.sort((x,y)=>y[0]-x[0]).forEach(([a,b,j])=>{let e=Math.max(a,Math.min(cyc-1,b+d));if(e>b){let t=b+1;while(t<=e&&!(arr[t]>=0))t++;e=t-1}   // (a tail: never into the next note, it stops at its start)
+   for(let s=a+1;s<=Math.max(b,e);s++){if(s<=e){if(arr[s]!==j)skPutCond(p,s,null);arr[s]=j;p.nst[s]=0}else{arr[s]=-1;skPutCond(p,s,null);p.nst[s]=0}}p.nst[a]=1;
+   for(let s=a;s<=e;s++)sel.add(s)});
+  skSetSel(id,sel);skEdited(id);return true}
  {let sk=null;
   const laneOf=id=>document.querySelector(`[data-sklane="${CSS.escape(id)}"]`);
   const cellAt=(x,y)=>{const el=document.elementFromPoint(x,y),c=el&&el.closest&&el.closest('[data-skcell]');if(!c)return null;const [id,j,k]=c.dataset.skcell.split(':');return {id,j:+j,k:+k}};
   const ghost=(d,on)=>{const ln=laneOf(d.id);if(!ln)return;ln.querySelectorAll('.mxskc.ghost,.mxskc.moving').forEach(c=>c.classList.remove('ghost','moving'));ln.classList.toggle('dragging',on);if(!on)return;const g=skGrid(d.id);if(!g)return;
    (d.src||[]).forEach(s=>{const c=ln.querySelector(`[data-skcell="${CSS.escape(d.id)}:${g.arr[s]}:${s}"]`);if(c&&!d.copy)c.classList.add('moving');const c2=ln.querySelector(`[data-skcell="${CSS.escape(d.id)}:${g.arr[s]+d.dRow}:${s+d.dStep}"]`);if(c2)c2.classList.add('ghost')})};
+  // the marquee: a rectangle from where the drag began to the pointer, over the steps (gone on release)
+  const band=(d,e)=>{const ln=laneOf(d.id);if(!ln)return;let b=ln.querySelector(':scope>.skband');if(!e){if(b)b.remove();return}if(!b){b=document.createElement('i');b.className='skband';ln.appendChild(b)}
+   const r=ln.getBoundingClientRect(),x0=Math.min(d.x,e.clientX)-r.left,y0=Math.min(d.y,e.clientY)-r.top;b.style.cssText=`left:${x0}px;top:${y0}px;width:${Math.abs(e.clientX-d.x)}px;height:${Math.abs(e.clientY-d.y)}px`};
   const move=e=>{if(!sk||e.pointerId!==sk.ptr)return;const g=skGrid(sk.id);if(!g){end(e);return}
    if(!sk.moved&&Math.hypot(e.clientX-sk.x,e.clientY-sk.y)<4)return;sk.moved=true;sk.copy=e.altKey;const c=cellAt(e.clientX,e.clientY);
    if(sk.mode==='note'){if(c&&c.id===sk.id){[sk.dRow,sk.dStep]=skDelta(g,sk.src,c.j-sk.j,c.k-sk.k)}ghost(sk,true);return}
-   sk.mode='band';if(!c||c.id!==sk.id)return;const j0=Math.min(sk.j,c.j),j1=Math.max(sk.j,c.j),k0=Math.min(sk.k,c.k),k1=Math.max(sk.k,c.k),sel=new Set(sk.add?sk.before:[]);
+   if(sk.mode==='resize'){if(c&&c.id===sk.id)sk.d=c.k-sk.k;const ln=laneOf(sk.id);if(ln){ln.querySelectorAll('.mxskc.ghost').forEach(x=>x.classList.remove('ghost'));for(let s=sk.r[0];s<=Math.max(sk.r[0],sk.r[1]+sk.d);s++){const x=ln.querySelector(`[data-skcell="${CSS.escape(sk.id)}:${sk.r[2]}:${s}"]`);if(x)x.classList.add('ghost')}}return}
+   sk.mode='band';band(sk,e);if(!c||c.id!==sk.id)return;const j0=Math.min(sk.j,c.j),j1=Math.max(sk.j,c.j),k0=Math.min(sk.k,c.k),k1=Math.max(sk.k,c.k),sel=new Set(sk.add?sk.before:[]);
    for(let s=k0;s<=k1;s++)if(g.arr[s]>=j0&&g.arr[s]<=j1)sel.add(s);skSetSel(sk.id,sel);skPaintSel(sk.id)};
-  const end=e=>{if(!sk||e.pointerId!==sk.ptr)return;const d=sk;sk=null;window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);ghost(d,false);const g=skGrid(d.id);if(!g)return;d.copy=d.copy||e.altKey;
+  const end=e=>{if(!sk||e.pointerId!==sk.ptr)return;const d=sk;sk=null;window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);ghost(d,false);band(d,null);const g=skGrid(d.id);if(!g)return;d.copy=d.copy||e.altKey;
    if(e.type!=='pointerup'){skPaintSel(d.id);return}
-   if(d.mode==='note'){if(d.moved){if(!skMove(d.id,new Set(d.src),d.dRow,d.dStep,d.copy))draw()}else{const sel=skSel(d.id);if(d.add&&d.was)sel.delete(d.k);else if(!d.add){sel.clear();sel.add(d.k)}skSetSel(d.id,sel);skPaintSel(d.id)}return}  // a click selects; it never sounds the step
-   if(d.mode==='add'){g.arr[d.k]=d.j;skSetSel(d.id,new Set([d.k]));MX._skAdded={id:d.id,k:d.k,t:performance.now()};skEdited(d.id);return}
+   if(d.mode==='note'){if(d.moved){if(!skMove(d.id,new Set(d.src),d.dRow,d.dStep,d.copy))draw()}else{const sel=skSel(d.id),run=d.r?Array.from({length:d.r[1]-d.r[0]+1},(_,i)=>d.r[0]+i):[d.k];if(d.add&&d.was)run.forEach(s=>sel.delete(s));else if(!d.add){sel.clear();run.forEach(s=>sel.add(s))}skSetSel(d.id,sel);skPaintSel(d.id)}return}  // a click selects; it never sounds the step
+   if(d.mode==='resize'){const ln=laneOf(d.id);if(ln)ln.querySelectorAll('.mxskc.ghost').forEach(x=>x.classList.remove('ghost'));if(!d.moved||!vcResize(d.id,skSel(d.id),d.k,d.d||0))skPaintSel(d.id);return}
+   if(d.mode==='empty'){if(!d.moved)skPaintSel(d.id);else draw();return}   // (a chopper: a click on an empty step drops the selection; a double-click puts a note)
+   if(d.mode==='add'){if(skIsVC(g.p)){vcNst(g.p);if(g.arr[d.k+1]===d.j)g.p.nst[d.k+1]=1}g.arr[d.k]=d.j;skPutStart(g.p,d.k,1);skSetSel(d.id,new Set([d.k]));MX._skAdded={id:d.id,k:d.k,t:performance.now()};skEdited(d.id);return}
    draw()};
   L.addEventListener('pointerdown',e=>{if(st.tab!=='M'||e.button!==0||!e.target.closest)return;const c=e.target.closest('[data-skcell]');if(!c)return;const [id,j,k]=c.dataset.skcell.split(':'),g=skGrid(id);if(!g)return;e.preventDefault();
    const ln=laneOf(id);if(ln&&document.activeElement!==ln)ln.focus({preventScroll:true});
-   const J=+j,K=+k,on=g.arr[K]===J,add=e.shiftKey||e.metaKey||e.ctrlKey,sel=skSel(id),was=on&&sel.has(K);
-   sk={id,ptr:e.pointerId,x:e.clientX,y:e.clientY,j:J,k:K,moved:false,mode:on?'note':'add',add,was,copy:e.altKey,before:new Set(sel),dRow:0,dStep:0,src:[]};
-   if(on){if(!was){if(!add)sel.clear();sel.add(K);skSetSel(id,sel)}sk.src=[...skSel(id)].filter(s=>g.arr[s]>=0);skPaintSel(id)}
+   const J=+j,K=+k,on=g.arr[K]===J,add=e.shiftKey||e.metaKey||e.ctrlKey,sel=skSel(id),was=on&&sel.has(K),vc=skIsVC(g.p),run=vc&&on?vcRunAt(g.arr,K,g.p):null,cr=c.getBoundingClientRect();
+   const edge=!!run&&run[1]===K&&e.clientX>cr.right-Math.min(6,cr.width/3);   // (a chopper's note's right edge: its length)
+   sk={id,ptr:e.pointerId,x:e.clientX,y:e.clientY,j:J,k:K,moved:false,mode:edge?'resize':on?'note':'add',add,was,copy:e.altKey,before:new Set(sel),dRow:0,dStep:0,src:[],r:run,d:0};
+   if(on&&run){const steps=[];for(let s=run[0];s<=run[1];s++)steps.push(s);if(!was){if(!add)sel.clear();steps.forEach(s=>sel.add(s));skSetSel(id,sel)}sk.src=[...skSel(id)].filter(s=>g.arr[s]>=0);skPaintSel(id)}   // (a chopper: the whole note)
+   else if(on){if(!was){if(!add)sel.clear();sel.add(K);skSetSel(id,sel)}sk.src=[...skSel(id)].filter(s=>g.arr[s]>=0);skPaintSel(id)}
    else if(!add&&sel.size){skSetSel(id,null);skPaintSel(id)}
    window.addEventListener('pointermove',move);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)});
   L.addEventListener('dblclick',e=>{if(st.tab!=='M'||!e.target.closest)return;const c=e.target.closest('[data-skcell]');if(!c)return;const [id,j,k]=c.dataset.skcell.split(':'),g=skGrid(id);if(!g)return;e.preventDefault();const K=+k,J=+j,a=MX._skAdded;
    if(a&&a.id===id&&a.k===K&&performance.now()-a.t<700){MX._skAdded=null;return}  // (the first click of this double put the step there: it stays)
-   if(g.arr[K]===J){g.arr[K]=-1;MX.skSel=null}else{g.arr[K]=J;skSetSel(id,new Set([K]))}skEdited(id)});
+   if(g.arr[K]===J){g.arr[K]=-1;MX.skSel=null}else{if(skIsVC(g.p)){vcNst(g.p);if(g.arr[K+1]===J)g.p.nst[K+1]=1}g.arr[K]=J;skPutStart(g.p,K,1);skSetSel(id,new Set([K]))}skEdited(id)});
   L.addEventListener('keydown',e=>{if(st.tab!=='M'||!e.target.closest)return;const ln=e.target.closest('[data-sklane]');if(!ln)return;const id=ln.dataset.sklane,g=skGrid(id);if(!g)return;const sel=skSel(id);
-   if(e.key==='Escape'){if(sk){const d=sk;sk=null;ghost(d,false)}skSetSel(id,null);skPaintSel(id);e.preventDefault();e.stopPropagation();return}
+   if(e.key==='Escape'){if(sk){const d=sk;sk=null;ghost(d,false);band(d,null)}skSetSel(id,null);skPaintSel(id);e.preventDefault();e.stopPropagation();return}
    if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&e.key.toLowerCase()==='d'){skDuplicate(id);e.preventDefault();e.stopPropagation();return}
    if(e.key==='Backspace'||e.key==='Delete'){if(sel.size)skRemove(id,sel);e.preventDefault();e.stopPropagation();return}
    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='a'){skSetSel(id,new Set(g.arr.map((j,s)=>j>=0?s:-1).filter(s=>s>=0)));skPaintSel(id);e.preventDefault();e.stopPropagation();return}
-   const dr=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0,ds=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+   if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&e.key.toLowerCase()==='c'&&sel.size){const ss=[...sel].filter(s=>g.arr[s]>=0).sort((a,b)=>a-b);const S0=vcStartsOf(g.p),inS=new Set(ss);MX.skClip={n:ss.length?ss[ss.length-1]-ss[0]+1:0,steps:ss.map(s=>[s-ss[0],g.arr[s],(g.p.cond||[])[s]||null,S0[s]||!inS.has(s-1)])};e.preventDefault();e.stopPropagation();return}
+   if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&e.key.toLowerCase()==='v'&&MX.skClip&&MX.skClip.steps.length){const C=MX.skClip,cyc=g.arr.length,res=g.p.res||16,ss=[...sel].sort((a,b)=>a-b);   // (at the playhead's step while it plays, else right after the selection)
+    const at=MX.on?((Math.floor((AC.currentTime-MX.t0)/(barLenM()/res))%cyc)+cyc)%cyc:ss.length?ss[ss.length-1]+1:0,put=new Set();
+    if(skIsVC(g.p)){const S0=vcStartsOf(g.p);vcNst(g.p);g.arr.forEach((j,s)=>{if(S0[s])g.p.nst[s]=1})}C.steps.forEach(([o,j,c,b])=>{const t=at+o;if(t>=cyc||j>=g.rows)return;g.arr[t]=j;skPutCond(g.p,t,c);skPutStart(g.p,t,b!==false);put.add(t)});if(put.size){skSetSel(id,put);skEdited(id)}e.preventDefault();e.stopPropagation();return}
+   const dr=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0,ds=(e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0)*(e.shiftKey&&skIsVC(g.p)?(g.p.res||16):1);
    if((dr||ds)&&!e.metaKey&&!e.ctrlKey&&!e.altKey){if(sel.size)skMove(id,sel,dr,ds);e.preventDefault();e.stopPropagation()}});
   // the lane's own clicks: randomize, and the settings (change)
   L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const b=e.target.closest('[data-skrand]');if(!b)return;const id=b.dataset.skrand,p=MX.slots[id];if(!p?.loops)return;
-   p.seq=skipRandom(p.loops.length,(p.n||1)*(p.res||16),skRun(p.run),skDens(p.density));MX.skSel=null;skChanged(id)});
+   skGenerate(p);skChanged(id)});
   // a layer's name opens its menu (one a page, this session only): shuffle its chops (every chop once, where it plays), or
   // the song's order; a click elsewhere or Esc shuts it
   const skMenuShut=()=>{if(!MX.skMenu)return;MX.skMenu=null;document.querySelectorAll('.skmenu').forEach(m=>m.remove());document.querySelectorAll('[data-skmenu][aria-expanded="true"]').forEach(b=>{b.setAttribute('aria-expanded','false');b.classList.remove('on')})};
@@ -7965,20 +8977,25 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const m=e.target.closest('[data-skmenu]');
    if(m){const [id,j]=m.dataset.skmenu.split(':'),o=MX.skMenu;MX.skMenu=o&&o.id===id&&o.j===+j?null:{id,j:+j};draw();return}
    const b=e.target.closest('[data-skshuf],[data-skorder]');if(!b)return;const [id,j]=(b.dataset.skshuf||b.dataset.skorder).split(':'),p=MX.slots[id],l=p?.loops?.[+j];MX.skMenu=null;if(!l){draw();return}
-   if(b.dataset.skshuf)skSetOrder(l,skShuffled((p.n||1)*(p.res||16)));else delete l.order;MX.skSel=null;skChanged(id)});
+   if(b.dataset.skshuf){const cyc=(p.n||1)*(p.res||16),e=skEmpty(p,l),snd=e?e.map((x,c)=>x?-1:c).filter(c=>c>=0):[];  // (its sounding chops only, while it has any)
+    skSetOrder(l,snd.length?skDealChops(cyc,snd,(p.seq||[]).map((x,s)=>x===+j?s:-1).filter(s=>s>=0)):skShuffled(cyc))}else delete l.order;MX.skSel=null;skChanged(id)});
   L.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const x=e.target.closest('[data-skx]');if(x){const [id,j]=x.dataset.skx.split(':');skipRemoveLoop(id,+j);return}const b=e.target.closest('[data-skdie]');if(!b)return;const [id,j]=b.dataset.skdie.split(':');skipDealOne(id,+j)});
   // the density slider as it moves: the sequence thinned or filled at once, the cells repainted; the step is kept on release
   const skPaintCells=id=>{const ln=laneOf(id),p=MX.slots[id];if(!ln||!p?.loops)return;ln.querySelectorAll('[data-skcell]').forEach(c=>{const [,j,k]=c.dataset.skcell.split(':');c.classList.toggle('on',p.seq[+k]===+j)});MX.skSel=null;skPaintSel(id)};
-  L.addEventListener('input',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};if(!ds.skdens)return;const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=skDensify(p.seq,p.loops.length,p.density);const o=t.parentElement&&t.parentElement.querySelector('output');if(o)o.textContent=Math.round(p.density*100)+'%';skPaintCells(id)});
+  L.addEventListener('input',e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};if(!ds.skdens)return;const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=p.rseed?skNest(p,p.seq,skPattern(p,p.rseed),p.density):skDensify(p.seq,p.loops.length,p.density,skOk(p));const o=t.parentElement&&t.parentElement.querySelector('output');if(o)o.textContent=Math.round(p.density*100)+'%';skPaintCells(id)});
   L.addEventListener('change',async e=>{if(st.tab!=='M')return;const t=e.target,ds=t.dataset||{};
-   if(ds.skdens){const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=skDensify(p.seq,p.loops.length,p.density);MX.skSel=null;skChanged(id);return}
-   if(ds.skfrom){const id=ds.skfrom,p=MX.slots[id];if(!p?.loops)return;const v=skFrom(t.value);if(v===skFrom(p.from))return;p.from=v;save();draw();await skipRoll(id,false,'from');return}
+   if(ds.skdens){const id=ds.skdens,p=MX.slots[id];if(!p?.loops)return;p.density=skDens(t.value);p.seq=p.rseed?skNest(p,p.seq,skPattern(p,p.rseed),p.density):skDensify(p.seq,p.loops.length,p.density,skOk(p));MX.skSel=null;skChanged(id);return}
+   if(ds.skfrom){const id=ds.skfrom,p=MX.slots[id];if(!p?.loops)return;const v=skFrom(t.value);if(v===skFrom(p.from))return;const D=skdUntouched(p)?skdFor(v):null;p.from=v;save();draw();await skipRoll(id,false,'from',D||false);return}
    if(ds.skcount){const id=ds.skcount,p=MX.slots[id];if(!p?.loops)return;const want=+t.value;
-    if(want<p.loops.length){p.loops=p.loops.slice(0,want);p.seq=skDensify(p.seq.map(j=>j<want?j:-1),want,skDens(p.density));MX.skSel=null;skChanged(id)}
-    else if(want>p.loops.length){p._loading=true;draw();const rec=MX.recent[id]||(MX.recent[id]=[]),loops=await skipDeal(id,want,p.n||1,rec,'add',p.loops,p.from,TR.speedOf(p));if(MX.slots[id]!==p)return;p.loops=loops;p._loading=false;skChanged(id,true)}return}
+    if(want<p.loops.length&&skIsVC(p)){p.loops=p.loops.slice(0,want);skChanged(id,true)}  // (a chopper: its waveform made again from the loops that stay)
+    else if(want<p.loops.length){p.loops=p.loops.slice(0,want);p.seq=skDensify(p.seq.map(j=>j<want?j:-1),want,skDens(p.density),skOk(p));MX.skSel=null;skChanged(id)}
+    else if(want>p.loops.length){p._loading=true;draw();const rec=MX.recent[id]||(MX.recent[id]=[]),had=p.loops.length,loops=await skipDeal(id,want,skIsVC(p)?vcDealN(p):p.n||1,rec,'add',p.loops,p.from,TR.speedOf(p));if(MX.slots[id]!==p)return;vcAll(p,loops.slice(had));p.loops=loops;p._loading=false;skChanged(id,true)}return}
+   if(ds.vcnew){const p=MX.slots[ds.vcnew];if(!skIsVC(p))return;const v=VC_NEW.some(x=>x[0]===t.value)?t.value:'1/8';if(v==='1/8')delete p.vnew;else p.vnew=v;skChanged(ds.vcnew);return}   // (New chop: a click's chop length)
+   if(ds.vcsemi){const [id,i]=ds.vcsemi.split(':'),p=MX.slots[id],l=skIsVC(p)&&p.loops[+i];if(!l)return;const v=Math.max(-12,Math.min(12,Math.round(+t.value)||0));if(v)l.semis=v;else delete l.semis;vcRetune(id);skChanged(id);return}   // (a loop's song pitch: its chops up or down)
+   if(ds.vcbars){const id=ds.vcbars,p=MX.slots[id];if(!skIsVC(p))return;const v=+t.value;if(![1,2,4,8,16,VC_ALL].includes(v)||v===vcBars(p))return;if(v===4)delete p.vbars;else p.vbars=v;p.loops.forEach(l=>{l.n=v;if(v>=VC_ALL&&l.track!=null&&!l.bounce)l.bar0=0});p._loading=true;skChanged(id,true);return}   // (a chopper's Bars: its loops that long, from where they start)
    if(ds.sklen){const id=ds.sklen,p=MX.slots[id];if(!p?.loops)return;const to=+t.value;if(!(to>0)||to===(p.n||1)){draw();return}skSetLen(p,to);p._loading=true;skChanged(id,true);return}
    if(ds.skres){const id=ds.skres,p=MX.slots[id];if(!p?.loops)return;const to=+t.value,from=p.res||16;if(to===from)return;const f=to/from,cyc=(p.n||1)*to,seq=[];  // finer: each step repeated; coarser: the first of each pair
-    for(let s=0;s<cyc;s++)seq.push(p.seq[Math.floor(s/f)]??-1);p.loops.forEach(l=>{const o=skIsOrder(l.order,(p.n||1)*from)?l.order:null;if(!o)return;const out=[];for(let s=0;s<cyc;s++){const c=o[Math.floor(s/f)];out.push(c<0?-1:f>1?c*f+s%f:Math.floor(c*f))}skSetOrder(l,out)});if(p.pitch&&window.SLICETUNE){const t=window.SLICETUNE.restep(p.pitch,f,cyc);if(t)p.pitch=t;else delete p.pitch}p.seq=seq;p.res=to;p._next=null;MX.skSel=null;skChanged(id);return}
+    for(let s=0;s<cyc;s++)seq.push(p.seq[Math.floor(s/f)]??-1);p.loops.forEach(l=>{const o=skIsOrder(l.order,(p.n||1)*from)?l.order:null;if(!o)return;const out=[];for(let s=0;s<cyc;s++){const c=o[Math.floor(s/f)];out.push(c<0?-1:f>1?c*f+s%f:Math.floor(c*f))}skSetOrder(l,out)});if(p.pitch&&window.SLICETUNE){const t=window.SLICETUNE.restep(p.pitch,f,skPlen(p)*to);if(t)p.pitch=t;else delete p.pitch}if(Array.isArray(p.cond)){const c0=p.cond;p.cond=Array.from({length:cyc},(_,s)=>c0[Math.floor(s/f)]||null)}['acc'].forEach(k=>{const a=p[k];if(Array.isArray(a)&&a.length===(p.n||1)*from)p[k]=Array.from({length:cyc},(_,s)=>a[Math.floor(s/f)]??0)});p.seq=seq;p.res=to;p._next=null;MX.skSel=null;skChanged(id);return}
    if(ds.skrun){const [id,i]=ds.skrun.split(':'),p=MX.slots[id];if(!p?.loops)return;const r=skRun(p.run),v=Math.max(1,Math.min(64,Math.round(+t.value)||1));r[+i]=v;if(+i===1&&v<r[0])r[0]=v;if(+i===0&&v>r[1])r[1]=v;p.run=skRun(r);save();markSave();draw()}});
  }
 
@@ -8024,7 +9041,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
  function lyKind(R){return R==='rack'?'rack':R==='skip'?'skip':R==='oneshot'||R==='vox'||R==='pad'?'sample':'stem'}
  // what a layer plays, whatever its settings (layers.layer_key makes the same)
  function lyKey(R,p){const k=lyKind(R),cut=p.cut&&p.cut.length;
-  const id=k==='stem'?[p.track,p.bar0,p.n,p.k||1,cut?p.cut:0,cut&&p.xf||0,p.pr&&p.pr.length?p.pr:0,...(p.back?['back']:[])]:k==='sample'?[p.sample]:k==='skip'?[skFrom(p.from),...(p.loops||[]).map(l=>[l.track,l.bar0,p.n||1,l.k||1,...(l.order?[l.order]:[])]),p.seq||[],p.res||16]:(p.pads||[]).map(x=>[x.sample,(x.steps||[]).slice().sort((a,b)=>a-b)]);
+  const id=k==='stem'&&p.bounce?['bounce',p.bounce]:k==='stem'?[p.track,p.bar0,p.n,p.k||1,cut?p.cut:0,cut&&p.xf||0,p.pr&&p.pr.length?p.pr:0,...(p.back?['back']:[])]:k==='sample'?[p.sample]:k==='skip'?[skFrom(p.from),...(p.loops||[]).map(l=>[l.track,l.bar0,p.n||1,l.k||1,...(l.order?[l.order]:[]),...(l.bounce?['bounce',l.bounce]:[])]),p.seq||[],p.res||16]:(p.pads||[]).map(x=>[x.sample,(x.steps||[]).slice().sort((a,b)=>a-b)]);
   return `${k}:${R}:${JSON.stringify(id)}`}
  function lyHas(R,p){return has(p)&&lyS().keys.has(lyKey(R,p))}
  function lyLib(p){return !!p.sample&&!String(p.sample).startsWith('stem:')}
@@ -8111,13 +9128,40 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
   hpush(id);toast(`${x.name||x.source||'the layer'} → ${TR.name(R)}`);await sync();if(!MX.on)play(true)}
  async function lyAud(x){const was=MX._lyAud;if(MX._lyAudSrc){try{MX._lyAudSrc.stop()}catch(e){}MX._lyAudSrc=null}MX._lyAud=null;if(was===x.id){lyDraw();return}
   MX._lyAud=x.id;lyDraw();AC.resume();const p=x.part;let buf;
-  try{if(x.kind==='stem'){const r=await api('api/stems/render',{track:p.track,stem:x.role,bar0:p.bar0,n:p.n,k:p.k||1,bpm:MX.bpm,semis:0,cond:p.cond,cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p)});buf=TR.faded(await decode(url(r.url)),p)}
+  try{if(x.kind==='stem'){const r=await api('api/stems/render',TR.bounceRq(p,{track:p.track,stem:x.role,bar0:p.bar0,n:p.n,k:p.k||1,bpm:MX.bpm,semis:0,cond:p.cond,tune:x.role==='vocals'?TR.tuneReq(p,x.song_key||MX.key||(MX.info&&MX.info.key)):undefined,cut:p.cut&&p.cut.length?p.cut:undefined,xf:p.xf||undefined,pr:p.pr&&p.pr.length?p.pr:undefined,groove:gProf(p)},skKey()));buf=TR.faded(await decode(url(r.url)),p)}
    else if(x.kind==='rack'){const r=await api('api/stems/rackloop',{bpm:MX.bpm,rack:{groove:gProf(),n:p.n||1,every:1,swing:p.swing||0,human:p.human||0,seed:p.seed||1,pads:p.pads}});buf=await decode(url(r.url))}
    else if(x.kind==='skip'){const r=await api('api/stems/skiploop',{bpm:MX.bpm,skip:skipReq(p)});buf=await decode(url(r.url))}
    else if(String(p.sample).startsWith('stem:')){const [,track,stem,bar0,n,k,semis,cond,legacy,pieces,tune]=p.sample.split(':');const r=await api('api/stems/render',{track:+track,stem,bar0:+bar0,n:+n,k:+k,bpm:MX.bpm,semis:+semis,legacy:legacy==='1',cond:+cond||undefined,cut:pieces||undefined,tune:tune||undefined});buf=await decode(url(r.url))}
    else buf=await decode(url(p.sample))}catch(e){if(MX._lyAud===x.id){MX._lyAud=null;lyDraw()}toast('layers: '+e.message);return}
   if(MX._lyAud!==x.id)return;const s=AC.createBufferSource(),g=AC.createGain();g.gain.value=0.8;s.buffer=buf;s.connect(g);g.connect(AC.destination);
   s.onended=()=>{if(MX._lyAudSrc===s){MX._lyAudSrc=null;MX._lyAud=null;lyDraw()}};MX._lyAudSrc=s;s.start()}
+ // ---------- Bounce to a layer: a Step Slicer's cycle kept as audio. The server renders it as the play strip does (its chops, sequence,
+ // levels and melody in, the track's effects left out), at the mixer's tempo and key (serve.bounce_skip), and keeps it twice: a loop in
+ // the library (tag bounce), and a layer in Layers under the slicer's stem. A layer, a slicer's row or a stem part can then play that
+ // file (bounce: its library path) as it plays a song's bars. Flatten: this slicer's rows become the one bounced layer, sequenced all on it
+ async function slBounce(id){const p=MX.slots[id];if(!p||!p.loops||!p.loops.length||!(p.seq||[]).some(j=>j>=0)){toast('nothing to bounce: the slicer has no steps');return}
+  if(MX._slBn)return;MX._slBn=id;toast('bouncing…');
+  try{const r=await api('api/stems/skipbounce',{bpm:MX.bpm,key:skKey()||undefined,skip:skipReq(p)});lyIn(r);lyDraw();draw();
+   try{const row=r.row,js=typeof BYTRACK!=='undefined'&&r.layer?BYTRACK.get(r.layer.part.track):null;if(row&&js&&js.length&&!byPath.has(row.path))addRow(js[0],row)}catch(e){}   // (in Samples too, as the sketch's bounce is)
+   slToast(`Bounced: a loop in your library, and in Layers under ${(LY_GROUPS.find(g=>g[0]===r.layer.role)||[0,r.layer.role])[1]}.`,id,r.layer)}
+  catch(e){toast('bounce failed: '+e.message)}finally{MX._slBn=null}}
+ function slToast(msg,id,layer){let el=$('slbntoast');if(el)el.remove();el=document.createElement('div');el.id='slbntoast';el.className='lypop';
+  el.style.cssText='left:50%;bottom:24px;top:auto;transform:translateX(-50%);width:auto;max-width:92vw';el.setAttribute('role','status');
+  el.innerHTML=`<div><span>${esc(msg)}</span> <button type="button" class="tbtn" data-slflat title="this slicer's layers become the one bounced layer, all its steps on it (↶ brings them back)">Flatten</button> <button type="button" class="tbtn" data-lypopopen>open Layers</button> <button type="button" class="tbtn" data-lypopx aria-label="Close">×</button></div>`;
+  el.addEventListener('click',e=>{if(e.target.closest('[data-slflat]')){el.remove();slFlatten(id,layer)}else if(e.target.closest('[data-lypopopen]')){el.remove();lyOpen(true)}else if(e.target.closest('[data-lypopx]'))el.remove()});
+  document.body.appendChild(el);setTimeout(()=>{if(el.isConnected)el.remove()},20000)}
+ function slFlatten(id,layer){const p=MX.slots[id];if(!p||!p.loops||!layer||!layer.part||!layer.part.bounce)return;
+  hpush(id);const q=layer.part,cyc=(p.n||1)*(p.res||16);
+  p.loops=[{track:q.track,bar0:q.bar0||0,n:p.n||1,k:1,semis:0,bounce:q.bounce,artist:'Bounce',title:layer.name||layer.source||'slicer bounce'}];
+  p.seq=Array(cyc).fill(0);delete p.pitch;delete p.pseed;delete p.formant;p._next=null;MX.skSel=null;MX.skMenu=null;
+  hpush(id);skChanged(id,true);toast('flattened: one layer, every step on it · ↶ brings the layers back')}
+ // a slicer's row plays one of your bounced layers
+ function slUse(id,j,x){const p=MX.slots[id],l=p&&p.loops&&p.loops[j];MX.skMenu=null;if(!l||!x||!x.part||!x.part.bounce){draw();return}
+  Object.assign(l,{track:x.part.track,bar0:x.part.bar0||0,k:1,semis:0,bounce:x.part.bounce,artist:'Bounce',title:x.name||x.source||'bounced layer'});
+  delete l.order;delete l._buf;delete l._bk;delete l._rq;delete l._ct;skChanged(id,true)}
+ document.addEventListener('click',e=>{if(st.tab!=='M'||!e.target.closest)return;const u=e.target.closest('[data-skuse]');
+  if(u){const [id,j]=u.dataset.skuse.split(':');MX.skMenu={id,j:+j,use:true};draw();return}
+  const k=e.target.closest('[data-skpick]');if(!k)return;const [id,j,lid]=k.dataset.skpick.split(':');slUse(id,+j,(lyS().list||[]).find(x=>x.id===+lid))});
  function lyWire(el){const S_=lyS(),byId=id=>(S_.list||[]).find(x=>x.id===+id);
   el.addEventListener('input',e=>{if(e.target.id==='lyq'){S_.q=e.target.value;lyDraw()}});
   el.addEventListener('keydown',async e=>{const t=e.target;
@@ -8137,7 +9181,7 @@ midiBtn();if(navigator.requestMIDIAccess&&navigator.permissions)navigator.permis
    if(d.lyuntag)return lyApi('layer_tags',{id:x.id,tags:x.tags.filter(t=>t!==d.t)});
    if(d.lyunfav)return lyApi('layer_unfav',{id:x.id})})}
  document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('.tabs button'))setTimeout(lyVis,0)},true);
- window.CRATE.TR=TRACKS;window.CRATE.skTune=SKT;window.CRATE.mxSig=sig;window.CRATE.MX=MX;window.CRATE.mxState=state;window.CRATE.mxSave=save;window.CRATE.mxRoll=roll;window.CRATE.mxRollAll=rollAll;window.CRATE.mxPlay=play;window.CRATE.mxSync=sync;window.CRATE.lyPut=lyPut;window.CRATE.lyKey=lyKey;window.CRATE.mxRefreshSongs=refreshSongs;Object.assign(window.CRATE,{rkPlan,rkPasses,rackPads,rkComplete,rkSlice,rkStarter})}
+ window.CRATE.TR=TRACKS;window.CRATE.skTune=SKT;window.CRATE.mxSig=sig;window.CRATE.MX=MX;window.CRATE.mxState=state;window.CRATE.mxSave=save;window.CRATE.mxRoll=roll;window.CRATE.mxRollAll=rollAll;window.CRATE.mxPlay=play;window.CRATE.mxSync=sync;window.CRATE.lyPut=lyPut;window.CRATE.lyKey=lyKey;window.CRATE.mxRefreshSongs=refreshSongs;Object.assign(window.CRATE,{rkPlan,rkPasses,rackPads,rkComplete,rkSlice,rkStarter,skVarOut,skVarSig,skSetCond,skSetTrackVar,acNow:()=>AC.currentTime,skPass:(id,k)=>{const p=MX.slots[id],V=p&&skVarNow(p);return V?skPassOf(V,k):null},skPassInput:id=>{const p=MX.slots[id],V=p&&skVarNow(p);return V?JSON.parse(JSON.stringify(V.V)):null},skSkipReq:id=>MX.slots[id]?skipReq(MX.slots[id]):null,mdAuto,mdSetPlen:(id,b)=>{const p=MX.slots[id];if(p&&mdSetPlen(p,b)){mdEdited(id);return true}return false},VC_RECORD:()=>VC_RECORD,skDockPaint,vcKey,vcRelease,vcTuneToggle,vcWheelSet,vcPassOf,vcNote,vcSung,vcDebug,vcRetune,vcBake,vcChopBuf,vcAddAt,vcHit,vcCommit,vcMidi,vcChops,vcGen,vcOwnStep,vcTarget,skIsVC,mdKnobMidi:v=>{const id=vcTarget();if(id){cancelAnimationFrame(vcSpring.r||0);vcWheelSet(id,Math.round(Math.max(0,Math.min(1,v))*7),true)}},skEmpty:(id,j)=>{const p=MX.slots[id],l=p?.loops?.[j];return l?skEmpty(p,l):null},skOnChops:(id,j)=>{const p=MX.slots[id],l=p?.loops?.[j];return l?skOnChops(p,l):null},skGen:(id,seed)=>{const p=MX.slots[id];return p?.loops?skGen(p,seed):null}})}
 // ---------- sliders: keep each one's fill (--a .. --b, see studio.css) in step with its value. The fill runs from the
 // minimum, or from zero when the range spans it (EQ, tune, dB), so "all the way down" and "0" both look off.
 {const paint=el=>{const mn=+el.min||0,mx=el.max===''?100:+el.max,v=+el.value,span=mx-mn||1,p=Math.max(0,Math.min(1,(v-mn)/span)),z=mn<0&&mx>0?(0-mn)/span:0;

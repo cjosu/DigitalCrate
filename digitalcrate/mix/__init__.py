@@ -16,10 +16,13 @@ Each module imports only from the ones above it in MODULES:
     samples       one-shot and pad tracks: the sample pools, oneshot(), pad(), sample_fits()
     fits          info(), pitch_options(), area fits, top_fits()
     loops         one-shot loops and drum racks to audio
+    vclean        a Vocal Chopper's vocals cleaned (lead only, reverb off), made in the background once a song
+    vchop         the Vocal Chopper: its material (vocal loops' sounding bits joined), its passes and its audio
     breath        the breath conductor, Submerge's hall, the stretched shadow (Spatial FX on the page; docs/plans/spatial-fx.md)
     strip         the play strip's run as its auto plays it, for the export's "strip" layout
+    slicer_live   a Step Slicer as playable chops for Live: a Drum Rack of its chops and a MIDI clip with chances
     live_export   export() to Ableton Live and where it writes
     saved         saved mixes
 """
 MODULES = ("core", "ssmap", "groove", "prep", "render", "slicetune", "align", "keys", "cycles", "deals", "dice", "pitch", "samples",
-           "fits", "loops", "breath", "strip", "live_export", "saved")
+           "fits", "loops", "vclean", "vchop", "breath", "strip", "slicer_live", "live_export", "saved")

@@ -1,12 +1,13 @@
 """Rendering a part: n bars of one stem at the mixer's tempo and key, cleaned, cut, pitched by areas (render())."""
 import hashlib
 import re
+import threading
 from contextlib import nullcontext
 
 import numpy as np
 
 from .. import basscond, config as C
-from . import core
+from . import core, prep
 from .core import _cache_output, DRUM_ROLES, PEAK_RATE, ROLES
 from .prep import library, PEAK_CEILING, TARGET_RMS, tops_prepared, tops_ready
 from .groove import OFF_GRID, song_map
@@ -233,6 +234,25 @@ def parse_tune(text):
 CONTOUR_V = 1  # bump when the tracking changes: the songs are tracked again
 
 
+TUNE_FOLD = 15   # contour frames either side: the register a frame is folded into (FOLD)
+
+
+def contour_fold(a):
+    """Each voiced frame (MIDI) an octave (or two) off the median of the voiced frames around it (TUNE_FOLD either side;
+    within 3 semitones of a whole octave, so a real leap stays) folded back: a frame heard an octave off is put back, a
+    lone octave jump is gone (slicetune.js fold)."""
+    a = np.asarray(a, np.float64)
+    out, n = a.copy(), len(a)
+    for i in np.flatnonzero(np.isfinite(a)):
+        w = a[max(0, i - TUNE_FOLD):min(n, i + TUNE_FOLD + 1)]
+        med = float(np.median(w[np.isfinite(w)]))
+        d = a[i] - med
+        k = float(np.floor(d / 12 + 0.5))
+        if abs(d) > 6 and abs(d - 12 * k) <= 3:   # (an octave off, give or take 3: not a real leap of a fifth or a sixth)
+            out[i] = a[i] - 12 * k
+    return out
+
+
 def contour(track, stem="vocals"):
     """The stem's pitch, tracked once (retune.fast_track) and kept beside it ("vocals-f0v1.npy", made again when the
     stem changes) -> (seconds a frame, f0 in Hz with 0 unvoiced)."""
@@ -256,6 +276,65 @@ def contour(track, stem="vocals"):
     return hop, f0
 
 
+def _contour_prepared(track, meta):
+    """A freshly prepared song's vocals pitch, tracked now so a Tune never waits for it when the song is dealt."""
+    if "vocals" in (meta or {}).get("stems", ()):
+        contour(track, "vocals")
+
+
+prep.ON_PREPARED.append(_contour_prepared)
+
+
+def contour_ready(track, stem="vocals"):
+    """True when the stem's contour is on disk and current (what contour() would read without tracking)."""
+    source = core.DIR / f"t{int(track)}" / f"{stem}.flac"
+    try:
+        return source.with_name(f"{stem}-f0v{CONTOUR_V}.npy").stat().st_mtime_ns >= source.stat().st_mtime_ns
+    except OSError:
+        return False
+
+
+_CONTOUR_LOCK = threading.Lock()  # guards the sets below
+_CONTOUR_RUN = threading.Lock()   # one contour tracked at a time
+_CONTOUR_BUSY = set()             # (track, stem) queued or running: asked for once
+_CONTOUR_FAILED = set()           # (track, stem) that could not be tracked this run: played untuned, not asked again
+
+
+def contour_start(track, stem="vocals"):
+    """Track the stem's contour in the background, one at a time, once a song. -> True when it is now (or already) on its way,
+    False when it is ready or failed before."""
+    key = (int(track), stem)
+    with _CONTOUR_LOCK:
+        if key in _CONTOUR_BUSY:
+            return True
+        if key in _CONTOUR_FAILED or contour_ready(*key):
+            return False
+        _CONTOUR_BUSY.add(key)
+
+    def work():
+        try:
+            with _CONTOUR_RUN:
+                if not contour_ready(*key):
+                    contour(*key)
+        except Exception as e:
+            _CONTOUR_FAILED.add(key)
+            print(f"    contour not tracked: {str(e)[:100]}", flush=True)
+        finally:
+            with _CONTOUR_LOCK:
+                _CONTOUR_BUSY.discard(key)
+
+    threading.Thread(target=work, name=f"contour-{key[0]}", daemon=True).start()
+    return True
+
+
+def defer_tune(track, stem, tune):
+    """A tuned request that must not wait: -> (tune to render with, pending). Its contour not tracked yet, the part is
+    rendered untuned at once (None) and pending is True while the contour is tracked in the background."""
+    if not tune or stem not in TUNABLE or contour_ready(track, stem):
+        return tune, False
+    return None, contour_start(track, stem)
+
+
 def _tuned(y, tune, src_at, shift_at, hop_c, f0):
     """y (2, N), a vocal loop, with its notes pulled to the key (TUNABLE). src_at(t): the song's second each of the
     loop's seconds t plays (NaN in a rest); shift_at(t): the semitones it is shifted there; hop_c, f0: the stem's
@@ -272,6 +351,7 @@ def _tuned(y, tune, src_at, shift_at, hop_c, f0):
     i = np.where(np.isfinite(s), np.round(np.nan_to_num(s, nan=-1) / hop_c), -1).astype(int)
     hz = np.where((i >= 0) & (i < len(f0)), f0[np.clip(i, 0, max(0, len(f0) - 1))] if len(f0) else 0, 0)
     midi = np.where(hz > 0, 69 + 12 * np.log2(np.maximum(hz, 1e-3) / 440) + shift_at(t), np.nan)
+    midi = contour_fold(midi)   # (a frame heard an octave off put back in its register: never pulled an octave)
     if np.isfinite(midi).sum() < 3:
         return y
     # round the loop twice so where it comes round the curve is where it would be playing on (its note, its glide)

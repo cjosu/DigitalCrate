@@ -927,8 +927,8 @@ def drum_rack(pads, dest):
         g = max(1e-6, float(p.get("gain", 1.0)))
         chain = min(CHAIN_MAX, max(0.0003162277571, g))
         vol = float(p["cell_db"]) if p.get("cell_db") is not None else 20 * math.log10(g / chain) - drum_sampler_db(p.get("vel_to_vol", 1.0))
-        cell = drum_cell(p["file"], dest, p.get("start", 0.0), p.get("length", 1.0), p.get("transpose", 0.0), p.get("hold"),
-                         p.get("decay", 0.25), vol, p.get("vel_to_vol", 1.0))
+        cell = p["device"]() if p.get("device") else drum_cell(p["file"], dest, p.get("start", 0.0), p.get("length", 1.0), p.get("transpose", 0.0), p.get("hold"),
+                         p.get("decay", 0.25), vol, p.get("vel_to_vol", 1.0))   # (device: a pad's own instrument, a Simpler per chop: mix/slicer_live.py)
         b = copy.deepcopy(frame)
         b.set("Id", str(k))
         _set(b, "Name/EffectiveName", p["name"]); _set(b, "Name/UserName", p["name"])
@@ -1026,8 +1026,12 @@ def midi_clip(cid, c, color, a, b):
     for k, pitch in enumerate(sorted({int(n[1]) for n in c["notes"]})):
         kt = ET.SubElement(kts, "KeyTrack", Id=str(k))
         ns = ET.SubElement(kt, "Notes")
-        for t, _, dur, vel in sorted(n for n in c["notes"] if int(n[1]) == pitch):
-            ET.SubElement(ns, "MidiNoteEvent", Time=_num(t), Duration=_num(dur), Velocity=str(int(vel)), OffVelocity="64", NoteId=str(nid))
+        for n_ in sorted((n for n in c["notes"] if int(n[1]) == pitch), key=lambda n: tuple(n[:4])):
+            t, dur, vel = n_[0], n_[2], n_[3]
+            ev = ET.SubElement(ns, "MidiNoteEvent", Time=_num(t), Duration=_num(dur), Velocity=str(int(vel)), OffVelocity="64")
+            if len(n_) > 4 and n_[4] is not None and float(n_[4]) < 1:   # a note's chance (Live 12's Probability, 0..1), as Live writes it
+                ev.set("Probability", _num(max(0.0, min(1.0, float(n_[4]))))); ev.set("IsEnabled", "true")
+            ev.set("NoteId", str(nid))
             nid += 1
         ET.SubElement(kt, "MidiKey", Value=str(pitch))
     _set(clip, "Notes/NoteIdGenerator/NextId", nid)

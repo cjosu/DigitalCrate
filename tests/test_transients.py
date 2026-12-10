@@ -82,3 +82,22 @@ def test_the_ableton_export_carries_transients(tmp_path, monkeypatch, stems_scra
     f = max((dest / "Parts").glob("Drums*"), key=lambda q: q.stat().st_mtime)
     y, plain = sf.read(str(f))[0], sf.read(str(drums))[0]
     assert len(y) == len(plain) and (y ** 2).sum() < 0.9 * (plain ** 2).sum()
+
+
+def test_a_step_slicer_shapes_each_layer_before_its_chops(tmp_path, monkeypatch, stems_scratch):
+    """Transients on a Step Slicer: each layer's whole loop, level-matched, is shaped (transients_loop) before its chops
+    are cut, so one layer all through is that layer shaped; the play strip's render is its own file, and 100 (or none)
+    renders as before."""
+    import soundfile as sf
+    from digitalcrate.mix.render import transients_loop
+    from test_units import _skip_env
+    stems, part, wavs, made, bpm = _skip_env(tmp_path, monkeypatch, stems_scratch)
+    lv = {k: v * stems.skip_gain(v) for k, v in wavs.items()}
+    out = tmp_path / "skip.wav"
+    stems.skip_loop(dict(part, tenv=0), bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    assert np.allclose(y, transients_loop(lv[1].astype(np.float32), SR, 0), atol=1e-5)
+    assert (y ** 2).sum() < (lv[1] ** 2).sum()
+    f0 = stems.skip_render(part, bpm)
+    assert stems.skip_render(dict(part, tenv=100), bpm) == f0                     # (off: the same file)
+    assert stems.skip_render(dict(part, tenv=30), bpm) != f0

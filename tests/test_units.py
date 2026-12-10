@@ -3696,6 +3696,7 @@ def test_mining_can_keep_a_songs_stems_for_mashup(tmp_path, monkeypatch, stems_s
     monkeypatch.setattr(models, "clap", lambda: type("C", (), {"embed_audio": staticmethod(lambda xs: np.ones((len(xs), 512), np.float32))})())
     monkeypatch.setattr(stems, "make_tops", lambda *a, **k: None)
     monkeypatch.setattr(stems, "make_chords", lambda *a, **k: None)
+    monkeypatch.setattr(stems, "contour", lambda *a, **k: None)   # (its pitch is tracked once prepared: tests/test_tune_async.py)
     bar, nb = 2.4, 20
     t = np.arange(int(nb * bar * SR)) / SR
     part = lambda hz: np.stack([0.2 * np.sin(2 * np.pi * hz * t)] * 2).astype(np.float32)

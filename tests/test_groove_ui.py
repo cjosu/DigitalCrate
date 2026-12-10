@@ -99,7 +99,7 @@ def ctx(groove_site):
         page.route("**/api/stems/info", info)
         page.goto(groove_site)
         page.click("#tabM")
-        page.wait_for_selector("#mxaddrole")
+        page.wait_for_selector("#mxadd")
         yield page, renders, swing
         browser.close()
         assert not errors, errors
