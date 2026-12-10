@@ -592,3 +592,47 @@ def test_a_drum_rack_has_the_variations_tab_too(vpage, tmp_path):
     page.locator(f'[data-mxrow="{rid}"] .mxrklane').click(position={"x": 2, "y": 2})
     page.keyboard.press("Meta+z")
     page.wait_for_function(f"(CRATE.MX.slots['{rid}'].pads[0].cond||[])[8]?.w===0.5", timeout=10000)
+
+
+def test_a_playing_slicers_variations_change_what_plays_on_the_next_pass(vpage):
+    """A playing Step Slicer: Reverse 100 % on every step (the track's rule) → the next passes play cut and reversed;
+    Stutter on a selected step → that step's pass has it; Reverse back to 0 → the passes after play plain again."""
+    page = vpage
+    sid = slicer(page, vocals=False)
+    page.evaluate("CRATE.MX.on||CRATE.mxPlay(true)")
+    page.evaluate(f"CRATE.TR.select('{sid}','vary')")
+    page.wait_for_selector("#treditor .skvrail")
+    page.wait_for_timeout(600)
+    n0 = page.evaluate("CRATE.skTune.log.length")
+    page.evaluate(f"CRATE.TR.set('{sid}','skvc_reverse',100)")
+    assert page.evaluate(f"CRATE.MX.slots['{sid}'].acond") == {"fx": "reverse"}
+    page.wait_for_function(f"CRATE.skTune.log.slice({n0}).some(x=>x.id==='{sid}'&&x.cut)", timeout=8000)   # (the next pass: cut)
+    fx = page.evaluate(f"CRATE.skPass('{sid}',1).fx")
+    assert any(f and f.get("fx") == "reverse" for f in fx)
+    k = page.evaluate(f"CRATE.MX.slots['{sid}'].seq.findIndex(j=>j>=0)")
+    click_step(page, sid, k)
+    page.evaluate(f"CRATE.TR.set('{sid}','skvc_stutter',100)")
+    f0 = page.evaluate(f"CRATE.skPass('{sid}',1).fx[{k}]")
+    assert f0 and f0["fx"] == "multi" and {x["fx"] for x in f0["list"]} == {"reverse", "stutter"}
+    page.keyboard.press("Escape")
+    page.evaluate(f"CRATE.skSetCond('{sid}',[{k}],null)")
+    page.evaluate(f"CRATE.TR.set('{sid}','skvc_reverse',0)")
+    assert not page.evaluate(f"CRATE.MX.slots['{sid}'].acond")
+    page.wait_for_function(f"(CRATE.MX.slots['{sid}']._sk||[]).length&&(CRATE.MX.slots['{sid}']._sk||[]).every(e=>!e.passes)", timeout=8000)   # (plain again)
+
+
+def test_the_server_plays_a_slicers_track_rule_and_its_effect_rows(tmp_path, monkeypatch, stems_scratch):
+    """The track's rule (acond: Reverse 100 % on every step) renders reversed on the server and keys the strip; at 0 it
+    is gone and the render is as before."""
+    import soundfile as sf
+    from digitalcrate.mix import strip as S
+    stems, part, wavs, made, bpm = _env(tmp_path, monkeypatch, stems_scratch)
+    out = tmp_path / "r.wav"
+    p = dict(part, seq=[0] * 16)
+    stems.skip_loop(p, bpm, out)
+    plain = sf.read(str(out), dtype="float32")[0].T
+    rev = dict(p, acond={"fx": [{"fx": "reverse"}]})
+    stems.skip_loop(rev, bpm, out)
+    y = sf.read(str(out), dtype="float32")[0].T
+    assert not np.allclose(y[:, :plain.shape[1]], plain, atol=1e-4)
+    assert stems.skip_render(rev, bpm) != stems.skip_render(p, bpm) and S._skip_sig(rev) != S._skip_sig(p)
