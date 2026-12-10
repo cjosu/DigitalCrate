@@ -780,11 +780,12 @@ def skip_cond_merge(base, over):
     for k in ("w", "ab", "sw", "sab"):
         if over.get(k) is not None:
             o[k] = over[k]
-    if over.get("fx"):
-        for k in ("fx", "fw", "fxn", "gd"):
+    if over.get("fx"):   # (an effect row of its own replaces the one under it; the others come through)
+        b, v = skip_fx_list(base), skip_fx_list(over)
+        rows = [next((x for x in v if skip_fx_key(x) == skip_fx_key(e)), e) for e in b] + [x for x in v if not any(skip_fx_key(e) == skip_fx_key(x) for e in b)]
+        for k in ("fw", "fxn", "gd"):
             o.pop(k, None)
-            if over.get(k) is not None:
-                o[k] = over[k]
+        o["fx"] = rows
     return skip_cond_clean(o)
 
 

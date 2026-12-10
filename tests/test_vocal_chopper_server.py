@@ -558,7 +558,7 @@ def test_the_strip_tells_a_chopper_played_clean_from_one_played_as_it_is():
 
 def test_two_effects_on_a_step_each_come_at_their_chance_and_the_server_merges_a_chops_condition():
     """A step with a reverse (always) and a glide at 50 %: every pass reversed, the glide on some; the first effect's
-    draws are the ones a single effect had. A chop's condition holds on all its hits, a step's own wins."""
+    draws are the ones a single effect had. A chop's condition holds on all its hits, a step's own rows over it."""
     cyc = 16
     c = T.skip_cond_clean({"fx": [{"fx": "reverse"}, {"fx": "glide", "gd": 5, "fw": 0.5}]})
     assert c == {"fx": [{"fx": "reverse"}, {"fx": "glide", "gd": 5, "fw": 0.5}]}
@@ -569,7 +569,7 @@ def test_two_effects_on_a_step_each_come_at_their_chance_and_the_server_merges_a
     assert [bool(T.skip_step_pass(one, 7, k, 3, 0)["fx"]) for k in range(40)] == [bool(T.skip_step_pass({"fx": [one, {"fx": "reverse"}]}, 7, k, 3, 0)["fx"] and T.skip_fx_of(T.skip_step_pass({"fx": [one, {"fx": "reverse"}]}, 7, k, 3, 0)["fx"], "glide")) for k in range(40)]
     p = {"seq": [0, -1, 1, -1] + [-1] * 12, "cond": [None, None, {"fx": "repeat"}] + [None] * 13, "ccond": [{"fx": "reverse"}, {"fx": "reverse"}]}
     m = V.chop_conds(p, cyc, 2)
-    assert m[0] == {"fx": "reverse"} and m[2] == {"fx": "repeat"} and m[1] is None
+    assert m[0] == {"fx": "reverse"} and m[2] == {"fx": [{"fx": "reverse"}, {"fx": "repeat"}]} and m[1] is None   # (a step's own row added to its chop's)
 
 
 def test_each_effect_comes_on_its_own_loops_on_the_server_and_in_live():
@@ -606,6 +606,6 @@ def test_the_tracks_own_rule_holds_on_every_hit_on_the_server_and_in_live():
     from digitalcrate.mix import slicer_live as SL
     p = {"seq": [0, -1, 1, 0] + [-1] * 12, "cond": [None, None, None, {"fx": "reverse"}] + [None] * 12, "acond": {"fx": "repeat", "fw": 0.5}}
     m = T.skip_conds_all(p, 16)
-    assert m[0] == {"fx": "repeat", "fw": 0.5} and m[1] is None and m[3] == {"fx": "reverse"}
+    assert m[0] == {"fx": "repeat", "fw": 0.5} and m[1] is None and m[3] == {"fx": [{"fx": "repeat", "fw": 0.5}, {"fx": "reverse"}]}
     assert V.chop_conds(p, 16, 2)[0] == {"fx": "repeat", "fw": 0.5}
     assert SL._cond(dict(p, loops=[{"track": 1}]), 0) == {"fx": "repeat", "fw": 0.5} and V.chopper_fields(dict(p, chops=[[0, .5], [.5, 1]]))["acond"] == {"fx": "repeat", "fw": 0.5}

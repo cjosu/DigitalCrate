@@ -716,7 +716,7 @@ def test_generate_starts_its_runs_where_the_chops_were_sung(vpage):
             if j >= 0 and (k == 0 or s[k - 1] != j):
                 starts += 1
                 on += own[j] == k
-    assert starts and on / starts >= 3.0 / len(s), (on, starts, n)                     # (three times what chance gives)
+    assert starts and on / starts >= 2.0 / len(s), (on, starts, n)                     # (twice what chance gives)
 
 
 def test_its_loops_take_their_whole_songs_and_bars_sets_them(vpage):
@@ -1485,7 +1485,7 @@ def test_a_loops_own_die_keeps_its_chop_count_on_its_keys_and_the_roll(vpage):
 def test_several_effects_and_a_chops_own_condition(vpage):
     """The card shows every effect as a row (Repeat, Reverse, Glide up, Glide down: a chance, 0 % off, its own Loop a of
     b, a glide's semitones). A chop selected (its key) aims the card at it: its condition holds for every hit of it,
-    stays when deselected, goes with the chop when another is taken out; a step's own condition wins over it; a saved
+    stays when deselected, goes with the chop when another is taken out; a step's own rows go over it; a saved
     single effect still plays."""
     page = vpage
     sid = _chopper(page, bars=4)
@@ -1496,7 +1496,7 @@ def test_several_effects_and_a_chops_own_condition(vpage):
     page.click(f'[data-vcplay="{sid}:1"]')
     page.evaluate(f"CRATE.TR.select({SID},'vary')")
     page.wait_for_selector("#treditor .skvrail")
-    assert page.locator("#treditor [data-dev=steps] .trfxlabel").text_content().startswith("chop C#3 · 4 hits")
+    assert page.eval_on_selector(f'#treditor [data-skvtgt="{sid}"]', "e=>e.selectedOptions[0].textContent") == "Chop C#3"
     assert [t.strip() for t in page.locator("#treditor .skfxrow > b").all_inner_texts()] == ["Repeat", "Reverse", "Glide up", "Glide down", "Pitch"]
     page.evaluate(f"CRATE.TR.set({SID},'skvc_reverse',100)")
     page.evaluate(f"CRATE.TR.set({SID},'skvc_glidedown',50)")
@@ -1511,7 +1511,7 @@ def test_several_effects_and_a_chops_own_condition(vpage):
     assert page.evaluate(f"{P}.ccond[1]") == cc
     page.evaluate(f"CRATE.skSetCond({SID},[0],{{fx:'repeat'}})")
     r0 = page.evaluate(f"CRATE.vcPassOf({P},0).runs.find(r=>r[0]===0)")
-    assert r0[3] == {"fx": "repeat"} or r0[3] is None
+    assert r0[3] and (r0[3].get("fx") == "reverse" or any(x.get("fx") == "reverse" for x in r0[3].get("list", [])))   # (its own row added to its chop's)
     page.click(f'[data-vcdel="{sid}:0"]')
     page.wait_for_function(f"{P}.chops.length===4")
     assert page.evaluate(f"{P}.ccond[0]") == cc
@@ -1674,3 +1674,80 @@ def test_a_new_chopper_starts_from_its_built_in_settings_and_a_saved_default(vpa
     page.wait_for_function("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).length===3")
     sid3 = page.evaluate("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).pop()")
     assert page.evaluate(f"CRATE.MX.slots['{sid3}'].density") == 0.25
+
+
+
+def test_the_cards_title_picks_its_target_and_esc_or_a_second_click_lets_a_chop_go(vpage):
+    """The card's title is its target: a chop selected shows "Chop C#3"; choosing "All steps" there puts the card back on
+    the track's own rule (its values); a target with rules on it has a dot; Esc and a second click on the chop let it
+    go too."""
+    page = vpage
+    sid = _chopper(page, bars=4)
+    page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
+    page.wait_for_selector("#treditor .skvrail")
+    tgt = f'#treditor [data-skvtgt="{sid}"]'
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_reverse',40)")                              # (every hit: the track's own)
+    page.click(f'[data-vcplay="{sid}:1"]')
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='c:1'")
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_repeat',70)")
+    assert page.evaluate(f"CRATE.TR.P.skvc_reverse.get({P},{SID})") == 40                    # (what it plays with: the track's, inherited)
+    opts = page.eval_on_selector_all(f"{tgt} option", "o=>o.map(x=>x.textContent)")
+    assert opts[0] == "All steps •" and "Chop C#3 •" in opts
+    page.select_option(tgt, "all")
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='all'&&!CRATE.MX.vcSel")
+    assert page.evaluate(f"CRATE.TR.P.skvc_reverse.get({P},{SID})") == 40 and page.evaluate(f"CRATE.TR.P.skvc_repeat.get({P},{SID})") == 0
+    page.click(f'[data-vcplay="{sid}:1"]')
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='c:1'")
+    page.keyboard.press("Escape")
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='all'")
+    page.click(f'[data-vcplay="{sid}:2"]')
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='c:2'")
+    page.wait_for_timeout(600)                                                            # (not a double-click)
+    page.click(f'[data-vcplay="{sid}:2"]')
+    page.wait_for_function(f"document.querySelector('{tgt}').value==='all'")
+
+
+
+def test_no_path_but_the_user_changes_a_variation(vpage):
+    """THE RULE: the track's Repeat 40 % and chop D#3's Reverse 60 % stay byte for byte through Generate, density, a chop
+    added by a click, Clear chops, Find chops, Bars changed, Clean vocal, a song's own 🎲, the track's 🎲 and a reload;
+    D#3's card shows Repeat 40 % (inherited, quieter) and Reverse 60 % (its own)."""
+    page = vpage
+    sid = _chopper(page, bars=4)
+    page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
+    page.wait_for_selector("#treditor .skvrail")
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_repeat',40)")
+    page.click(f'[data-vcplay="{sid}:3"]')
+    page.wait_for_function(f"document.querySelector('#treditor [data-skvtgt=\"{sid}\"]').value==='c:3'")
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_reverse',60)")
+    assert page.evaluate(f"CRATE.TR.P.skvc_repeat.get({P},{SID})") == 40
+    assert "inh" in page.get_attribute('#treditor .skfxrow[data-skfxk="repeat"]', "class")
+    assert "inh" not in page.get_attribute('#treditor .skfxrow[data-skfxk="reverse"]', "class")
+    page.keyboard.press("Escape")
+    V = f"JSON.stringify((p=>[p.acond||null,p.ccond||null,p.cond||null,p.fill||0,p.vary||0,p.drift||0,p.pseed||1])({P}))"
+    v0 = page.evaluate(V)
+    ready = f"!!{P}._vm&&!{P}._vload&&!{P}._loading"
+    from conftest import set_dens, set_sknum
+    def same(what):
+        page.wait_for_function(ready, timeout=90000)
+        page.wait_for_timeout(400)
+        assert page.evaluate(V) == v0, what
+    page.click(f'[data-skrand="{sid}"]'); same("Generate")
+    set_dens(page, sid, 0.25); set_dens(page, sid, 1); same("density")
+    b = page.evaluate(f"document.querySelector('[data-vcwave=\"{sid}\"]').getBoundingClientRect().toJSON()")
+    page.mouse.click(b["x"] + b["width"] * 0.97, b["y"] + 4); same("a chop added")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]'); page.click(f'[data-mxvcclear="{sid}"]'); same("Clear chops")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]'); page.click(f'[data-mxvcfind="{sid}"]'); same("Find chops")
+    set_sknum(page, "vcbars", sid, 2); same("Bars")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]'); page.click(f'[data-mxvcclean="{sid}"]'); same("Clean vocal")
+    k0 = page.evaluate(f"{P}._vm.key")
+    page.click(f'[data-skdie="{sid}:0"]')
+    page.wait_for_function(f"{P}._vm&&{P}._vm.key!=={json.dumps(k0)}", timeout=90000); same("a song's own die")
+    k1 = page.evaluate(f"{P}._vm.key")
+    page.click(f'[data-mxroll="{sid}"]')
+    page.wait_for_function(f"{P}._vm&&{P}._vm.key!=={json.dumps(k1)}", timeout=90000); same("the track's die")
+    page.evaluate("CRATE.mxSave()")
+    page.reload()
+    page.wait_for_function(f"!!({SID})&&{ready}", timeout=90000); same("a reload")

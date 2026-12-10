@@ -555,3 +555,4 @@ input[type=range]{touch-action:none}body.vdragging,body.vdragging *{cursor:ns-re
 .trdock .skfxrow .trnum{min-width:0;min-height:22px;display:inline-flex;padding:1px 4px;font-size:12px}.trdock .skfxrow .trnum output{font-size:12px}   /* a row's numbers: as wide as their digits */
 .skfxloop{display:inline-flex;align-items:center;gap:3px}
 .trdock .skfx .trnum::after{display:none}.skfxloop{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--mute)}.skfxamt{display:inline-flex}.skvold{margin-left:6px;font-size:11px;padding:0 4px;min-height:18px}   /* the grid's numbers: the % is enough, no bar */
+.trmenu{width:auto;min-width:172px;max-width:280px}.trmenu button{white-space:normal;line-height:1.3}.trmenu button[aria-checked]::before{content:'';display:inline-block;width:1.1em}.trmenu button[aria-checked="true"]::before{content:'✓'}   /* the menu as wide as its longest item (up to 280 px, then it wraps); a checkable item's tick */

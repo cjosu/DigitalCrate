@@ -599,21 +599,9 @@ def _clean_wauto(w):
 
 
 def chop_cond_merge(cc, sc):
-    """A step's condition over its chop's, field by field: its chance, its plays, its effects win (studio.js vcCondMerge)."""
-    if not cc:
-        return sc or None
-    if not sc:
-        return cc
-    o = dict(cc)
-    for k in ("w", "ab"):
-        if sc.get(k) is not None:
-            o[k] = sc[k]
-    if sc.get("fx"):
-        for k in ("fx", "fw", "fxn", "gd"):
-            o.pop(k, None)
-            if sc.get(k) is not None:
-                o[k] = sc[k]
-    return skip_cond_clean(o)
+    """A step's condition over its chop's, field by field, an effect row by row (studio.js vcCondMerge)."""
+    from .slicetune import skip_cond_merge
+    return skip_cond_merge(cc, sc)
 
 
 def chop_conds(p, cyc, n):
