@@ -535,6 +535,19 @@ def _grip_page(page, events=()):
     # the list is sorted again once, when the taste ranking arrives (a slow runner sees it mid-test); after that its
     # order holds (favourites, takes and new samples redraw it in the same order)
     page.wait_for_function("TASTE.loaded", timeout=60000)
+    # (and its rows settled: fonts in, the list drawn for the last time; a slow runner redrew it mid-test, sending a hide
+    # or laying the grip on a row of another height)
+    page.evaluate("document.fonts.ready")
+    rect = "JSON.stringify([...document.querySelectorAll('#list .row[data-i]')].slice(0,3).map(r=>{const b=r.getBoundingClientRect();return [r.dataset.i,b.top,b.height]}))"
+    last, still = None, 0
+    for _ in range(40):
+        now = page.evaluate(rect)
+        still = still + 1 if now == last else 0
+        if still >= 3:
+            break
+        last = now
+        page.wait_for_timeout(150)
+    sent.clear()
     return sent
 
 
