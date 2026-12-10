@@ -770,6 +770,36 @@ def skip_fx_with(f, g):
     return {"fx": "multi", "list": (f["list"] if f.get("fx") == "multi" else [f]) + (g["list"] if g.get("fx") == "multi" else [g])}
 
 
+def skip_cond_merge(base, over):
+    """A condition over another, field by field (studio.js vcCondMerge): over's chance, plays and effects win."""
+    if not base:
+        return over or None
+    if not over:
+        return base
+    o = dict(base)
+    for k in ("w", "ab", "sw", "sab"):
+        if over.get(k) is not None:
+            o[k] = over[k]
+    if over.get("fx"):
+        for k in ("fx", "fw", "fxn", "gd"):
+            o.pop(k, None)
+            if over.get(k) is not None:
+                o[k] = over[k]
+    return skip_cond_clean(o)
+
+
+def skip_conds_all(p, cyc):
+    """A slicer's or chopper's conditions as its passes read them: the track's own (p["acond"], every hit) under each lit
+    step's own; None when none."""
+    own = skip_conds(p.get("cond"), cyc)
+    ac = skip_cond_clean(p.get("acond"))
+    if not ac:
+        return own
+    seq = list(p.get("seq") or []) + [-1] * cyc
+    out = [skip_cond_merge(ac, own[s] if own else None) if isinstance(seq[s], int) and not isinstance(seq[s], bool) and seq[s] >= 0 else None for s in range(cyc)]
+    return out if any(out) else None
+
+
 def skip_conds(cond, cyc):
     """A slicer's conditions as saved (cyc steps), or None when no step has one (slicetune.js conds)."""
     if not isinstance(cond, list):

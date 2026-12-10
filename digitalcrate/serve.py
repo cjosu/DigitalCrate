@@ -1044,6 +1044,16 @@ class Handler(SimpleHTTPRequestHandler):
                 if what == "skip_defaults":  # every stem's saved start for a new Step Slicer (layers.py)
                     from . import layers as LY
                     return self._json(dict(defaults=LY.skip_defaults()))
+                if what == "kind_defaults":  # every kind of track's saved start (layers.py)
+                    from . import layers as LY
+                    return self._json(dict(defaults=LY.kind_defaults()))
+                if what == "kind_default_save":   # a kind's start saved (data None: back to the built-in one)
+                    from . import layers as LY
+                    try:
+                        LY.save_kind_default(req.get("kind"), req.get("data"))
+                    except ValueError as e:
+                        return self._json({"error": str(e)}, 400)
+                    return self._json(dict(defaults=LY.kind_defaults()))
                 if what == "skip_default_save":
                     from . import layers as LY
                     try:

@@ -100,6 +100,9 @@ def vpage(vc_site):
         page.click("#tabM")
         page.wait_for_selector("#mxadd")
         page.evaluate("CRATE.MX.key='C';CRATE.MX.bpm=120")
+        builtin = page.evaluate("CRATE.vcStart()")
+        page.evaluate("CRATE.vcStart({vbars:999})")   # (these tests start a chopper plain: its built-in start has its own test)
+        page.builtin = builtin
         yield page
         browser.close()
         assert not errors, errors
@@ -303,7 +306,8 @@ def test_a_missed_chance_plays_another_chop_and_vary_and_drift_are_the_slicers_o
     is vary with the chops as layers, then vary on the line seen as one layer."""
     page = vpage
     sid = _chopper(page)
-    page.click(f'[data-mxrow="{sid}"] .tractions button:has-text("Variations")')
+    if page.locator(".skvrail").count() == 0:   # (a chopper opens on its Variations)
+        page.click(f'[data-mxrow="{sid}"] .tractions button:has-text("Variations")')
     page.wait_for_selector(".skvrail")
     dock = page.inner_text(".skvrail")
     assert "Repeat" in dock and "Own sound" not in dock and "Change chops" in dock and "Density drift" in dock and "steps" in dock.lower()
@@ -1490,7 +1494,7 @@ def test_several_effects_and_a_chops_own_condition(vpage):
     page.evaluate("CRATE.mxSync()")
     page.wait_for_timeout(600)
     page.click(f'[data-vcplay="{sid}:1"]')
-    page.evaluate(f"CRATE.TR.select({SID},'vary',true)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
     page.wait_for_selector("#treditor .skvrail")
     assert page.locator("#treditor [data-dev=steps] .trfxlabel").text_content().startswith("chop C#3 · 4 hits")
     assert [t.strip() for t in page.locator("#treditor .skfxrow > b").all_inner_texts()] == ["Repeat", "Reverse", "Glide up", "Glide down", "Pitch"]
@@ -1522,7 +1526,7 @@ def test_effects_on_their_own_loops_and_off_at_zero(vpage):
     sid = _chopper(page, bars=4)
     page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
     page.evaluate(f"(()=>{{const p={P};p.seq=p.seq.map((j,s)=>s%4===0?0:-1);delete p.cond;delete p.ccond;delete p.nst;CRATE.mxSave()}})()")
-    page.evaluate(f"CRATE.TR.select({SID},'vary',true)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
     page.wait_for_selector("#treditor .skvrail")
     for k, a, b in (("reverse", 1, 2), ("repeat", 2, 4)):
         page.evaluate(f"CRATE.TR.set({SID},'skvc_{k}',100)")
@@ -1544,7 +1548,7 @@ def test_no_dock_value_spills_out_of_its_card(vpage):
     page = vpage
     sid = _chopper(page, bars=4)
     page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
-    page.evaluate(f"CRATE.TR.select({SID},'vary',true)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
     page.wait_for_selector("#treditor .skvrail")
     page.evaluate(f"CRATE.TR.set({SID},'skfill',2)")
     page.wait_for_function("document.querySelector('#treditor').innerText.includes('every 4 loops')")
@@ -1601,7 +1605,7 @@ def test_swap_chop_on_its_own_loops_and_an_old_rule_plays_as_before(vpage):
     sid = _chopper(page, bars=4)
     page.evaluate("CRATE.MX.on&&CRATE.mxPlay(false)")
     page.evaluate(f"(()=>{{const p={P};p.seq=p.seq.map((j,s)=>s%4===0?0:-1);delete p.cond;delete p.ccond;delete p.nst;CRATE.mxSave()}})()")
-    page.evaluate(f"CRATE.TR.select({SID},'vary',true)")
+    page.evaluate(f"CRATE.TR.select({SID},'vary')")
     page.wait_for_selector("#treditor .skvrail")
     page.evaluate(f"CRATE.TR.set({SID},'skvc_swap',100)")
     page.evaluate(f"CRATE.TR.set({SID},'skvb_swap',2)")
@@ -1615,3 +1619,58 @@ def test_swap_chop_on_its_own_loops_and_an_old_rule_plays_as_before(vpage):
     assert "only in fills" in page.locator(f'#treditor [data-skvold="{sid}"]').inner_text()
     page.click(f'#treditor [data-skvold="{sid}"]')
     page.wait_for_function(f"!{P}.cond")
+
+
+
+def test_an_effect_on_all_steps_is_the_tracks_own_and_stays_on(vpage):
+    """Repeat 50 % with nothing selected is the track's own rule: its row is on as soon as its chance is over 0 (and off
+    at 0, as it moves), it holds for every hit while it plays, through density moves and a new Generate, and still fires
+    four seconds on; a chopper opens on its Variations."""
+    page = vpage
+    sid = _chopper(page, bars=4)
+    assert page.evaluate("CRATE.TR.mode") == "vary" and page.locator("#treditor .skvrail").count() == 1   # (open on Variations)
+    page.evaluate("CRATE.MX.on||CRATE.mxPlay(true)")
+    row = f'#treditor .skfxrow[data-skfxk="repeat"]'
+    assert "off" in page.get_attribute(row, "class")
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_repeat',50)")
+    assert "off" not in page.get_attribute(row, "class")
+    assert page.evaluate(f"{P}.acond") == {"fx": "repeat", "fw": 0.5} and not page.evaluate(f"{P}.cond")
+    from conftest import set_dens
+    set_dens(page, sid, 1)
+    set_dens(page, sid, 0.5)                                                              # (rests for a repeat to land on)
+    page.click(f'[data-skrand="{sid}"]')
+    page.wait_for_timeout(4000)
+    assert page.evaluate(f"CRATE.TR.P.skvc_repeat.get({P},{SID})") == 50
+    fired = page.evaluate(f"[0,1,2,3,4,5].some(k=>CRATE.vcPassOf({P},k).runs.some(r=>r[3]&&(r[3].fx==='again'||(r[3].list||[]).some(x=>x.fx==='again'))))")
+    assert fired
+    page.evaluate(f"CRATE.TR.set({SID},'skvc_repeat',0)")
+    assert "off" in page.get_attribute(row, "class") and not page.evaluate(f"{P}.acond")
+
+
+
+def test_a_new_chopper_starts_from_its_built_in_settings_and_a_saved_default(vpage):
+    """With nothing saved, a new chopper starts from its built-in settings (4 bars, 1/16, density 25 %, run 1–2, Accent 35 %,
+    every hit's Repeat 40 %, Reverse 30 %, Glides 15 %, Pitch off, Change chops 35, Density drift 20 %, Fill every 4) and its roll is not
+    empty; "Save as default for new Vocal Chopper tracks" makes the next one start like this one; Reset default goes back."""
+    page = vpage
+    page.evaluate(f"CRATE.vcStart({json.dumps(page.builtin)})")
+    sid = _chopper(page)
+    p = page.evaluate(f"(()=>{{const p={P};return {{vbars:p.vbars,res:p.res,density:p.density,run:p.run,accAmt:p.accAmt,vary:p.vary,drift:p.drift,fill:p.fill,fx:p.acond.fx.length,hits:p.seq.filter(j=>j>=0).length}}}})()")
+    assert p == {"vbars": 4, "res": 16, "density": 0.25, "run": [1, 2], "accAmt": 35, "vary": 35, "drift": 20, "fill": 4, "fx": 4, "hits": p["hits"]} and p["hits"] > 0
+    page.evaluate(f"CRATE.TR.set({SID},'vcdens',50);CRATE.TR.set({SID},'vcacc',70)")
+    page.click(f'[data-mxrow="{sid}"] [data-trmore]')
+    page.click(f'[data-mxkdsave="{sid}"]')
+    page.wait_for_function("CRATE.mxState&&true")
+    page.wait_for_timeout(800)
+    add_track(page, "vchop")
+    page.wait_for_function("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).length===2")
+    sid2 = page.evaluate("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).pop()")
+    page.wait_for_function(f"CRATE.MX.slots['{sid2}'].density===0.5&&CRATE.MX.slots['{sid2}'].accAmt===70", timeout=20000)
+    assert page.evaluate(f"CRATE.MX.slots['{sid2}'].vbars") == 4
+    page.click(f'[data-mxrow="{sid2}"] [data-trmore]')
+    page.click(f'[data-mxkdreset="{sid2}"]')
+    page.wait_for_timeout(800)
+    add_track(page, "vchop")
+    page.wait_for_function("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).length===3")
+    sid3 = page.evaluate("Object.keys(CRATE.MX.slots).filter(k=>CRATE.skIsVC(CRATE.MX.slots[k])).pop()")
+    assert page.evaluate(f"CRATE.MX.slots['{sid3}'].density") == 0.25

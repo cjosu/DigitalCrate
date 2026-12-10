@@ -33,7 +33,11 @@ NOTE_VEL = 100
 
 
 def _cond(p, s):
-    """Step s's condition as a dict ({} when it has none)."""
+    """Step s's condition as a dict ({} when it has none): the track's own (acond) under the step's own."""
+    ac = slicetune.skip_cond_clean(p.get("acond"))
+    if ac:
+        own = _cond(dict(p, acond=None), s)
+        return slicetune.skip_cond_merge(ac, slicetune.skip_cond_clean(own) if own else None) or {}
     c = p.get("cond")
     try:
         x = c.get(s, c.get(str(s))) if isinstance(c, dict) else c[s] if isinstance(c, (list, tuple)) and s < len(c) else None

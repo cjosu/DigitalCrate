@@ -494,7 +494,8 @@ def _skip_vars(p, steps):
     """A slicer's Variations as the part keeps them, cleaned (slicetune.skip_conds, skip_track): {cond, fill, vary,
     drift, pseed}, each only when set; {} when none is, so a slicer without them hashes and plays as before."""
     out = {}
-    cond = skip_conds(p.get("cond"), steps)
+    from .slicetune import skip_conds_all
+    cond = skip_conds_all(p, steps)   # (the track's own rule under each step's)
     if cond:
         out["cond"] = cond
     t = skip_track(p)

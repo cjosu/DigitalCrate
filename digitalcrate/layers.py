@@ -160,6 +160,45 @@ def remove(layer_id, con=None):
 SKIP_DEFAULT_KEYS = ("count", "n", "res", "run", "density", "db", "fx", "var")
 
 
+KIND_SOURCE_KEYS = ("track", "sample", "bar0", "k", "off", "ct", "cut", "xf", "loops", "seq", "chops", "vsig", "nst", "coff",
+                    "ccond", "cond", "pads", "pitch", "pseed", "wauto", "artist", "title", "why", "bars", "imp", "handChops",
+                    "trim", "steps", "pr", "semis", "bounce", "order", "kit", "hk", "hup", "rseed", "cnotes", "ctgt", "acc",
+                    "stem", "from", "lock", "mute", "solo", "since", "every")
+
+
+def kind_defaults(con=None):
+    """-> {kind: settings} for every kind of track with a saved start (a new track of that kind starts from it)"""
+    con = _con(con)
+    out = {}
+    for r in con.execute("SELECT key, data FROM mash_defaults WHERE key LIKE 'kind:%'"):
+        try:
+            out[r["key"][5:]] = json.loads(r["data"])
+        except ValueError:
+            pass
+    return out
+
+
+def save_kind_default(kind, data, con=None):
+    """Replace a kind's saved start with the settings given (a track's own: never its sources, chops or notes); data
+    None: it goes (back to the built-in start). -> the settings kept"""
+    kind = str(kind or "").strip()
+    if not kind:
+        raise ValueError("a kind of track")
+    con = _con(con)
+    if data is None:
+        con.execute("DELETE FROM mash_defaults WHERE key = ?", ("kind:" + kind,))
+        con.commit()
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("its settings")
+    keep = {k: v for k, v in data.items() if k not in KIND_SOURCE_KEYS and not str(k).startswith("_") and v is not None}
+    con.execute("INSERT INTO mash_defaults (key, data, updated_at) VALUES (?,?,datetime('now')) "
+                "ON CONFLICT(key) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+                ("kind:" + kind, json.dumps(keep)))
+    con.commit()
+    return keep
+
+
 def skip_defaults(con=None):
     """-> {stem: settings} for every stem that has a saved default"""
     con = _con(con)

@@ -620,12 +620,14 @@ def chop_conds(p, cyc, n):
     """A chopper's conditions as its passes read them (studio.js vcConds): each lit step's own over its chop's
     (p["ccond"][j], every hit of chop j). None when none."""
     own = skip_conds(p.get("cond"), cyc)
+    ac = skip_cond_clean(p.get("acond"))   # (the track's own, every hit: under a chop's, under a step's)
     cc = p.get("ccond")
-    if not isinstance(cc, list) or not any(cc):
+    if (not isinstance(cc, list) or not any(cc)) and not ac:
         return own
+    cc = cc if isinstance(cc, list) else []
     cc = [skip_cond_clean(x) for x in cc[:n]] + [None] * max(0, n - len(cc))
     seq = [j if _isint(j) else -1 for j in (list(p.get("seq") or []) + [-1] * cyc)[:cyc]]
-    out = [chop_cond_merge(cc[seq[s]] if 0 <= seq[s] < n else None, own[s] if own else None) if seq[s] >= 0 else None for s in range(cyc)]
+    out = [chop_cond_merge(chop_cond_merge(ac, cc[seq[s]] if 0 <= seq[s] < n else None), own[s] if own else None) if seq[s] >= 0 else None for s in range(cyc)]
     return out if any(out) else None
 
 
@@ -702,6 +704,8 @@ def chopper_fields(p):
     cc = p.get("ccond")
     if isinstance(cc, list) and any(cc):
         out["ccond"] = [skip_cond_clean(x) for x in cc[:len(ch)]]   # (its chops' own conditions)
+    if skip_cond_clean(p.get("acond")):
+        out["acond"] = skip_cond_clean(p.get("acond"))   # (the track's own)
     try:
         ns = _clean_nst(p.get("nst"), max(1, int(p.get("n") or 1)) * max(1, int(p.get("res") or 16)))
     except (TypeError, ValueError):

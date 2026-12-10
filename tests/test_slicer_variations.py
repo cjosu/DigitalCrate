@@ -433,7 +433,7 @@ def test_the_variations_tab_edits_steps_and_the_track_and_it_all_travels_and_sta
         assert page.locator(f'[data-tredit="{o}:vary"]').count() == 0
     assert page.locator(f'[data-tredit="{sid}:pitch"]').count() == 1
     page.evaluate(f"(()=>{{const p=CRATE.MX.slots['{sid}'];p.seq=p.seq.map((j,s)=>s%4===2?-1:s<8?0:1);CRATE.skSetCond('{sid}',[],null);CRATE.mxSave()}})()")
-    page.evaluate(f"CRATE.TR.select('{sid}','vary',true)")
+    page.evaluate(f"CRATE.TR.select('{sid}','vary')")
     page.wait_for_selector("#treditor .skvrail")
     lit = slot(page, sid, "p.seq.filter(j=>j>=0).length")
     assert page.locator("#treditor [data-dev=steps] .trfxlabel").text_content().startswith(f"All {lit} steps")
@@ -563,7 +563,7 @@ def test_a_drum_rack_has_the_variations_tab_too(vpage, tmp_path):
     rid = page.wait_for_function("Object.keys(CRATE.MX.slots).find(k=>CRATE.MX.roles[k]==='rack'&&CRATE.MX.slots[k]&&Array.isArray(CRATE.MX.slots[k].pads))", timeout=60000).json_value()
     if page.evaluate("CRATE.MX.on"):
         page.click("#mxplay")
-    page.evaluate(f"""(()=>{{const p=CRATE.MX.slots['{rid}'];p.pads=[{{sample:'Percussion/kick.wav',name:'kick',kind:'kick',steps:[0,8]}},{{sample:'Percussion/hat.wav',name:'hat',kind:'hat',steps:[2,6,10]}}];p.tall=true;CRATE.mxSave();CRATE.TR.select('{rid}','vary',true)}})()""")
+    page.evaluate(f"""(()=>{{const p=CRATE.MX.slots['{rid}'];p.pads=[{{sample:'Percussion/kick.wav',name:'kick',kind:'kick',steps:[0,8]}},{{sample:'Percussion/hat.wav',name:'hat',kind:'hat',steps:[2,6,10]}}];p.tall=true;CRATE.mxSave();CRATE.TR.select('{rid}','vary')}})()""")
     page.wait_for_selector("#treditor .skvrail")
     assert page.locator(f'[data-tredit="{rid}:vary"]').count() == 1
     assert page.locator("#treditor [data-dev=steps] .trfxlabel").text_content().startswith("All 5 hits")

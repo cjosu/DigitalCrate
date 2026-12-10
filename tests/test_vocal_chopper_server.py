@@ -598,3 +598,14 @@ def test_a_pitch_effect_moves_the_whole_hit_on_its_loops(vc, tmp_path):
     by = {h["k"]: h["note"]["tgt"] for h in pl["hits"] if h["s0"] == 0}
     K = V.key_of("C")
     assert pl["P"] == 2 and by[0] == base and by[1] == V.chop_snap(base + 5, K) and by[1] != base
+
+
+def test_the_tracks_own_rule_holds_on_every_hit_on_the_server_and_in_live():
+    """p["acond"] (the card with nothing selected): every lit step has it, a step's own wins, the chopper and the slicer
+    render it and the Live clip writes it."""
+    from digitalcrate.mix import slicer_live as SL
+    p = {"seq": [0, -1, 1, 0] + [-1] * 12, "cond": [None, None, None, {"fx": "reverse"}] + [None] * 12, "acond": {"fx": "repeat", "fw": 0.5}}
+    m = T.skip_conds_all(p, 16)
+    assert m[0] == {"fx": "repeat", "fw": 0.5} and m[1] is None and m[3] == {"fx": "reverse"}
+    assert V.chop_conds(p, 16, 2)[0] == {"fx": "repeat", "fw": 0.5}
+    assert SL._cond(dict(p, loops=[{"track": 1}]), 0) == {"fx": "repeat", "fw": 0.5} and V.chopper_fields(dict(p, chops=[[0, .5], [.5, 1]]))["acond"] == {"fx": "repeat", "fw": 0.5}
