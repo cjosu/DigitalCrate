@@ -6339,6 +6339,28 @@ def test_a_pitch_area_on_a_one_shot(site, page):
     assert page.evaluate(f"CRATE.MX.slots['{os}'].pr") == [[8, 16, 3]]
 
 
+def test_a_snapshot_taken_while_an_undo_still_renders_stays_the_one_you_are_on(site, page):
+    """An undo is on the page at once and its renders come after. A snapshot taken in between stays selected when they
+    land, so what is changed next counts as a change of it (it was deselected, and picking it then could do nothing)."""
+    _mixer(site, page)
+    _loaded(page)
+    page.wait_for_timeout(700)
+    page.evaluate("(()=>{CRATE.MX.slots.vocals.off=2;CRATE.mxSave();return CRATE.mxSync()})()")
+    _loaded(page)
+    page.wait_for_timeout(700)
+    page.evaluate("""()=>{const f=window.fetch,held=new Promise(go=>window.LAND=go);window.fetch=(...a)=>held.then(()=>f(...a));
+        window.UNDONE=false;CRATE.mxUndo(-1).then(()=>UNDONE=true)}""")
+    page.wait_for_function("!CRATE.MX.slots.vocals.off")
+    page.evaluate("()=>{BLEND.capture()}")
+    page.evaluate("()=>{CRATE.MX.slots.vocals.db=-3;CRATE.mxSave()}")
+    assert page.evaluate("[UNDONE,CRATE.MX.snaps.length,CRATE.MX.snapSel,BLEND.changed()]") == [False, 1, 0, True]
+    page.evaluate("LAND()")
+    page.wait_for_function("UNDONE", timeout=60000)
+    assert page.evaluate("[CRATE.MX.snaps.length,CRATE.MX.snapSel,BLEND.changed()]") == [1, 0, True]
+    page.evaluate("BLEND.recall(0)")
+    page.wait_for_function("!CRATE.MX.slots.vocals.db", timeout=30000)
+
+
 def test_an_area_render_asked_for_before_a_newer_sync_still_lands(site, page):
     """A one-shot area's render that comes back after another sync began (any edit starts one) is kept: it is the
     render the area wants, so the area plays it rather than tape-style for good."""

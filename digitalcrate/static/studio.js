@@ -7610,7 +7610,8 @@ window.MASHUP.main=function(){
    // (and a chopper's asks of a deal still loading, _gen _find _roll1, are dropped: the chops it had are back, not found again)
    restore(sv,true);Object.entries(keep).forEach(([id,o])=>{const q=MX.slots[id];if(q){const shape=x=>TR.fades(x).join()+TR.back(x)+BLEND.tenvOf(x),f=shape(o);MX.slots[id]=Object.assign(o,q);if(!q.pr)delete o.pr;delete o._gen;delete o._find;delete o._roll1;UNDO_OPT.forEach(k=>{if(q[k]==null)delete o[k]});if(shape(o)!==f)refade.add(id)}});MX.order.forEach(id=>{if(!keep[id])out('restored',id,{by})});
    // stored at once (not after the renders below, which can take a while: a reload meanwhile keeps the step)
-   save();MX.info=null;await sync();MX.order.forEach(apply);refade.forEach(id=>{if(MX.on&&MX.slots[id]?._s)startSrc(id)});resolveSel()}catch(e){toast('undo: '+e.message)}finally{UN.busy=false}
+   // (a snapshot taken or picked during those renders is the one you are on: the step's own is not put over it)
+   const sel=MX.snapSel,many=MX.snaps.length;save();MX.info=null;await sync();MX.order.forEach(apply);refade.forEach(id=>{if(MX.on&&MX.slots[id]?._s)startSrc(id)});if(MX.snapSel===sel&&MX.snaps.length===many)resolveSel();else MX._selWant=null}catch(e){toast('undo: '+e.message)}finally{UN.busy=false}
   save();markSave();draw();toast(d<0?'undone · ⌘⇧Z to redo':'redone')}
  // ⌘Z / ⌘⇧Z on this tab undo and redo in the mashup (not the sketch); while typing, they stay the text field's own
  window.addEventListener('keydown',e=>{if(st.tab!=='M'||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='z')return;const t=e.target,tag=t.tagName;
